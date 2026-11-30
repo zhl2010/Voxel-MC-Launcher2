@@ -10,6 +10,13 @@ namespace {
 constexpr wchar_t kClassName[] = L"VoxelLauncherMainWindow";
 }
 
+MainWindow::~MainWindow() {
+    if (brush_) {
+        DeleteObject(brush_);
+        brush_ = nullptr;
+    }
+}
+
 bool MainWindow::Create(HINSTANCE inst, const wchar_t* title, int width, int height, COLORREF bg) {
     brush_ = CreateSolidBrush(bg);
 

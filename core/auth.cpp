@@ -135,9 +135,8 @@ void ClearAccount() { DeleteFileW(SessionFile().c_str()); }
 std::string SkinDataUrl() {
     const std::wstring file = SkinFile();
     if (file.empty() || !fs::Exists(file)) return std::string();
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::string();
-    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    // 走 fs::ReadText（一次性读取），不再用 istreambuf_iterator 逐字符读
+    const std::string bytes = fs::ReadText(file);
     if (bytes.size() < 8) return std::string();
     return "data:image/png;base64," + crypto::Base64Encode(bytes);
 }
@@ -149,12 +148,11 @@ bool ApplySkin(const std::wstring& pngPath, std::string* error) {
         return false;
     }
 
-    std::ifstream in(pngPath, std::ios::binary);
-    if (!in) {
+    std::string bytes = fs::ReadText(pngPath);
+    if (bytes.size() < 8) {
         if (error) *error = "无法读取该图片";
         return false;
     }
-    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (bytes.size() < 8 || bytes[0] != '\x89' || bytes[1] != 'P' || bytes[2] != 'N' ||
         bytes[3] != 'G') {
         if (error) *error = "请选择 PNG 格式的皮肤（64×64 或 64×32）";

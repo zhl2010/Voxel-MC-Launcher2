@@ -166,28 +166,31 @@ GameManifest FetchGameManifest(const nlohmann::json& settings, bool force) {
 
 nlohmann::json FetchVersionJson(const nlohmann::json& settings, const std::string& id,
                                 std::wstring* error) {
-    // 先查内存/磁盘/网络清单，找到该版本的元数据地址
-    nlohmann::json manifest;
+    // 从缓存清单里找出该版本的元数据地址。
+    //
+    // 这里只取一个 url，所以不要整体拷贝清单：version-manifest 有 3000+ 条，
+    // 每次 `manifest = g_cache.raw` 都是几百 KB 的深拷贝，而版本页刷新、游戏启动
+    // 都会走到这里。锁内只做一次线性查找即可。
+    std::string url;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_cache.hasMemory) manifest = g_cache.raw;
-    }
-    if (manifest.is_null() || !manifest.contains("versions")) {
-        const GameManifest fetched = FetchGameManifest(settings, false);
-        manifest = nlohmann::json{{"latest", {{"release", fetched.latestRelease},
-                                              {"snapshot", fetched.latestSnapshot}}},
-                                  {"versions", nlohmann::json::array()}};
-        for (const auto& v : fetched.versions) {
-            manifest["versions"].push_back(
-                nlohmann::json{{"id", v.id}, {"type", v.type}, {"url", v.url}});
+        if (g_cache.hasMemory && g_cache.raw.contains("versions") &&
+            g_cache.raw["versions"].is_array()) {
+            for (const auto& entry : g_cache.raw["versions"]) {
+                if (entry.value("id", std::string()) == id && entry.contains("url")) {
+                    url = entry.value("url", std::string());
+                    break;
+                }
+            }
         }
     }
 
-    std::string url;
-    if (manifest.contains("versions") && manifest["versions"].is_array()) {
-        for (const auto& entry : manifest["versions"]) {
-            if (entry.value("id", std::string()) == id && entry.contains("url")) {
-                url = entry.value("url", std::string());
+    if (url.empty()) {
+        // 内存缓存没有（首次启动或缓存失效），走一次完整获取
+        const GameManifest fetched = FetchGameManifest(settings, false);
+        for (const auto& v : fetched.versions) {
+            if (v.id == id) {
+                url = v.url;
                 break;
             }
         }

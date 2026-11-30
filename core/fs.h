@@ -52,9 +52,23 @@ inline bool EnsureDir(const std::wstring& path) {
 }
 
 inline std::string ReadText(const std::wstring& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return std::string();
-    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    // 用 istreambuf_iterator 读是整个文件里最慢的读法之一（逐字符过一次 streambuf）。
+    // 这里先问出文件大小、一次性 resize 再 read，配置/版本 JSON 这种几百 KB 的
+    // 文件能快一个数量级，也省掉反复 realloc。
+    const std::streamoff size = in.tellg();
+    if (size < 0) return std::string();
+    in.seekg(0, std::ios::beg);
+
+    std::string data;
+    data.resize(static_cast<size_t>(size));
+    if (size > 0) in.read(data.data(), size);
+    // 读得比预期少时按实际长度收缩（文件可能被并发截断）
+    const std::streamoff got = in.gcount();
+    if (got >= 0 && got < size) data.resize(static_cast<size_t>(got));
+
     // 旧版启动器写文件时可能带 UTF-8 BOM，nlohmann 遇到会直接抛 parse_error
     if (data.size() >= 3 && data[0] == '\xEF' && data[1] == '\xBB' && data[2] == '\xBF') {
         data.erase(0, 3);

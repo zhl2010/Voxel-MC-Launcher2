@@ -27,13 +27,8 @@ std::wstring KnownFolder(REFKNOWNFOLDERID id) {
 // 读整个文件（二进制），剥掉 UTF-8 BOM —— 旧版写文件时可能带 BOM，
 // nlohmann 遇到 BOM 会直接抛 parse_error。
 std::string ReadTextFile(const std::wstring& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return std::string();
-    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (data.size() >= 3 && data[0] == '\xEF' && data[1] == '\xBB' && data[2] == '\xBF') {
-        data.erase(0, 3);
-    }
-    return data;
+    // fs::ReadText 已经是一次性批量读取（按文件大小预留），比 istreambuf_iterator 快得多
+    return fs::ReadText(path);
 }
 
 bool WriteTextFile(const std::wstring& path, const std::string& text) {

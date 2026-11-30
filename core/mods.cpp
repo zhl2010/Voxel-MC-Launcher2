@@ -395,13 +395,13 @@ nlohmann::json Icon(const nlohmann::json& settings, const nlohmann::json& payloa
         return nlohmann::json(nullptr);
     }
 
+    // 直接下到内存：搜索页一次要取几十个图标，走"临时文件 + 读回 + 删掉"每个图标
+    // 要多做 3 次磁盘往返，完全没必要。
+    std::string bytes;
     std::wstring error;
-    const std::wstring temp = fs::UniqueTempPath(L"voxel-icon");
-    if (!net::GetFile(Utf8ToWide(iconUrl), temp, settings, &error, [](uint64_t) {}, nullptr)) {
+    if (!net::GetText(Utf8ToWide(iconUrl), settings, bytes, &error)) {
         return nlohmann::json(nullptr);
     }
-    const std::string bytes = fs::ReadText(temp);
-    DeleteFileW(temp.c_str());
     if (bytes.empty()) return nlohmann::json(nullptr);
 
     std::string mime = "image/png";

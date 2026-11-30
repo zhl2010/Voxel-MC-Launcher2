@@ -16,6 +16,11 @@ public:
     using ResizeHandler = std::function<void(int width, int height)>;
 
     bool Create(HINSTANCE inst, const wchar_t* title, int width, int height, COLORREF bg);
+    // 释放 Create() 里创建的 GDI 画刷；不清理会泄漏（每进程 GDI 对象上限约 1 万）
+    ~MainWindow();
+    MainWindow() = default;
+    MainWindow(const MainWindow&) = delete;
+    MainWindow& operator=(const MainWindow&) = delete;
     void Show(int cmdShow);
     void SetMinimumSize(int w, int h);
     void SetResizeHandler(ResizeHandler handler);

@@ -758,35 +758,49 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
                                            {"done", true}});
 
     std::ofstream logStream(LogFile(), std::ios::binary | std::ios::trunc);
+    // unitbuf：日志及时落盘。默认全缓冲时游戏输出几十行才 flush 一次，
+    // 一旦游戏崩溃，最后一段日志会丢在缓冲区里。
+    logStream << std::unitbuf;
     auto writeLog = [&](const std::string& line, const std::string& level) {
         const std::string iso = NowIso();
         EmitGame(emit, "log", nlohmann::json{{"level", level}, {"message", line}, {"time", iso}});
         if (logStream) logStream << "[" << iso << "] [" << level << "] " << line << "\r\n";
     };
 
-    // 逐行转发游戏控制台输出
+    // 逐行转发游戏控制台输出。
+    //
+    // 不用 buffer.erase(0, n) —— 那会把剩余内容整体前移，O(n²)；
+    // 游戏一次刷几百行时开销可观。这里用 consumed 游标推进，攒够阈值再压一次。
     std::string buffer;
+    size_t consumed = 0;
     char chunk[4096];
     DWORD read = 0;
     while (ReadFile(readPipe, chunk, sizeof(chunk), &read, nullptr) && read > 0) {
         buffer.append(chunk, read);
         for (;;) {
-            const size_t newline = buffer.find('\n');
+            const size_t newline = buffer.find('\n', consumed);
             if (newline == std::string::npos) break;
-            std::string line = buffer.substr(0, newline);
-            buffer.erase(0, newline + 1);
+            std::string line = buffer.substr(consumed, newline - consumed);
+            consumed = newline + 1;
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
             writeLog(line, LevelOf(line));
         }
-        if (buffer.size() > 65536) {  // 极端情况下不让缓冲无限增长
-            writeLog(buffer, "INFO");
+        // 已消费部分攒够阈值才搬一次，避免每行都 memmove
+        if (consumed > 65536) {
+            buffer.erase(0, consumed);
+            consumed = 0;
+        }
+        if (buffer.size() > 262144) {  // 极端情况下不让缓冲无限增长
+            writeLog(buffer.substr(consumed), "INFO");
             buffer.clear();
+            consumed = 0;
         }
     }
-    if (!buffer.empty()) {
-        if (buffer.back() == '\r') buffer.pop_back();
-        if (!buffer.empty()) writeLog(buffer, LevelOf(buffer));
+    if (consumed < buffer.size()) {
+        std::string tail = buffer.substr(consumed);
+        if (!tail.empty() && tail.back() == '\r') tail.pop_back();
+        if (!tail.empty()) writeLog(tail, LevelOf(tail));
     }
     CloseHandle(readPipe);
 

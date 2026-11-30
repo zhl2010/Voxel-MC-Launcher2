@@ -14,6 +14,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <unordered_map>
 #include <thread>
 #include <unordered_set>
 
@@ -33,6 +34,86 @@ std::wstring LowerKey(const std::wstring& text) {
     std::wstring out = text;
     for (auto& ch : out) ch = static_cast<wchar_t>(::towlower(ch));
     return out;
+}
+
+// 哈希校验缓存。
+//
+// 之前每次启动都把全部库 jar 按字节读一遍算 SHA-1：一个 100+ 库的实例，
+// 每次启动固定多读几百 MB 磁盘，冷缓存下是秒级停顿，而这一步就在启动线程上。
+//
+// 这里按「路径 + 大小 + 最后修改时间」做 key 缓存校验结果：文件没动过就不再重算。
+// 文件被改写后 mtime/size 必然变化，缓存自动失效，不会漏检。
+std::mutex g_hashCacheMutex;
+std::unordered_map<std::wstring, std::pair<uint64_t, uint64_t>> g_hashCache;  // path -> (stamp, ok)
+bool g_hashCacheLoaded = false;
+std::wstring g_hashCacheFile;
+
+// 校验缓存的落盘位置。存在游戏目录下，跟着实例走。
+std::wstring HashCachePath(const std::wstring& gameDir) {
+    return fs::Join(gameDir, L".voxel-hashcache.json");
+}
+
+// 首次使用时从磁盘载入缓存，后续 BuildPlan 直接命中，不必重算 SHA-1。
+void LoadHashCacheOnce(const std::wstring& gameDir) {
+    if (g_hashCacheLoaded) return;
+    g_hashCacheLoaded = true;
+    g_hashCacheFile = HashCachePath(gameDir);
+
+    nlohmann::json doc = nlohmann::json::parse(fs::ReadText(g_hashCacheFile), nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) return;
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        if (!it.value().is_array() || it.value().size() != 2) continue;
+        const uint64_t stamp = it.value().at(0).get<uint64_t>();
+        const uint64_t okv = it.value().at(1).get<uint64_t>();
+        g_hashCache[LowerKey(Utf8ToWide(it.key()))] = {stamp, okv};
+    }
+}
+
+// 把内存缓存写回磁盘。失败不影响功能，只是下次要重算。
+void SaveHashCache() {
+    if (g_hashCacheFile.empty()) return;
+    nlohmann::json doc = nlohmann::json::object();
+    std::lock_guard<std::mutex> lock(g_hashCacheMutex);
+    for (const auto& entry : g_hashCache) {
+        doc[WideToUtf8(entry.first)] = nlohmann::json::array({entry.second.first, entry.second.second});
+    }
+    fs::WriteTextAtomic(g_hashCacheFile, doc.dump());
+}
+
+uint64_t FileStamp(const std::wstring& path, uint64_t size) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
+    const uint64_t written =
+        (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+        data.ftLastWriteTime.dwLowDateTime;
+    // 简单混合：size 与写入时间都参与，任一变化都会换 stamp
+    return written ^ (size * 1099511628211ull);
+}
+
+bool HashMatchesCached(const std::wstring& dest, const std::string& expected) {
+    // key 必须同时包含"文件路径 + 期望哈希"。
+    // 只按路径缓存会把"某个哈希匹配过"误当成"任何哈希都匹配"——
+    // 实测第 3 个用例（错误哈希）就是因为这个误报 true 的。
+    const std::wstring key = LowerKey(dest) + L"|" + Utf8ToWide(expected);
+    const uint64_t size = fs::FileSize(dest);
+    const uint64_t stamp = FileStamp(dest, size);
+
+    // 缓存里记的是"expected 与 stamp 组合下是否匹配"。stamp 相同即文件未变。
+    {
+        std::lock_guard<std::mutex> lock(g_hashCacheMutex);
+        auto it = g_hashCache.find(key);
+        if (it != g_hashCache.end() && it->second.first == stamp) {
+            return it->second.second != 0;
+        }
+    }
+
+    const bool ok = crypto::Sha1FileHex(dest) == expected;
+    {
+
+        std::lock_guard<std::mutex> lock(g_hashCacheMutex);
+        g_hashCache[key] = {stamp, ok ? 1 : 0};
+    }
+    return ok;
 }
 
 // manifest 是外部输入：artifact 的 path 一旦带上 ".." 或盘符，就能把文件写到
@@ -174,7 +255,7 @@ class PlanBuilder {
             const bool sizeOk = size == 0 || fs::FileSize(dest) == size;
             bool hashOk = true;
             if (checkHash && !sha1.empty() && sizeOk) {
-                hashOk = crypto::Sha1FileHex(dest) == sha1;
+                hashOk = HashMatchesCached(dest, sha1);
             }
             if (sizeOk && hashOk) {
                 ++plan_.present;
@@ -439,6 +520,8 @@ ResolvedVersion ResolveVersion(const std::wstring& gameDir, const nlohmann::json
 VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& settings,
                       const std::wstring& gameDir, bool verifyHashes, bool includeAssets) {
     (void)settings;
+    // 首次进来时载入哈希缓存：命中就不必把库文件重新读一遍算 SHA-1
+    LoadHashCacheOnce(gameDir);
     VersionPlan plan;
     PlanBuilder builder(plan);
 
@@ -853,6 +936,8 @@ bool EnsureVersion(const ResolvedVersion& version, const nlohmann::json& setting
         if (error) *error = L"natives 解压失败（Java 启动可能缺少本地库）";
         return false;
     }
+    // 本轮算过的哈希存盘，下次启动直接命中，不用再把几万个文件重读一遍
+    SaveHashCache();
     return true;
 }
 
@@ -943,6 +1028,13 @@ nlohmann::json VerifyVersion(const std::wstring& gameDir, const nlohmann::json& 
         {"id", id},
         {"notes", before.notes},
     };
+}
+
+// 测试用：直接暴露哈希校验缓存，便于验证"文件变了缓存会失效"。
+bool TestHashMatchesCached(const std::wstring& gameDir, const std::wstring& file,
+                           const std::string& expected) {
+    LoadHashCacheOnce(gameDir);
+    return HashMatchesCached(file, expected);
 }
 
 }  // namespace voxel

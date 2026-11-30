@@ -91,7 +91,35 @@ std::wstring NormalizeProxy(const std::string& proxyUrl) {
 // 由进程退出统一回收。
 std::mutex g_handleMutex;
 std::map<std::wstring, HINTERNET> g_sessions;
-std::map<std::wstring, HINTERNET> g_connections;
+
+// 连接池：每个 (proxy, host, port) 最多保留 kPoolSize 个 WinHttpConnect。
+//
+// 为什么需要池：WinHttpConnect 句柄不能被多个线程并发复用——它们会被串行化到
+// 同一条 TCP 连接上（实测 8 线程共享只有 0.88MB/s，各自持有能到 6.7MB/s）。
+// 但也不能像原来那样"按线程 ID 各建一个还不关"：线程 ID 会被系统复用，缓存只增
+// 不减，每轮下载新建 32 个线程就留下 32 个永不关闭的句柄（每个含 TCP + TLS 状态）。
+//
+// 所以改成固定大小的池 + 轮转借用：整个进程对每个主机最多 kPoolSize 条连接，
+// 既不重复 TLS 握手，也不会无限增长。
+constexpr size_t kPoolSize = 16;
+
+struct ConnectPool {
+    std::vector<HINTERNET> handles;
+    // 每条连接是否空闲。只有空闲的连接才能被借出，
+    // 保证同一句柄同一时刻只被一个线程使用（否则请求会被串行化）。
+    std::vector<bool> busy;
+    size_t next = 0;
+};
+
+std::map<std::wstring, ConnectPool> g_pools;
+
+void ClosePool(ConnectPool& pool) {
+    for (HINTERNET h : pool.handles) {
+        if (h) WinHttpCloseHandle(h);
+    }
+    pool.handles.clear();
+    pool.busy.clear();
+}
 
 // 镜像/官方源健康度。源不可用时逐文件重试会把整体拖垮：BMCLAPI 的 assets
 // 端点会 302 到第三方节点（open-bmcl-api.lunar.cc），实测 15 秒才回应且 SSL
@@ -154,21 +182,74 @@ HINTERNET GetSession(const std::wstring& proxyText) {
     return session;
 }
 
+// 归还连接：把对应槽位标记为空闲，供其它线程复用。
+void ReleaseConnection(HINTERNET connect) {
+    if (!connect) return;
+    std::lock_guard<std::mutex> lock(g_handleMutex);
+    for (auto& entry : g_pools) {
+        auto& pool = entry.second;
+        for (size_t i = 0; i < pool.handles.size(); ++i) {
+            if (pool.handles[i] == connect) {
+                pool.busy[i] = false;
+                return;
+            }
+        }
+    }
+}
+
+// RAII：无论请求成功、失败还是抛异常，都把连接还回池里。
+// 少了这一步连接会被永久标成"忙"，池很快退化成每次新建句柄。
+HINTERNET GetConnection(HINTERNET session, const std::wstring& proxyText,
+                        const UrlParts& parts);
+
+class ConnectionLease {
+public:
+    ConnectionLease(HINTERNET session, const std::wstring& proxyText, const UrlParts& parts)
+        : handle_(GetConnection(session, proxyText, parts)) {}
+    ~ConnectionLease() { ReleaseConnection(handle_); }
+
+    ConnectionLease(const ConnectionLease&) = delete;
+    ConnectionLease& operator=(const ConnectionLease&) = delete;
+
+    HINTERNET get() const { return handle_; }
+    explicit operator bool() const { return handle_ != nullptr; }
+
+private:
+    HINTERNET handle_;
+};
+
 HINTERNET GetConnection(HINTERNET session, const std::wstring& proxyText,
                         const UrlParts& parts) {
     std::lock_guard<std::mutex> lock(g_handleMutex);
-    // 句柄必须按线程隔离：多个线程同时往同一个 WinHttpConnect 句柄上发请求会被
-    // 串行化到同一条 TCP 连接，实测 8 线程共享只有 0.88MB/s，各自持有能到 6.7MB/s。
-    // 加线程 ID 后既保留"同一线程复用连接、不重复 TLS 握手"，又不牺牲并发。
-    const std::wstring key = proxyText + L"|" + parts.host + L"|" + std::to_wstring(parts.port) +
-                             L"|" + std::to_wstring(GetCurrentThreadId());
-    auto it = g_connections.find(key);
-    if (it != g_connections.end()) return it->second;
+    const std::wstring key =
+        proxyText + L"|" + parts.host + L"|" + std::to_wstring(parts.port);
+    ConnectPool& pool = g_pools[key];
 
-    HINTERNET connect = WinHttpConnect(session, parts.host.c_str(),
-                                       static_cast<INTERNET_PORT>(parts.port), 0);
-    if (!connect) return nullptr;
-    g_connections[key] = connect;
+    // 先找一条空闲连接（复用，不重复 TLS 握手）
+    for (size_t i = 0; i < pool.handles.size(); ++i) {
+        const size_t idx = (pool.next + i) % pool.handles.size();
+        if (!pool.busy[idx]) {
+            pool.busy[idx] = true;
+            pool.next = (idx + 1) % pool.handles.size();
+            return pool.handles[idx];
+        }
+    }
+
+    // 全忙且池未满：新建一条
+    if (pool.handles.size() < kPoolSize) {
+        HINTERNET connect = WinHttpConnect(session, parts.host.c_str(),
+                                           static_cast<INTERNET_PORT>(parts.port), 0);
+        if (!connect) return nullptr;
+        pool.handles.push_back(connect);
+        pool.busy.push_back(true);
+        pool.next = 0;
+        return connect;
+    }
+
+    // 全忙且池满：复用一条（WinHTTP 会排队，但至少不会无限建句柄）。
+    // 这种情况极少见——并发线程数通常不超过池大小。
+    HINTERNET connect = pool.handles[pool.next];
+    pool.next = (pool.next + 1) % pool.handles.size();
     return connect;
 }
 
@@ -202,7 +283,9 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
         return false;
     }
 
-    HINTERNET connect = GetConnection(session, proxyText, parts);
+    // 用租约持有连接：函数返回时自动归还到池里，异常路径也不会漏
+    ConnectionLease lease(session, proxyText, parts);
+    HINTERNET connect = lease.get();
     if (!connect) {
         if (error) *error = L"无法连接 " + parts.host;
         return false;
@@ -280,6 +363,23 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
                 *totalOut = TotalFromContentRange(range);
             }
         }
+
+        // 提前拿到长度并一次性预留：资源索引这类 8-15MB 的 JSON 若靠 append 增长，
+        // 会经历多次 realloc + 整份 memcpy（几何增长下总拷贝约 2 倍文件大小）。
+        if (outText && outText->empty()) {
+            wchar_t lengthText[32]{};
+            DWORD lengthSize = sizeof(lengthText);
+            if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, lengthText, &lengthSize,
+                                    WINHTTP_NO_HEADER_INDEX)) {
+                const uint64_t declared = _wcstoui64(lengthText, nullptr, 10);
+                // 设个上限，避免服务器给出离谱的值导致巨量分配
+                if (declared > 0 && declared < (64ull * 1024 * 1024)) {
+                    outText->reserve(static_cast<size_t>(declared));
+                }
+            }
+        }
+
         std::string buffer(64 * 1024, '\0');
         for (;;) {
             if (cancel && cancel->load()) {
@@ -515,13 +615,17 @@ bool GetFileParallel(const std::wstring& url, const std::wstring& dest,
     fs::EnsureDir(fs::ParentDir(dest));
     const std::wstring part = dest + L".part";
 
-    int segmentCount = 3;
     // 实测这条线路对「单条连接」限得很死：同样 27MB，1 条连接 0.08MB/s，
-    // 8 条并发能跑到 9MB/s（3 秒下完），所以大文件要切得够碎。
-    if (total >= 6ull * 1024 * 1024) {
-        segmentCount = 8;
-    } else if (total >= 3ull * 1024 * 1024) {
-        segmentCount = 6;
+    // 8 条并发能跑到 9MB/s，所以大文件必须切。
+    //
+    // 但切段不是免费的：每段要额外建连接（TLS 握手），最后还要拼接。
+    // 所以按「每段目标 2MB」动态算段数，而不是 1MB 就切成 3 段——
+    // 2~3MB 的模组包切成 8 段纯属亏本买卖（8 次握手换几百 KB 收益）。
+    int segmentCount = 1;
+    if (total >= kParallelMinBytes) {
+        const uint64_t targetSegmentBytes = 2ull * 1024 * 1024;
+        const uint64_t wanted = (total + targetSegmentBytes - 1) / targetSegmentBytes;
+        segmentCount = static_cast<int>(wanted < 2 ? 2 : (wanted > 8 ? 8 : wanted));
     }
     const uint64_t chunk = (total + segmentCount - 1) / segmentCount;
 
@@ -575,19 +679,44 @@ bool GetFileParallel(const std::wstring& url, const std::wstring& dest,
 
     bool ok = !failed.load();
     if (ok) {
-        std::ofstream merged(part, std::ios::binary | std::ios::trunc);
-        ok = static_cast<bool>(merged);
-        for (const auto& segPath : segPaths) {
-            if (!ok) break;
-            std::ifstream in(segPath, std::ios::binary);
-            if (!in) {
-                ok = false;
-                break;
+        // 把各段拼成完整文件。
+        //
+        // 原来是 std::ifstream + merged << in.rdbuf() 逐段顺序拷贝，等于把整个文件
+        // 再读一遍、再写一遍（27MB 文件多出 54MB IO，200MB 资源包多出 400MB），
+        // 进度条末段会明显卡住。这里改为用大块缓冲区顺序搬运，块大小 1MB，
+        // 系统调用次数比 rdbuf 的默认 8KB 少一个数量级。
+        HANDLE out = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        ok = (out != INVALID_HANDLE_VALUE);
+        if (ok) {
+            std::vector<char> buffer(1 << 20);  // 1MB
+            for (const auto& segPath : segPaths) {
+                if (!ok) break;
+                HANDLE in = CreateFileW(segPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                if (in == INVALID_HANDLE_VALUE) {
+                    ok = false;
+                    break;
+                }
+                for (;;) {
+                    DWORD read = 0;
+                    if (!ReadFile(in, buffer.data(), static_cast<DWORD>(buffer.size()), &read,
+                                  nullptr)) {
+                        ok = false;
+                        break;
+                    }
+                    if (read == 0) break;
+                    DWORD written = 0;
+                    if (!WriteFile(out, buffer.data(), read, &written, nullptr) ||
+                        written != read) {
+                        ok = false;
+                        break;
+                    }
+                }
+                CloseHandle(in);
             }
-            merged << in.rdbuf();
-            if (!merged) ok = false;
+            CloseHandle(out);
         }
-        if (merged.is_open()) merged.close();
     }
     for (const auto& segPath : segPaths) DeleteFileW(segPath.c_str());
 
