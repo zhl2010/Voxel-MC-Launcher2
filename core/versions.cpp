@@ -134,6 +134,14 @@ std::wstring ResolveGameDir(const nlohmann::json& settings) {
         }
         return raw;
     }
+    // 默认游戏目录同样是便携的：exe 同目录\.minecraft。
+    //
+    // 注意这里没有沿用 %APPDATA%\.minecraft：那个目录是正版启动器 / PCL / HMCL
+    // 共用的，别人也在往里写，混在一起既容易互相破坏，也不方便整体备份。
+    // 想用回共享目录，在设置里手动指过去即可。
+    const std::wstring exeDir = ExeDir();
+    if (!exeDir.empty()) return fs::Join(exeDir, L".minecraft");
+
     const std::wstring roaming = KnownFolder(FOLDERID_RoamingAppData);
     if (roaming.empty()) return L".minecraft";
     return fs::Join(roaming, L".minecraft");

@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include "fs.h"
+
 #include <windows.h>
 #include <shlobj.h>
 #include <fstream>
@@ -41,12 +43,92 @@ bool WriteTextFile(const std::wstring& path, const std::string& text) {
     return static_cast<bool>(out);
 }
 
+// 递归复制目录（迁移旧数据用）。失败返回 false，调用方忽略即可。
+bool CopyTreeShallow(const std::wstring& source, const std::wstring& target) {
+    if (!fs::EnsureDir(target)) return false;
+    bool ok = true;
+
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(source, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        const std::wstring from = it->path().wstring();
+        const std::wstring to = fs::Join(target, it->path().filename().wstring());
+        std::error_code entryEc;
+        if (it->is_directory(entryEc)) {
+            if (!CopyTreeShallow(from, to)) ok = false;
+        } else if (it->is_regular_file(entryEc)) {
+            if (!CopyFileW(from.c_str(), to.c_str(), TRUE)) ok = false;
+        }
+    }
+    return ok;
+}
+
 }  // namespace
 
-std::wstring UserDataDir() {
+// exe 所在目录（便携模式的根）。取不到时返回空串。
+std::wstring ExeDir() {
+    wchar_t path[MAX_PATH * 2]{};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
+    if (length == 0 || length >= MAX_PATH * 2) return std::wstring();
+    return fs::ParentDir(std::wstring(path, length));
+}
+
+// 便携模式的用户数据目录：exe 同目录下的 "data"。
+std::wstring PortableDataDir() {
+    const std::wstring dir = ExeDir();
+    if (dir.empty()) return std::wstring();
+    return fs::Join(dir, L"data");
+}
+
+// 旧版把用户数据放在 %APPDATA%\Voxel Launcher。返回该路径（仅用于迁移）。
+static std::wstring LegacyUserDataDir() {
     std::wstring roaming = KnownFolder(FOLDERID_RoamingAppData);
-    if (roaming.empty()) return L".";
+    if (roaming.empty()) return std::wstring();
     return roaming + L"\\Voxel Launcher";
+}
+
+std::wstring UserDataDir() {
+    // 便携优先：数据跟着 exe 走，整个文件夹拷到别处就是完整的一套环境。
+    //
+    // 但如果 exe 目录不可写（装在 Program Files 之类），硬用会到处报错，
+    // 这种情况退回 %APPDATA%，保证至少能跑起来。
+    const std::wstring portable = PortableDataDir();
+    if (!portable.empty()) {
+        if (fs::EnsureDir(portable)) return portable;
+    }
+
+    const std::wstring legacy = LegacyUserDataDir();
+    return legacy.empty() ? L"." : legacy;
+}
+
+// 把旧 %APPDATA% 下的数据搬到便携目录。只在便携目录还没有配置文件时做一次，
+// 避免每次启动都覆盖用户的新数据。
+void MigrateLegacyDataIfNeeded() {
+    const std::wstring portable = PortableDataDir();
+    const std::wstring legacy = LegacyUserDataDir();
+    if (portable.empty() || legacy.empty()) return;
+    if (portable == legacy) return;
+
+    // 已经迁移过（或本来就是全新的便携环境）就跳过
+    if (fs::Exists(fs::Join(portable, L"launcher-config.json"))) return;
+    if (!fs::IsDirectory(legacy)) return;
+
+    // 只搬启动器自己的东西，不碰游戏目录
+    fs::EnsureDir(portable);
+    const wchar_t* items[] = {L"launcher-config.json", L"account-session.json",
+                              L"version-meta", L"skins", L"skin-model.txt", L"logs"};
+    for (const wchar_t* item : items) {
+        const std::wstring source = fs::Join(legacy, item);
+        if (!fs::Exists(source)) continue;
+        const std::wstring target = fs::Join(portable, item);
+        if (fs::Exists(target)) continue;
+        // 目录用递归复制，文件直接复制；失败就跳过该项，不影响启动
+        if (fs::IsDirectory(source)) {
+            CopyTreeShallow(source, target);
+        } else {
+            CopyFileW(source.c_str(), target.c_str(), TRUE);
+        }
+    }
 }
 
 std::wstring ConfigFile() {

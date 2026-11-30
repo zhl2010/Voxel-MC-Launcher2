@@ -268,6 +268,11 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     // 设置读得频繁（几乎每个命令都要），写只在 settings_save；
     // 后台线程持有的是快照，真正改动时整份替换，避免数据竞争。
     std::mutex settingsMutex;
+    // 便携模式：数据目录在 exe 同级的 data\ 下。
+    // 首次升级到这个版本时，把旧的 %APPDATA%\Voxel Launcher 里的配置与账户搬过来，
+    // 否则用户会以为"更新之后版本、账户全没了"。
+    voxel::MigrateLegacyDataIfNeeded();
+
     nlohmann::json settings = voxel::LoadSettings();
     auto Snapshot = [&]() {
         std::lock_guard<std::mutex> lock(settingsMutex);

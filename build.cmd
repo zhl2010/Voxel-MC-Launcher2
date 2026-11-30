@@ -74,4 +74,5 @@ if errorlevel 1 (
   echo [build] 警告: 交付副本复制失败
 ) else (
   echo [build] RUN:  %DIST%\voxel-launcher.exe   ^(可直接双击，无需管理员^)
+  echo [build] 便携模式: 配置/账户存 %DIST%\data，游戏文件存 %DIST%\.minecraft
 )
