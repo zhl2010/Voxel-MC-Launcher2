@@ -1,6 +1,6 @@
 // 配置存取
 //
-// 便携模式：用户数据默认放在 exe 同目录的 data\ 下，整个文件夹可以整体拷贝。
+// 便携模式：用户数据默认放在 exe 同目录的 VOXEL\ 下，整个文件夹可以整体拷贝。
 // 若该目录不可写（例如装在 Program Files），自动退回 %APPDATA%\Voxel Launcher。
 
 #pragma once
@@ -13,11 +13,11 @@ namespace voxel {
 // exe 所在目录；取不到返回空串
 std::wstring ExeDir();
 
-// exe 同目录下的 data；取不到 exe 路径时返回空串
+// exe 同目录下的 VOXEL；取不到 exe 路径时返回空串
 std::wstring PortableDataDir();
 
 // 用户数据目录：
-//   1. exe 同目录\data（可写时）
+//   1. exe 同目录\VOXEL（可写时）
 //   2. %APPDATA%\Voxel Launcher（兜底）
 std::wstring UserDataDir();
 

@@ -9,8 +9,6 @@
 
 #include "../net/http.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -263,9 +261,13 @@ bool ExtractMember(const std::wstring& archive, const std::wstring& member,
                             &error);
 }
 
-// 保证 maven 构件在 libraries 里（缺了就从 BMCL 镜像下载）。
-std::wstring EnsureMaven(const nlohmann::json& settings, const std::wstring& libraries,
-                         const MavenPart& part, std::wstring* error) {
+constexpr wchar_t kNeoForgeMaven[] = L"https://maven.neoforged.net/releases/";
+constexpr wchar_t kForgeMaven[] = L"https://maven.minecraftforge.net/";
+
+// 保证 maven 构件在 libraries 里（缺了就下载；镜像路由由 net 层按设置接管）。
+std::wstring EnsureMavenAt(const nlohmann::json& settings, const std::wstring& libraries,
+                           const std::wstring& base, const MavenPart& part,
+                           std::wstring* error) {
     const std::wstring rel = MavenRelPath(part);
     if (rel.empty()) return std::wstring();
     const std::wstring dest = fs::Join(libraries, rel);
@@ -274,8 +276,10 @@ std::wstring EnsureMaven(const nlohmann::json& settings, const std::wstring& lib
         if (error) *error = L"无法创建目录：" + fs::ParentDir(dest);
         return std::wstring();
     }
+    std::wstring root = base;
+    while (!root.empty() && root.back() == L'/') root.pop_back();
     std::wstring downloadError;
-    const std::wstring url = L"https://maven.neoforged.net/releases/" + rel;
+    const std::wstring url = root + L"/" + rel;
     if (!net::GetFile(url, dest, settings, &downloadError, [](uint64_t) {}, nullptr)) {
         if (error) *error = downloadError.empty() ? L"下载失败：" + rel : downloadError;
         return std::wstring();
@@ -283,10 +287,51 @@ std::wstring EnsureMaven(const nlohmann::json& settings, const std::wstring& lib
     return dest;
 }
 
+std::wstring EnsureMaven(const nlohmann::json& settings, const std::wstring& libraries,
+                         const MavenPart& part, std::wstring* error) {
+    return EnsureMavenAt(settings, libraries, kNeoForgeMaven, part, error);
+}
+
 std::string StripQuotes(std::string text) {
     while (!text.empty() && (text.front() == '\'' || text.front() == '"')) text.erase(text.begin());
     while (!text.empty() && (text.back() == '\'' || text.back() == '"')) text.pop_back();
     return text;
+}
+
+// 找到（必要时下载）原版客户端 jar —— 安装器 processor 的输入。
+// 顺带把该版本的 javaMajor 带出去，省得调用方再解析一遍。
+bool EnsureClientJar(const nlohmann::json& settings, const std::wstring& gameDir,
+                     const std::string& mc, std::wstring* clientJar, int* javaMajor,
+                     std::wstring* error) {
+    std::wstring detail;
+    const ResolvedVersion base = ResolveVersion(gameDir, settings, mc, &detail);
+    std::wstring jar = fs::Join(fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(base.jarId)),
+                                Utf8ToWide(base.jarId) + L".jar");
+    if (javaMajor) *javaMajor = base.javaMajor;
+    if (!fs::Exists(jar)) {
+        std::string clientUrl;
+        for (const auto& level : base.levels) {
+            if (!level.json.contains("downloads") || !level.json["downloads"].is_object()) continue;
+            const auto& downloads = level.json["downloads"];
+            if (!downloads.contains("client") || !downloads["client"].is_object()) continue;
+            clientUrl = downloads["client"].value("url", std::string());
+            if (!clientUrl.empty()) {
+                jar = fs::Join(fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(level.id)),
+                               Utf8ToWide(level.id) + L".jar");
+                break;
+            }
+        }
+        if (clientUrl.empty() || !fs::EnsureDir(fs::ParentDir(jar))) {
+            if (error) *error = L"找不到 Minecraft " + Utf8ToWide(mc) + L" 的客户端 jar";
+            return false;
+        }
+        if (!net::GetFile(Utf8ToWide(clientUrl), jar, settings, &detail, [](uint64_t) {}, nullptr)) {
+            if (error) *error = detail;
+            return false;
+        }
+    }
+    if (clientJar) *clientJar = jar;
+    return true;
 }
 
 // NeoForge 安装完之后补齐 FML 需要的两个文件：universal jar 与 srg 客户端 jar。
@@ -312,7 +357,7 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
             const std::wstring src = fs::Join(unpack, L"maven/" + universalRel);
             const std::wstring dest = fs::Join(libraries, universalRel);
             if (!fs::Exists(src) || !fs::EnsureDir(fs::ParentDir(dest))) break;
-            if (!CopyFileW(src.c_str(), dest.c_str(), FALSE)) break;
+            if (!fs::CopyFile(src, dest, false)) break;
         }
 
         // 2) install_profile.json：拿 installertools 坐标与 NeoForm 版本号
@@ -365,36 +410,9 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
         }
 
         // 3) 原版客户端 jar（processor 的输入）
-        ResolvedVersion base = ResolveVersion(gameDir, settings, mc, &detail);
-        std::wstring clientJar = fs::Join(
-            fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(base.jarId)),
-            Utf8ToWide(base.jarId) + L".jar");
-        if (!fs::Exists(clientJar)) {
-            std::string clientUrl;
-            for (const auto& level : base.levels) {
-                if (!level.json.contains("downloads") || !level.json["downloads"].is_object()) {
-                    continue;
-                }
-                const auto& downloads = level.json["downloads"];
-                if (!downloads.contains("client") || !downloads["client"].is_object()) continue;
-                clientUrl = downloads["client"].value("url", std::string());
-                if (!clientUrl.empty()) {
-                    clientJar = fs::Join(
-                        fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(level.id)),
-                        Utf8ToWide(level.id) + L".jar");
-                    break;
-                }
-            }
-            if (clientUrl.empty() || !fs::EnsureDir(fs::ParentDir(clientJar))) {
-                if (error) *error = L"找不到 Minecraft " + Utf8ToWide(mc) + L" 的客户端 jar";
-                break;
-            }
-            if (!net::GetFile(Utf8ToWide(clientUrl), clientJar, settings, &detail,
-                              [](uint64_t) {}, nullptr)) {
-                if (error) *error = detail;
-                break;
-            }
-        }
+        std::wstring clientJar;
+        int javaMajor = 8;
+        if (!EnsureClientJar(settings, gameDir, mc, &clientJar, &javaMajor, error)) break;
 
         // 4) binpatch
         const std::wstring binpatchDir = fs::Join(temp, L"binpatch");
@@ -413,7 +431,7 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
         if (!fs::EnsureDir(fs::ParentDir(patched)) || !fs::EnsureDir(fs::ParentDir(srg))) break;
 
         std::wstring javaError;
-        const JavaInfo java = SelectJava(settings, gameDir, base.javaMajor, &javaError);
+        const JavaInfo java = SelectJava(settings, gameDir, javaMajor, &javaError);
         if (java.path.empty()) {
             if (error) *error = javaError.empty() ? L"找不到可用的 Java" : javaError;
             break;
@@ -435,13 +453,246 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
             }
             break;
         }
-        CopyFileW(patched.c_str(), srg.c_str(), FALSE);
+        fs::CopyFile(patched, srg, false);
         if (!fs::Exists(srg)) break;
         ok = true;
     } while (false);
 
     fs::DeleteTree(temp);
     if (!ok && error && error->empty()) *error = L"NeoForge 运行时文件准备失败";
+    return ok;
+}
+
+// 读取 install_profile 的 data 字段：既支持 "KEY": { "client": "..." }，也支持
+// "KEY": "..."；值外层可能带引号或 maven 坐标用的方括号。
+std::string DataValue(const nlohmann::json& profile, const char* key, const char* side) {
+    if (!profile.contains("data") || !profile["data"].is_object()) return std::string();
+    const auto& data = profile["data"];
+    if (!data.contains(key)) return std::string();
+    const auto& node = data[key];
+    std::string value;
+    if (node.is_object()) {
+        value = node.value(side, std::string());
+    } else if (node.is_string()) {
+        value = node.get<std::string>();
+    }
+    return StripQuotes(value);
+}
+
+// "[net.minecraftforge:forge:26.3-66.1.8:client]" → "net.minecraftforge:forge:26.3-66.1.8:client"
+std::string StripBrackets(std::string text) {
+    if (text.size() >= 2 && text.front() == '[' && text.back() == ']') {
+        text = text.substr(1, text.size() - 2);
+    }
+    return StripQuotes(text);
+}
+
+// 从 jar 的 MANIFEST.MF 里读 Main-Class（processor 的入口类）。
+std::string JarMainClass(const std::wstring& jar, const std::wstring& temp) {
+    const std::wstring dir = fs::Join(temp, L"manifest");
+    if (!ExtractMember(jar, L"META-INF/MANIFEST.MF", dir)) return std::string();
+    const std::string raw = fs::ReadText(fs::Join(dir, L"META-INF/MANIFEST.MF"));
+    const std::string key = "Main-Class:";
+    size_t pos = raw.find(key);
+    if (pos == std::string::npos) return std::string();
+    pos += key.size();
+    const size_t end = raw.find_first_of("\r\n", pos);
+    std::string value = raw.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.erase(value.begin());
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.pop_back();
+    return value;
+}
+
+// processor 参数里的占位符替换（覆盖客户端 processor 会用到的几种）。
+std::wstring FillProcessorArg(const std::string& arg, const std::wstring& minecraftJar,
+                              const std::wstring& patched, const std::wstring& binpatch,
+                              const std::wstring& root, const std::wstring& installer,
+                              const std::string& mc) {
+    std::wstring text = Utf8ToWide(arg);
+    text = ReplaceAll(text, L"{MINECRAFT_JAR}", minecraftJar);
+    text = ReplaceAll(text, L"{PATCHED}", patched);
+    text = ReplaceAll(text, L"{BINPATCH}", binpatch);
+    text = ReplaceAll(text, L"{ROOT}", root);
+    text = ReplaceAll(text, L"{INSTALLER}", installer);
+    text = ReplaceAll(text, L"{SIDE}", L"client");
+    text = ReplaceAll(text, L"{MINECRAFT_VERSION}", Utf8ToWide(mc));
+    return text;
+}
+
+// Forge 现代安装器（带 version.json）不把客户端 jar 放进安装包，而是由
+// binarypatcher 把 data/client.lzma 打到原版客户端 jar 上，产出
+//   libraries/net/minecraftforge/forge/<ver>/forge-<ver>-client.jar
+// 这个文件不在任何 maven 上（版本 JSON 里 url 为空），安装时不自己跑 processor，
+// 启动时就会按 maven 坐标去下载一个 404 的地址。
+bool EnsureForgeRuntime(const nlohmann::json& settings, const std::wstring& gameDir,
+                        const std::wstring& installerJar, const std::string& mc,
+                        const std::string& loaderVersion, std::wstring* error) {
+    (void)loaderVersion;
+    const std::wstring libraries = fs::Join(gameDir, L"libraries");
+    const std::wstring temp = fs::UniqueTempPath(L"voxel-forge");
+    if (!fs::EnsureDir(temp)) {
+        if (error) *error = L"无法创建临时目录";
+        return false;
+    }
+
+    bool ok = false;
+    do {
+        // 1) install_profile.json：processor、占位符与期望 hash 都在这儿
+        const std::wstring profileDir = fs::Join(temp, L"profile");
+        if (!ExtractMember(installerJar, L"install_profile.json", profileDir)) {
+            // 没有 processor 信息的老安装器不需要这一步
+            ok = true;
+            break;
+        }
+        const std::string rawProfile = fs::ReadText(fs::Join(profileDir, L"install_profile.json"));
+        const nlohmann::json profile = nlohmann::json::parse(rawProfile, nullptr, false);
+        if (profile.is_discarded() || !profile.is_object() ||
+            !profile.contains("processors") || !profile["processors"].is_array()) {
+            ok = true;
+            break;
+        }
+
+        // 2) 找客户端 processor：sides 含 client，参数里有 BINPATCH
+        nlohmann::json processor;
+        for (const auto& candidate : profile["processors"]) {
+            if (!candidate.is_object() || !candidate.contains("args") ||
+                !candidate["args"].is_array()) {
+                continue;
+            }
+            if (candidate.contains("sides") && candidate["sides"].is_array()) {
+                bool client = false;
+                for (const auto& side : candidate["sides"]) {
+                    if (side.is_string() && side.get<std::string>() == "client") client = true;
+                }
+                if (!client) continue;
+            }
+            const std::string argsDump = candidate["args"].dump();
+            if (argsDump.find("BINPATCH") == std::string::npos ||
+                argsDump.find("--apply") == std::string::npos) {
+                continue;
+            }
+            processor = candidate;
+            break;
+        }
+        if (processor.is_null() || processor.empty()) {
+            // 1.13~1.16 的部分安装器不走 binarypatcher，没有就跳过
+            ok = true;
+            break;
+        }
+
+        // 3) 目标文件与期望 sha1
+        const MavenPart patchedPart =
+            ParseMaven(StripBrackets(DataValue(profile, "PATCHED", "client")));
+        if (patchedPart.artifact.empty()) break;
+        const std::wstring patched = fs::Join(libraries, MavenRelPath(patchedPart));
+        std::string expected = DataValue(profile, "PATCHED_SHA", "client");
+        for (auto& ch : expected) {
+            ch = static_cast<char>(::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (fs::Exists(patched) &&
+            (expected.empty() || crypto::Sha1FileHex(patched) == expected)) {
+            ok = true;
+            break;
+        }
+
+        // 4) 补齐 processor 的 jar 与 classpath
+        std::wstring detail;
+        const std::wstring processorJar = EnsureMavenAt(
+            settings, libraries, kForgeMaven,
+            ParseMaven(processor.value("jar", std::string())), &detail);
+        if (processorJar.empty()) {
+            if (error) *error = detail;
+            break;
+        }
+        const std::string mainClass = JarMainClass(processorJar, temp);
+        if (mainClass.empty()) {
+            if (error) *error = L"Forge processor 的 jar 缺少 Main-Class";
+            break;
+        }
+        std::wstring classpath = processorJar;
+        bool classpathOk = true;
+        if (processor.contains("classpath") && processor["classpath"].is_array()) {
+            for (const auto& entry : processor["classpath"]) {
+                if (!entry.is_string()) continue;
+                const std::wstring jar = EnsureMavenAt(
+                    settings, libraries, kForgeMaven,
+                    ParseMaven(entry.get<std::string>()), &detail);
+                if (jar.empty()) {
+                    classpathOk = false;
+                    break;
+                }
+#ifdef _WIN32
+                classpath += L";" + jar;
+#else
+                classpath += L":" + jar;
+#endif
+            }
+        }
+        if (!classpathOk) {
+            if (error) *error = detail;
+            break;
+        }
+
+        // 5) 原版客户端 jar（processor 输入）
+        std::wstring clientJar;
+        int javaMajor = 8;
+        if (!EnsureClientJar(settings, gameDir, mc, &clientJar, &javaMajor, error)) break;
+
+        // 6) 解出 binpatch（安装包内路径，如 data/client.lzma）
+        std::string binpatchMember = DataValue(profile, "BINPATCH", "client");
+        while (!binpatchMember.empty() &&
+               (binpatchMember.front() == '/' || binpatchMember.front() == '\\')) {
+            binpatchMember.erase(binpatchMember.begin());
+        }
+        if (binpatchMember.empty()) break;
+        const std::wstring binpatchDir = fs::Join(temp, L"binpatch");
+        if (!ExtractMember(installerJar, Utf8ToWide(binpatchMember), binpatchDir)) break;
+        const std::wstring binpatchFile = fs::Join(binpatchDir, Utf8ToWide(binpatchMember));
+        if (!fs::Exists(binpatchFile)) break;
+
+        // 7) 跑 processor（参数按 install_profile 原样替换占位符）
+        std::wstring javaError;
+        const JavaInfo java = SelectJava(settings, gameDir, javaMajor, &javaError);
+        if (java.path.empty()) {
+            if (error) *error = javaError.empty() ? L"找不到可用的 Java" : javaError;
+            break;
+        }
+        if (!fs::EnsureDir(fs::ParentDir(patched))) break;
+
+        std::vector<std::wstring> args{L"-cp", classpath, Utf8ToWide(mainClass)};
+        bool argsOk = true;
+        for (const auto& arg : processor["args"]) {
+            if (!arg.is_string()) continue;
+            const std::wstring filled = FillProcessorArg(arg.get<std::string>(), clientJar, patched,
+                                                         binpatchFile, gameDir, installerJar, mc);
+            if (filled.find(L'{') != std::wstring::npos) {
+                if (error) *error = L"Forge processor 参数不受支持：" + filled;
+                argsOk = false;
+                break;
+            }
+            args.push_back(filled);
+        }
+        if (!argsOk) break;
+
+        int code = 0;
+        std::wstring runError;
+        if (!proc::RunCapture(java.path, args, temp, 1800000, &code, &runError) || code != 0 ||
+            !fs::Exists(patched)) {
+            if (error) {
+                *error = L"Forge processor 执行失败" +
+                         (runError.empty() ? L"" : L"：" + runError);
+            }
+            break;
+        }
+        if (!expected.empty() && crypto::Sha1FileHex(patched) != expected) {
+            if (error) *error = L"Forge 客户端 jar 校验失败（sha1 不符）";
+            break;
+        }
+        ok = true;
+    } while (false);
+
+    fs::DeleteTree(temp);
+    if (!ok && error && error->empty()) *error = L"Forge 运行时文件准备失败";
     return ok;
 }
 
@@ -566,16 +817,20 @@ nlohmann::json InstallNeoLike(const nlohmann::json& settings, const std::wstring
         profile = profile["versionInfo"];
     }
 
-    // NeoForge 26.x：FML 启动时还要 universal jar 和 srg 客户端 jar，
-    // 这两样由安装器的 processor 生成，必须在这里补上；否则版本能写出来但一启动就报损坏。
-    if (isNeo && !oldStyle) {
+    // 现代安装器（带 version.json）的客户端 jar 都由 processor 生成：
+    //   NeoForge 26.x 需要 universal jar + srg 客户端 jar；
+    //   Forge 需要 binarypatcher 产出 forge-<ver>-client.jar（maven 上没有这个文件）。
+    // 不在这里补，版本能写出来但一启动就报损坏或下载 404。
+    if (!oldStyle) {
         std::wstring runtimeError;
         const bool runtimeOk =
-            EnsureNeoForgeRuntime(settings, gameDir, jarPath, mc, loaderVersion, &runtimeError);
+            isNeo ? EnsureNeoForgeRuntime(settings, gameDir, jarPath, mc, loaderVersion,
+                                          &runtimeError)
+                  : EnsureForgeRuntime(settings, gameDir, jarPath, mc, loaderVersion, &runtimeError);
         fs::DeleteTree(tempDir);
         if (!runtimeOk) {
             throw std::runtime_error(runtimeError.empty()
-                                         ? std::string("NeoForge 运行时文件准备失败")
+                                         ? std::string(source.loader + " 运行时文件准备失败")
                                          : WideToUtf8(runtimeError));
         }
     } else {

@@ -21,6 +21,20 @@ const AssetEntry kAssets[] = {
     // 默认皮肤（史蒂夫 / 爱丽克丝），没上传皮肤时随机挑一张裁头像
     {106, L"skin-steve.png", L"image/png"},
     {107, L"skin-alex.png", L"image/png"},
+    // 版本图标：内置图标选择器里的候选图
+    {108, L"vi-grass.png", L"image/png"},
+    {109, L"vi-dirt.png", L"image/png"},
+    {110, L"vi-cobblestone.png", L"image/png"},
+    {111, L"vi-coal-ore.png", L"image/png"},
+    {112, L"vi-iron-ore.png", L"image/png"},
+    {113, L"vi-diamond-ore.png", L"image/png"},
+    {114, L"vi-copper-ore.png", L"image/png"},
+    {115, L"vi-iron-block.png", L"image/png"},
+    {116, L"vi-gold-block.png", L"image/png"},
+    {117, L"vi-lapis-block.png", L"image/png"},
+    {118, L"vi-emerald-block.png", L"image/png"},
+    {119, L"vi-ice.png", L"image/png"},
+    {120, L"vi-netherite-block.png", L"image/png"},
 };
 
 bool LoadResourceBytes(int id, std::vector<unsigned char>& data) {

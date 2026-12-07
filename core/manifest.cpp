@@ -6,6 +6,7 @@
 
 #include "../net/http.h"
 
+#include <chrono>
 #include <mutex>
 
 namespace voxel {
@@ -33,12 +34,8 @@ std::mutex g_mutex;
 std::wstring CacheFile() { return fs::Join(UserDataDir(), L"version-manifest-cache.json"); }
 
 long long NowMs() {
-    FILETIME ft{};
-    GetSystemTimeAsFileTime(&ft);
-    LARGE_INTEGER value;
-    value.LowPart = ft.dwLowDateTime;
-    value.HighPart = static_cast<LONG>(ft.dwHighDateTime);
-    return value.QuadPart / 10000;  // 100ns → ms
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
 // 解析清单并保留 url —— 下载单个版本 JSON 时必须靠它

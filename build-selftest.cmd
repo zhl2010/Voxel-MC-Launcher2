@@ -17,12 +17,14 @@ cl /nologo /std:c++20 /utf-8 /EHsc /O2 /W3 /MD /DUNICODE /D_UNICODE /DNOMINMAX ^
    /I"%ROOT%." /I"%ROOT%core" /I"%ROOT%net" /I"%ROOT%launch" /I"%ROOT%third_party" ^
    "%ROOT%tools\selftest.cpp" ^
    "%ROOT%core\config.cpp" "%ROOT%core\versions.cpp" "%ROOT%core\crypto.cpp" ^
-   "%ROOT%core\manifest.cpp" "%ROOT%core\auth.cpp" "%ROOT%core\dirs.cpp" ^
-   "%ROOT%core\proc.cpp" "%ROOT%core\installer.cpp" "%ROOT%net\http.cpp" ^
+   "%ROOT%core\crypto_win.cpp" "%ROOT%core\manifest.cpp" "%ROOT%core\auth.cpp" ^
+   "%ROOT%core\dirs.cpp" "%ROOT%core\proc.cpp" "%ROOT%core\installer.cpp" ^
+   "%ROOT%core\vmeta.cpp" "%ROOT%core\skin.cpp" "%ROOT%core\oauth.cpp" ^
+   "%ROOT%platform\process_win.cpp" "%ROOT%net\http.cpp" ^
    "%ROOT%launch\launch.cpp" ^
    /Fo"%OUT%\obj-selftest\\" /Fe"%OUT%\selftest.exe" ^
    /link /SUBSYSTEM:CONSOLE ^
-   user32.lib gdi32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib advapi32.lib winhttp.lib bcrypt.lib
+   user32.lib gdi32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib advapi32.lib winhttp.lib bcrypt.lib crypt32.lib
 
 if errorlevel 1 (
   echo [selftest] FAILED

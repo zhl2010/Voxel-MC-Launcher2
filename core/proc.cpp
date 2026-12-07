@@ -1,4 +1,12 @@
+#ifndef _WIN32
+#define _GNU_SOURCE  // posix_spawn_file_actions_addchdir_np
+#endif
+
 #include "proc.h"
+
+#include "util.h"
+
+#ifdef _WIN32
 
 #include <windows.h>
 #include <algorithm>
@@ -32,7 +40,7 @@ std::wstring Quote(const std::wstring& arg) {
 }
 
 bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
-                const std::wstring& cwd, DWORD timeoutMs, int* exitCode, std::wstring* error) {
+                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error) {
     SECURITY_ATTRIBUTES attributes{};
     attributes.nLength = sizeof(attributes);
     attributes.bInheritHandle = TRUE;
@@ -94,7 +102,6 @@ bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
         }
         Sleep(10);
     }
-    // 进程已退出，把管道里剩下的读干净（防止子进程写满管道后卡在退出路径上）
     if (!timedOut) {
         while (drainOnce()) {
         }
@@ -123,3 +130,156 @@ bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
 }
 
 }  // namespace voxel::proc
+
+#else  // ---------------------------------------------------------------- POSIX
+
+#include <poll.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <cwctype>
+#include <string>
+#include <vector>
+
+extern char** environ;
+
+namespace voxel::proc {
+namespace {
+
+bool NeedsQuote(wchar_t ch) {
+    return !(iswalnum(ch) || ch == L'_' || ch == L'-' || ch == L'.' || ch == L'/' ||
+             ch == L':' || ch == L'+' || ch == L',' || ch == L'=' || ch == L'@');
+}
+
+}  // namespace
+
+std::wstring Quote(const std::wstring& arg) {
+    if (arg.empty()) return L"''";
+    bool plain = true;
+    for (const wchar_t ch : arg) {
+        if (NeedsQuote(ch)) {
+            plain = false;
+            break;
+        }
+    }
+    if (plain) return arg;
+
+    std::wstring out = L"'";
+    for (const wchar_t ch : arg) {
+        if (ch == L'\'') {
+            out += L"'\\''";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    out.push_back(L'\'');
+    return out;
+}
+
+bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
+                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error) {
+    int fds[2] = {-1, -1};
+    if (pipe(fds) != 0) {
+        if (error) *error = L"创建管道失败";
+        return false;
+    }
+
+    std::vector<std::string> storage;
+    storage.reserve(args.size() + 1);
+    const std::string exeText = WideToUtf8(exe);
+    storage.push_back(exeText);
+    for (const auto& arg : args) storage.push_back(WideToUtf8(arg));
+
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (auto& item : storage) argv.push_back(item.data());
+    argv.push_back(nullptr);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, fds[0]);
+    posix_spawn_file_actions_addclose(&actions, fds[1]);
+
+    const std::string cwdText = WideToUtf8(cwd);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29))
+    if (!cwdText.empty()) posix_spawn_file_actions_addchdir_np(&actions, cwdText.c_str());
+#endif
+
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+
+    pid_t pid = 0;
+    const int rc = posix_spawnp(&pid, exeText.c_str(), &actions, &attributes, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    close(fds[1]);
+
+    if (rc != 0) {
+        close(fds[0]);
+        if (error) *error = L"无法启动 " + exe + L"（" + Utf8ToWide(std::strerror(rc)) + L"）";
+        return false;
+    }
+
+    const int deadline = timeoutMs;
+    int waited = 0;
+    char buffer[4096];
+    bool exited = false;
+    int status = 0;
+
+    for (;;) {
+        pollfd entry{fds[0], POLLIN, 0};
+        const int ready = poll(&entry, 1, 50);
+        if (ready > 0 && (entry.revents & (POLLIN | POLLHUP))) {
+            const ssize_t got = read(fds[0], buffer, sizeof(buffer));
+            if (got > 0) continue;
+            if (got < 0 && errno == EINTR) continue;
+        }
+
+        const pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            exited = true;
+            break;
+        }
+        if (got < 0 && errno != EINTR) break;
+
+        waited += 50;
+        if (deadline >= 0 && waited >= deadline) break;
+    }
+
+    close(fds[0]);
+
+    if (!exited) {
+        kill(-pid, SIGTERM);
+        usleep(200 * 1000);
+        kill(-pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        if (error) *error = L"命令超时：" + exe;
+        return false;
+    }
+
+    int code = 0;
+    if (WIFEXITED(status)) {
+        code = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        code = 128 + WTERMSIG(status);
+    }
+
+    if (exitCode) *exitCode = code;
+    if (code != 0) {
+        if (error) *error = exe + L" 返回错误码 " + std::to_wstring(code);
+        return false;
+    }
+    return true;
+}
+
+}  // namespace voxel::proc
+
+#endif

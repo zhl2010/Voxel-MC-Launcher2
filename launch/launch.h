@@ -9,7 +9,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <windows.h>
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -17,6 +16,7 @@
 #include <thread>
 
 #include "core/auth.h"
+#include "platform/os.h"
 
 namespace voxel {
 
@@ -53,8 +53,7 @@ class Launcher {
     std::string status_ = "idle";
     nlohmann::json current_ = nullptr;
     nlohmann::json accountJson_ = nullptr;
-    HANDLE process_ = nullptr;
-    std::thread worker_;
+    platform::ProcessHandle process_ = platform::kInvalidProcess;    std::thread worker_;
 };
 
 }  // namespace voxel

@@ -1,0 +1,687 @@
+#include "commands.h"
+
+#include "bridge.h"
+
+#include "../core/auth.h"
+#include "../core/config.h"
+#include "../core/crypto.h"
+#include "../core/dirs.h"
+#include "../core/fs.h"
+#include "../core/installer.h"
+#include "../core/loader.h"
+#include "../core/mods.h"
+#include "../core/oauth.h"
+#include "../core/skin.h"
+#include "../core/util.h"
+#include "../core/vmeta.h"
+#include "../core/versions.h"
+#include "../launch/launch.h"
+
+#include <algorithm>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace voxel::app {
+namespace {
+
+nlohmann::json EmitEnvelope(const std::string& type, const nlohmann::json& data) {
+    return nlohmann::json{{"type", type}, {"data", data}};
+}
+
+}  // namespace
+
+nlohmann::json BuildAppInfo(const nlohmann::json& settings, Host& host) {
+    const std::wstring gameDir = voxel::ResolveGameDir(settings);
+    const std::wstring dataDir = voxel::UserDataDir();
+
+    // 默认游戏目录与 ResolveGameDir 保持一致：exe 同级 .minecraft
+    const std::wstring defaultGameDir = voxel::ResolveGameDir(nlohmann::json::object());
+
+    int totalMemory = voxel::SystemMemoryMb();
+    if (totalMemory <= 0) totalMemory = 8192;
+
+    const voxel::JavaInfo java = voxel::SelectJava(settings, gameDir, 0, nullptr);
+
+    return nlohmann::json{
+        {"version", "2.5.0"},
+        {"emlVersion", "native"},
+        {"electron", "—"},
+        {"chrome", "—"},
+        {"node", "—"},
+        {"platform", host.Platform()},
+        {"arch", host.Arch()},
+        {"gameDir", voxel::WideToUtf8(gameDir)},
+        {"defaultGameDir", voxel::WideToUtf8(defaultGameDir)},
+        {"gameDirIsCustom", !settings.value("gameDir", std::string()).empty()},
+        {"versionsDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"versions"))},
+        {"instanceDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"versions"))},
+        {"dataDir", voxel::WideToUtf8(dataDir)},
+        {"modsDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"mods"))},
+        {"savesDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"saves"))},
+        {"resourcepacksDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"resourcepacks"))},
+        {"shaderpacksDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"shaderpacks"))},
+        {"crashReportsDir", voxel::WideToUtf8(voxel::fs::Join(gameDir, L"crash-reports"))},
+        // 启动器日志跟用户数据一起放在 VOXEL/logs，不在游戏目录里
+        {"logsDir", voxel::WideToUtf8(voxel::fs::Join(dataDir, L"logs"))},
+        {"userData", voxel::WideToUtf8(dataDir)},
+        {"totalMemoryMB", totalMemory},
+        {"javaPath", voxel::WideToUtf8(java.path)},
+        {"javaVersion", voxel::WideToUtf8(java.version)},
+        {"javaMajor", java.major},
+    };
+}
+
+Commands::Commands(std::shared_ptr<Bridge> bridge, Host& host)
+    : bridge_(std::move(bridge)), host_(host) {
+    // 便携模式：数据目录在 exe 同级的 VOXEL/ 下。
+    // 首次升级到这个版本时，把旧的用户目录配置与账户搬过来。
+    voxel::MigrateLegacyDataIfNeeded();
+    settings_ = voxel::LoadSettings();
+}
+
+nlohmann::json Commands::Snapshot() {
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    return settings_;
+}
+
+void Commands::Replace(const nlohmann::json& next) {
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    settings_ = next;
+}
+
+nlohmann::json Commands::Settings() { return Snapshot(); }
+
+void Commands::Register() {
+    const auto bridge = bridge_;
+    const auto emitGame = [bridge](const std::string& event, const nlohmann::json& payload) {
+        bridge->Emit(event, payload);
+    };
+    const auto setDownloadCancel = [this](const std::string& id,
+                                          std::shared_ptr<std::atomic<bool>> flag) {
+        std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
+        downloadCancels_[id] = std::move(flag);
+    };
+    const auto clearDownloadCancel = [this](const std::string& id) {
+        std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
+        downloadCancels_.erase(id);
+    };
+
+    // ---- 引导与设置 ----
+    bridge_->Register("app_bootstrap", [this](const nlohmann::json&) {
+        const nlohmann::json current = Snapshot();
+        voxel::Account account;
+        nlohmann::json accountJson = nullptr;
+        if (voxel::LoadAccount(account)) accountJson = account.ToJson();
+        return nlohmann::json{
+            {"settings", current},
+            {"account", accountJson},
+            {"gameState", voxel::Launcher::Instance().State()},
+            {"appInfo", BuildAppInfo(current, host_)},
+        };
+    });
+
+    bridge_->Register("app_info", [this](const nlohmann::json&) {
+        return BuildAppInfo(Snapshot(), host_);
+    });
+
+    bridge_->Register("settings_save", [this](const nlohmann::json& args) {
+        const nlohmann::json patch =
+            args.contains("patch") ? args["patch"] : nlohmann::json::object();
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        const nlohmann::json next = voxel::MergeAllowed(patch, settings_);
+        if (!voxel::SaveSettings(next)) throw std::runtime_error("配置写入失败");
+        settings_ = next;
+        return next;
+    });
+
+    // ---- 界面缩放 ----
+    bridge_->Register("ui_set_scale", [this](const nlohmann::json& args) {
+        const int value = args.value("value", 100);
+        {
+            std::lock_guard<std::mutex> lock(settingsMutex_);
+            settings_["uiScale"] = value;
+            voxel::SaveSettings(settings_);
+        }
+        host_.ApplyZoom(value);
+        return nlohmann::json(value);
+    });
+
+    // ---- 模组加载器 ----
+    bridge_->RegisterAsync("loaders_list", [this](const nlohmann::json& args, Reply reply) {
+        const std::string mcVersion = args.value("mcVersion", std::string());
+        try {
+            reply.Ok(voxel::loader::ListLoaders(Snapshot(), mcVersion));
+        } catch (const std::exception& error) {
+            reply.Fail(std::string("加载器列表获取失败：") + error.what());
+        }
+    });
+
+    bridge_->RegisterAsync("loader_install", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        const std::string mcVersion = payload.value("gameVersion", std::string());
+        const std::string loader = payload.value("loader", std::string());
+        const std::string loaderVersion = payload.value("loaderVersion", std::string());
+        const std::string customName = payload.value("customName", std::string());
+        try {
+            const nlohmann::json current = Snapshot();
+            reply.Ok(voxel::loader::InstallLoader(current, voxel::ResolveGameDir(current),
+                                                  mcVersion, loader, loaderVersion, customName));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    // ---- Modrinth 内容：模组 / 资源包 / 光影包 ----
+    bridge_->RegisterAsync("mods_search", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        try {
+            reply.Ok(voxel::mods::Search(Snapshot(), payload));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    bridge_->RegisterAsync("mods_versions", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        try {
+            reply.Ok(voxel::mods::Versions(Snapshot(), payload));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    bridge_->RegisterAsync("mods_install", [this, setDownloadCancel,
+                                            clearDownloadCancel](const nlohmann::json& args,
+                                                                 Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        const std::string projectId = payload.value("projectId", std::string());
+        const std::string taskId =
+            "mod:" + (projectId.empty() ? payload.value("versionId", std::string()) : projectId);
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        setDownloadCancel(taskId, cancel);
+        try {
+            const nlohmann::json current = Snapshot();
+            const auto progress = [this, taskId](const nlohmann::json& data) {
+                nlohmann::json tagged = data;
+                tagged["taskId"] = taskId;
+                bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
+            };
+            reply.Ok(voxel::mods::Install(current, voxel::ResolveGameDir(current), payload,
+                                          cancel.get(), progress));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+        clearDownloadCancel(taskId);
+    });
+
+    bridge_->RegisterAsync("mods_installed", [this](const nlohmann::json& args, Reply reply) {
+        const std::string target = args.value("versionId", std::string());
+        const bool isolated = !target.empty();
+        try {
+            const nlohmann::json current = Snapshot();
+            reply.Ok(voxel::mods::Installed(voxel::ResolveGameDir(current), target, isolated));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    bridge_->RegisterAsync("mods_icon", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        try {
+            reply.Ok(voxel::mods::Icon(Snapshot(), payload));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    // ---- 版本清单（要联网，走工作线程）----
+    bridge_->RegisterAsync("versions_list", [this](const nlohmann::json& args, Reply reply) {
+        const bool force = args.value("force", false);
+        try {
+            nlohmann::json payload = voxel::ListVersions(Snapshot(), force);
+            // 把自定义显示名 / 图标一并带上，前端不用再拉一次
+            const nlohmann::json meta = voxel::vmeta::All();
+            if (payload.contains("versions") && payload["versions"].is_array()) {
+                for (auto& item : payload["versions"]) {
+                    const std::string id = item.value("id", std::string());
+                    if (!meta.contains(id)) continue;
+                    const auto& m = meta[id];
+                    const std::string name = m.value("displayName", std::string());
+                    if (!name.empty()) item["displayName"] = name;
+                    const std::string icon = m.value("icon", std::string());
+                    if (!icon.empty()) item["icon"] = icon;
+                }
+            }
+            reply.Ok(payload);
+        } catch (const std::exception& error) {
+            reply.Fail(std::string("版本清单获取失败：") + error.what());
+        }
+    });
+
+    bridge_->Register("versions_open_folder", [this](const nlohmann::json& args) {
+        const std::string id = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
+        const std::wstring dir =
+            voxel::fs::Join(voxel::fs::Join(voxel::ResolveGameDir(Snapshot()), L"versions"),
+                            voxel::Utf8ToWide(id));
+        if (!voxel::fs::Exists(dir)) throw std::runtime_error("该版本目录不存在");
+        host_.OpenDirectory(dir);
+        return nlohmann::json::object();
+    });
+
+    bridge_->Register("versions_delete", [this](const nlohmann::json& args) {
+        const std::string id = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
+        const std::wstring versionsDir =
+            voxel::fs::Join(voxel::ResolveGameDir(Snapshot()), L"versions");
+        const std::wstring dir = voxel::fs::Join(versionsDir, voxel::Utf8ToWide(id));
+        if (!voxel::fs::Exists(dir)) throw std::runtime_error("该版本目录不存在");
+        // 删除前先看有没有实例继承它：实例的 json 只写 inheritsFrom，
+        // 父版本一删，这些实例会全部启动失败。
+        std::vector<std::wstring> dependents;
+        for (const auto& child : voxel::fs::ListDirs(versionsDir)) {
+            if (child == voxel::Utf8ToWide(id)) continue;
+            const std::string text = voxel::fs::ReadText(
+                voxel::fs::Join(voxel::fs::Join(versionsDir, child), child + L".json"));
+            if (text.empty()) continue;
+            try {
+                const nlohmann::json parsed = nlohmann::json::parse(text);
+                if (parsed.value("inheritsFrom", std::string()) == id) dependents.push_back(child);
+            } catch (const std::exception&) {
+            }
+        }
+        if (!dependents.empty()) {
+            throw std::runtime_error("还有 " + std::to_string(dependents.size()) +
+                                     " 个实例继承自 " + id + "（" +
+                                     voxel::WideToUtf8(dependents.front()) + " 等），请先删除这些实例");
+        }
+        if (!voxel::fs::DeleteTree(dir)) throw std::runtime_error("删除失败，可能有文件被占用");
+        return nlohmann::json{{"ok", true}};
+    });
+
+    // ---- 离线账户 ----
+    bridge_->Register("auth_offline", [](const nlohmann::json& args) {
+        const std::string name = args.value("username", std::string());
+        if (!voxel::ValidOfflineName(name)) {
+            throw std::runtime_error("用户名需为 3–16 位字母、数字或下划线");
+        }
+        const voxel::Account account = voxel::MakeOfflineAccount(name);
+        if (!voxel::SaveAccount(account)) throw std::runtime_error("账户信息写入失败");
+        return account.ToJson();
+    });
+
+    bridge_->Register("auth_logout", [](const nlohmann::json&) {
+        voxel::ClearAccount();
+        return nlohmann::json(nullptr);
+    });
+
+    // ---- 第三方登录 ----
+    bridge_->RegisterAsync("auth_microsoft", [this](const nlohmann::json&, Reply reply) {
+        try {
+            const nlohmann::json current = Snapshot();
+            const voxel::auth::DeviceCode code =
+                voxel::auth::StartMicrosoftDeviceCode(current);
+            if (!code.ok) throw std::runtime_error(code.error);
+
+            reply.Event("game:event",
+                        EmitEnvelope("log", {{"message", "请在浏览器打开 " + code.verifyUrl +
+                                                              " 并输入代码 " + code.userCode},
+                                             {"level", "INFO"}}));
+
+            std::string error;
+            const voxel::Account account = voxel::auth::CompleteMicrosoftLogin(
+                current, code,
+                [&](const std::string& status) {
+                    reply.Event("game:event",
+                                EmitEnvelope("log", {{"message", status}, {"level", "INFO"}}));
+                },
+                &error);
+            if (account.IsEmpty()) throw std::runtime_error(error);
+            reply.Ok(account.ToJson());
+        } catch (const std::exception& e) {
+            reply.Fail(e.what());
+        }
+    });
+
+    bridge_->RegisterAsync("auth_yggdrasil", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json creds =
+            args.contains("credentials") ? args["credentials"] : nlohmann::json::object();
+        try {
+            const nlohmann::json current = Snapshot();
+            std::string error;
+            const voxel::Account account = voxel::auth::YggdrasilLogin(
+                current, creds.value("server", std::string()),
+                creds.value("username", std::string()), creds.value("password", std::string()),
+                &error);
+            if (account.IsEmpty()) throw std::runtime_error(error);
+            reply.Ok(account.ToJson());
+        } catch (const std::exception& e) {
+            reply.Fail(e.what());
+        }
+    });
+
+    bridge_->Register("skin_get", [](const nlohmann::json&) { return voxel::SkinInfo(); });
+
+    bridge_->Register("skin_set_model", [](const nlohmann::json& args) {
+        const std::string model = args.value("model", std::string());
+        if (!voxel::SetSkinModel(model)) {
+            throw std::runtime_error("皮肤模型只能是 steve 或 alex");
+        }
+        return voxel::SkinInfo();
+    });
+
+    bridge_->RegisterAsync("skin_face", [this](const nlohmann::json&, Reply reply) {
+        // 在线账户的皮肤需要联网取，所以是异步命令。
+        voxel::Account account;
+        if (!voxel::LoadAccount(account) || account.IsEmpty() || account.type == "crack") {
+            reply.Ok(nlohmann::json(nullptr));
+            return;
+        }
+        try {
+            const std::string data = voxel::skin::OnlineSkinDataUrl(Snapshot(), account);
+            reply.Ok(data.empty() ? nlohmann::json(nullptr) : nlohmann::json(data));
+        } catch (const std::exception&) {
+            reply.Ok(nlohmann::json(nullptr));
+        }
+    });
+
+    bridge_->Register("skin_upload", [this](const nlohmann::json&) {
+        const std::wstring file = voxel::PickPngFile(host_.Window());
+        if (file.empty()) return nlohmann::json(nullptr);
+        std::string error;
+        if (!voxel::ApplySkin(file, &error)) {
+            throw std::runtime_error(error.empty() ? "皮肤文件无效" : error);
+        }
+        std::wstring name = file;
+        const size_t slash = name.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) name = name.substr(slash + 1);
+        return nlohmann::json{{"name", voxel::WideToUtf8(name)},
+                              {"dataUrl", voxel::SkinDataUrl()}};
+    });
+
+    bridge_->Register("skin_clear", [](const nlohmann::json&) {
+        voxel::ClearSkin();
+        return nlohmann::json{{"ok", true}};
+    });
+
+    // ---- 目录选择 ----
+    bridge_->Register("directories_choose_game", [this](const nlohmann::json&) {
+        const std::wstring chosen =
+            voxel::PickFolder(host_.Window(), voxel::ResolveGameDir(Snapshot()));
+        return nlohmann::json(voxel::WideToUtf8(chosen));
+    });
+
+    bridge_->Register("directories_set_game_dir", [this](const nlohmann::json& args) {
+        const std::string raw = args.value("value", std::string());
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        if (raw.empty()) {
+            settings_["gameDir"] = "";
+        } else {
+            const std::wstring dir = voxel::Utf8ToWide(raw);
+            if (dir.empty()) throw std::runtime_error("路径无效");
+            // 网络路径（\\主机\共享）会让启动器主动向该主机发起连接；
+            // 下载内容也可能落在别人的机器上，一律拒绝。
+            if (dir.rfind(L"\\\\", 0) == 0 || dir.rfind(L"//", 0) == 0) {
+                throw std::runtime_error("不支持网络路径，请选择本机文件夹");
+            }
+            if (!voxel::fs::Exists(dir)) {
+                if (!voxel::fs::EnsureDir(dir)) throw std::runtime_error("无法创建该目录");
+            } else if (!voxel::fs::IsDirectory(dir)) {
+                throw std::runtime_error("该路径不是文件夹");
+            }
+            settings_["gameDir"] = raw;
+        }
+        if (!voxel::SaveSettings(settings_)) throw std::runtime_error("配置写入失败");
+        return nlohmann::json{{"settings", settings_},
+                              {"appInfo", BuildAppInfo(settings_, host_)}};
+    });
+
+    bridge_->Register("dialog_choose_java", [this](const nlohmann::json&) {
+        const std::wstring file = voxel::PickJavaFile(host_.Window());
+        return nlohmann::json(voxel::WideToUtf8(file));
+    });
+
+    bridge_->Register("mods_choose_dir", [this](const nlohmann::json& args) {
+        const std::string current = args.value("currentDir", std::string());
+        const std::wstring initial =
+            current.empty() ? voxel::fs::Join(voxel::ResolveGameDir(Snapshot()), L"mods")
+                            : voxel::Utf8ToWide(current);
+        const std::wstring chosen = voxel::PickFolder(host_.Window(), initial);
+        return nlohmann::json(voxel::WideToUtf8(chosen));
+    });
+
+    bridge_->Register("app_open_path", [this](const nlohmann::json& args) {
+        std::string target = args.value("target", std::string());
+        if (target.empty()) throw std::runtime_error("缺少目标路径");
+        // 前端传的是命名目标，在这里解析成真实路径，避免落到进程 CWD 下
+        const std::wstring gameDir = voxel::ResolveGameDir(Snapshot());
+        std::wstring path;
+        if (target == "game") {
+            path = gameDir;
+        } else if (target == "versions") {
+            path = voxel::fs::Join(gameDir, L"versions");
+        } else if (target == "mods") {
+            path = voxel::fs::Join(gameDir, L"mods");
+        } else if (target == "saves") {
+            path = voxel::fs::Join(gameDir, L"saves");
+        } else if (target == "resourcepacks") {
+            path = voxel::fs::Join(gameDir, L"resourcepacks");
+        } else if (target == "shaderpacks") {
+            path = voxel::fs::Join(gameDir, L"shaderpacks");
+        } else if (target == "crash-reports") {
+            path = voxel::fs::Join(gameDir, L"crash-reports");
+        } else if (target == "logs" || target == "latest-log") {
+            path = voxel::fs::Join(voxel::UserDataDir(), L"logs");
+        } else if (target == "userData") {
+            path = voxel::UserDataDir();
+        } else {
+            path = voxel::Utf8ToWide(target);
+        }
+        if (!voxel::fs::Exists(path)) {
+            if (!voxel::fs::EnsureDir(path)) throw std::runtime_error("目录不存在且无法创建");
+        }
+        // 只允许打开目录：打开文件会变成任意程序执行入口，一律拒绝。
+        if (!voxel::fs::IsDirectory(path)) throw std::runtime_error("只支持打开文件夹");
+        host_.OpenDirectory(path);
+        return nlohmann::json::object();
+    });
+
+    // 以已安装版本为模板新建一个同配置实例。
+    bridge_->Register("versions_create_instance", [this](const nlohmann::json& args) {
+        const std::string source = args.value("source", std::string());
+        if (!voxel::SafeVersionId(source)) throw std::runtime_error("版本名非法");
+        const std::string requested = args.value("name", std::string());
+        if (!requested.empty() && !voxel::SafeVersionId(requested)) {
+            throw std::runtime_error("实例名包含非法字符（\\ / : * ? \" < > |）");
+        }
+
+        const nlohmann::json current = Snapshot();
+        const std::wstring gameDir = voxel::ResolveGameDir(current);
+        const std::wstring versionsDir = voxel::fs::Join(gameDir, L"versions");
+
+        std::wstring error;
+        const voxel::ResolvedVersion resolved =
+            voxel::ResolveVersion(gameDir, current, source, &error);
+        if (resolved.levels.empty()) {
+            throw std::runtime_error(error.empty() ? "源版本不可用：" + source
+                                                   : voxel::WideToUtf8(error));
+        }
+
+        const std::string base = requested.empty() ? source : requested;
+        std::string id = base;
+        for (int n = 2; voxel::fs::Exists(voxel::fs::Join(versionsDir, voxel::Utf8ToWide(id)));
+             ++n) {
+            id = base + "-" + std::to_string(n);
+        }
+
+        std::string type = "release";
+        const std::wstring sourceJson =
+            voxel::fs::Join(voxel::fs::Join(versionsDir, voxel::Utf8ToWide(source)),
+                            voxel::Utf8ToWide(source) + L".json");
+        const nlohmann::json sourceProfile =
+            nlohmann::json::parse(voxel::fs::ReadText(sourceJson), nullptr, false);
+        if (sourceProfile.is_object() && sourceProfile["type"].is_string()) {
+            type = sourceProfile["type"].get<std::string>();
+        }
+
+        const std::wstring dir = voxel::fs::Join(versionsDir, voxel::Utf8ToWide(id));
+        if (!voxel::fs::EnsureDir(dir)) {
+            throw std::runtime_error("无法创建实例目录：" + voxel::WideToUtf8(dir));
+        }
+        nlohmann::json profile = nlohmann::json::object();
+        profile["id"] = id;
+        profile["inheritsFrom"] = source;
+        profile["type"] = type;
+        if (!voxel::fs::WriteTextAtomic(
+                voxel::fs::Join(dir, voxel::Utf8ToWide(id) + L".json"), profile.dump(2))) {
+            throw std::runtime_error("写入实例配置失败");
+        }
+        return nlohmann::json{{"id", id}, {"source", source}};
+    });
+
+    // ---- 版本显示名与自定义图标 ----
+    bridge_->Register("versions_meta", [](const nlohmann::json&) { return voxel::vmeta::All(); });
+
+    bridge_->Register("versions_rename", [](const nlohmann::json& args) {
+        const std::string id = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
+        voxel::vmeta::Meta meta = voxel::vmeta::Load(id);
+        if (args.contains("displayName") && args["displayName"].is_string()) {
+            std::string name = args["displayName"].get<std::string>();
+            // 按 UTF-8 字符边界截断，避免把汉字从中间切断
+            if (name.size() > 64) {
+                size_t cut = 64;
+                while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) --cut;
+                name.resize(cut);
+            }
+            meta.displayName = name;
+        }
+        if (args.contains("icon") && args["icon"].is_string()) {
+            meta.icon = args["icon"].get<std::string>();
+        }
+        if (!voxel::vmeta::Save(id, meta)) throw std::runtime_error("保存失败");
+        return nlohmann::json{{"versionId", id},
+                              {"displayName", meta.displayName},
+                              {"icon", meta.icon}};
+    });
+
+    bridge_->Register("versions_set_icon", [this](const nlohmann::json& args) {
+        const std::string id = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
+        const std::wstring file = voxel::PickIconFile(host_.Window());
+        if (file.empty()) return nlohmann::json{{"cancelled", true}};
+        const std::string bytes = voxel::fs::ReadText(file);
+        std::string error;
+        if (!voxel::vmeta::SaveIcon(id, bytes, &error)) {
+            throw std::runtime_error(error.empty() ? "图标保存失败" : error);
+        }
+        return nlohmann::json{{"ok", true}, {"icon", "custom"}};
+    });
+
+    bridge_->Register("versions_icon", [](const nlohmann::json& args) {
+        const std::string id = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(id)) return nlohmann::json(nullptr);
+        const std::string bytes = voxel::vmeta::LoadIcon(id);
+        if (bytes.empty()) return nlohmann::json(nullptr);
+        return nlohmann::json("data:image/png;base64," + voxel::crypto::Base64Encode(bytes));
+    });
+
+    // ---- 启动与校验 ----
+    bridge_->Register("game_state",
+                      [](const nlohmann::json&) { return voxel::Launcher::Instance().State(); });
+
+    bridge_->RegisterAsync("game_launch", [this, emitGame](const nlohmann::json&, Reply reply) {
+        voxel::Account account;
+        if (!voxel::LoadAccount(account) || account.IsEmpty()) {
+            reply.Fail("请先登录账户");
+            return;
+        }
+        const nlohmann::json current = Snapshot();
+        const std::wstring gameDir = voxel::ResolveGameDir(current);
+        reply.Ok(voxel::Launcher::Instance().Start(current, account, gameDir, emitGame));
+    });
+
+    bridge_->Register("game_cancel", [](const nlohmann::json&) {
+        voxel::Launcher::Instance().Cancel();
+        return voxel::Launcher::Instance().State();
+    });
+
+    bridge_->RegisterAsync("game_verify", [this, setDownloadCancel,
+                                           clearDownloadCancel](const nlohmann::json& args,
+                                                                Reply reply) {
+        const std::string versionId = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(versionId)) {
+            reply.Fail("版本名非法");
+            return;
+        }
+        const std::string taskId = "verify:" + versionId;
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        setDownloadCancel(taskId, cancel);
+        const nlohmann::json current = Snapshot();
+        const std::wstring gameDir = voxel::ResolveGameDir(current);
+        std::wstring error;
+        auto progress = [this, taskId](const nlohmann::json& data) {
+            nlohmann::json tagged = data;
+            tagged["taskId"] = taskId;
+            bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
+        };
+        const nlohmann::json result =
+            voxel::VerifyVersion(gameDir, current, versionId, cancel.get(), progress, &error);
+        clearDownloadCancel(taskId);
+        if (result.is_null()) {
+            reply.Fail(cancel->load() ? "下载已取消"
+                                      : (error.empty() ? "校验失败" : voxel::WideToUtf8(error)));
+            return;
+        }
+        reply.Ok(result);
+    });
+
+    bridge_->Register("download_cancel", [this](const nlohmann::json& args) {
+        const std::string taskId = args.value("taskId", std::string());
+        if (taskId == "launch") {
+            voxel::Launcher::Instance().Cancel();
+        } else if (!taskId.empty()) {
+            std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
+            const auto it = downloadCancels_.find(taskId);
+            if (it != downloadCancels_.end()) it->second->store(true);
+        }
+        return nlohmann::json{{"ok", true}};
+    });
+
+    // ---- 窗口控制 ----
+    bridge_->Register("window_minimize", [this](const nlohmann::json&) {
+        host_.Minimize();
+        return nlohmann::json::object();
+    });
+
+    bridge_->Register("window_toggle_maximize", [this](const nlohmann::json&) {
+        const bool maximized = host_.ToggleMaximize();
+        bridge_->Emit("window:state", nlohmann::json{{"maximized", maximized}});
+        return nlohmann::json{{"maximized", maximized}};
+    });
+
+    bridge_->Register("window_close", [this](const nlohmann::json&) {
+        host_.Close();
+        return nlohmann::json::object();
+    });
+
+    bridge_->Register("window_drag", [this](const nlohmann::json& args) {
+        host_.BeginDrag(args.value("button", 0), args.value("x", 0.0), args.value("y", 0.0));
+        return nlohmann::json::object();
+    });
+
+    bridge_->Register("window_toggle_fullscreen", [this](const nlohmann::json&) {
+        const bool fullscreen = host_.ToggleFullscreen();
+        bridge_->Emit("window:state", nlohmann::json{{"fullscreen", fullscreen}});
+        return nlohmann::json{{"fullscreen", fullscreen}};
+    });
+}
+
+}  // namespace voxel::app

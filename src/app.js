@@ -88,7 +88,36 @@ const BLOCK_ICONS = {
   'blocks/obsidian': { top: '#3a2f52', left: '#2a2140', right: '#1b152c' },
 }
 
-const BLOCK_ICON_ORDER = Object.keys(BLOCK_ICONS)
+/**
+ * 图片图标：由 assets/ 下的 PNG 提供，dev 模式从磁盘读、发布版从内嵌资源读。
+ * key 会存进版本 meta 的 icon 字段，文件名必须是平铺在 assets/ 下的唯一名字。
+ */
+const IMAGE_ICONS = {
+  'images/grass':         { file: 'vi-grass.png',         label: '草方块' },
+  'images/dirt':          { file: 'vi-dirt.png',          label: '泥土' },
+  'images/cobblestone':   { file: 'vi-cobblestone.png',   label: '圆石' },
+  'images/coal-ore':      { file: 'vi-coal-ore.png',      label: '煤矿石' },
+  'images/iron-ore':      { file: 'vi-iron-ore.png',      label: '铁矿石' },
+  'images/diamond-ore':   { file: 'vi-diamond-ore.png',   label: '钻石矿石' },
+  'images/copper-ore':    { file: 'vi-copper-ore.png',    label: '铜矿石' },
+  'images/iron-block':    { file: 'vi-iron-block.png',    label: '铁块' },
+  'images/gold-block':    { file: 'vi-gold-block.png',    label: '金块' },
+  'images/lapis-block':   { file: 'vi-lapis-block.png',   label: '青金石块' },
+  'images/emerald-block': { file: 'vi-emerald-block.png', label: '绿宝石块' },
+  'images/ice':           { file: 'vi-ice.png',           label: '冰' },
+  'images/netherite-block': { file: 'vi-netherite-block.png', label: '下界合金块' },
+}
+
+const IMAGE_ICON_ORDER = Object.keys(IMAGE_ICONS)
+
+// 没选图标时的默认值：草方块
+const DEFAULT_VERSION_ICON = 'images/grass'
+
+/** 图片图标对应的 <img> 标记；key 不是图片图标时返回空串。 */
+function imageIconTag(key) {
+  const meta = IMAGE_ICONS[key]
+  return meta ? `<img src="${meta.file}" alt="" />` : ''
+}
 
 /** 生成一个等距方块 SVG 字符串。 */
 function blockIconSvg(key, size = 18) {
@@ -106,14 +135,15 @@ function renderIconPicker(currentKey) {
   const picker = dom.detailIconPicker
   if (!picker) return
   const fragment = document.createDocumentFragment()
-  for (const key of BLOCK_ICON_ORDER) {
+  for (const key of IMAGE_ICON_ORDER) {
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'icon-choice'
     if (key === currentKey) button.classList.add('active')
-    button.title = key.replace('blocks/', '')
+    const image = IMAGE_ICONS[key]
+    button.title = image.label
     button.dataset.iconKey = key
-    button.innerHTML = blockIconSvg(key, 20)
+    button.innerHTML = imageIconTag(key)
     button.addEventListener('click', () => setVersionIconKey(key))
     fragment.append(button)
   }
@@ -133,7 +163,10 @@ function renderDetailIcon(version) {
     applyCustomVersionIcon(holder.querySelector('img'), version.id)
     return
   }
-  holder.innerHTML = blockIconSvg(version.icon || 'blocks/stone', 24)
+  const iconKey = version.icon || DEFAULT_VERSION_ICON
+  holder.innerHTML = IMAGE_ICONS[iconKey]
+    ? imageIconTag(iconKey)
+    : blockIconSvg(iconKey, 24)
 }
 
 async function applyCustomVersionIcon(img, versionId) {
@@ -228,7 +261,6 @@ const state = {
   // Id of the version whose files are being verified, or '' when nothing is running. Bind the UI
   // state to the version so switching the selection never shows a stale "校验中".
   verifyingVersionId: '',
-  deletingVersion: '',
   pendingVerify: null,
   fullScreen: false,
   saveWaiters: [],
@@ -380,8 +412,8 @@ function cacheDom() {
     'runtimeMemoryValue', 'runtimeMemoryText', 'runtimeJava', 'runtimeInstalled',
     'quickVersions', 'versionsRefresh', 'versionSearch', 'versionCount', 'versionList',
     'loadMoreVersions', 'detailType', 'detailVersion', 'detailInstalled', 'detailDate',
-    'loaderOptions', 'loaderHint', 'downloadVersion', 'openVersionFolder',
-    'deleteVersion', 'openVersionsFolder',
+    'loaderOptions', 'loaderHint', 'downloadVersion',
+    'openVersionsFolder',
     'modsRefresh', 'modSearchInput', 'modSearchBtn', 'modsTarget', 'modsTargetLabel',
     'modsCompat', 'modsCompatTitle', 'modsCompatText', 'modsResultMeta', 'modResults', 'modPagination',
     'modsGameVersion', 'modsLoaderName', 'modsFolderPath', 'modsDirHint', 'chooseModDir',
@@ -392,7 +424,6 @@ function cacheDom() {
     'maxMemory', 'maxMemoryValue', 'maxMemoryLimit', 'minMemory', 'minMemoryValue',
     'minMemoryLimit', 'systemMemory', 'windowWidth', 'windowHeight', 'fullscreen', 'gameChinese',
     'javaModeControl', 'javaManualField', 'javaPath', 'browseJava', 'jvmArgs',
-    'proxyUrl', 'mirrorMojang', 'mirrorFabric', 'mirrorForge', 'mirrorNeoForge', 'forceLocal',
     'versionIsolation',
     'downloadSource',
     'uiScale', 'uiScaleValue', 'fontScale', 'fontScaleValue', 'accentColor',
@@ -553,70 +584,6 @@ function bindHome() {
   dom.versionsRefresh.addEventListener('click', () => loadVersions(true))
   dom.openGameFolder.addEventListener('click', () => openPath('game'))
   dom.openVersionsFolder.addEventListener('click', () => openPath('versions'))
-  dom.openVersionFolder.addEventListener('click', handleOpenVersionFolder)
-  dom.deleteVersion.addEventListener('click', handleDeleteVersion)
-}
-
-/** Open `versions/<id>` in the file manager. */
-async function handleOpenVersionFolder() {
-  const versionId = state.pendingVersion || state.settings.version
-  if (!versionId) {
-    toast('请先在版本下载页选择一个版本', 'error')
-    return
-  }
-  try {
-    await invoke(api.openVersionFolder(versionId))
-  } catch (error) {
-    toast(error.message, 'error')
-  }
-}
-
-/** Delete the selected version folder after an explicit confirmation. */
-async function handleDeleteVersion() {
-  const versionId = state.pendingVersion || state.settings.version
-  if (!versionId) {
-    toast('请先在版本下载页选择一个版本', 'error')
-    return
-  }
-  if (state.launch.status !== 'idle') {
-    toast('游戏正在启动或运行中，请等它结束后再删除版本', 'error')
-    return
-  }
-  if (state.deletingVersion) return
-  const confirmed = window.confirm(
-    `确定要删除版本「${versionId}」吗？\n\n该操作会删除 versions\\${versionId} 整个文件夹（包含该版本的 mods、存档与配置），且无法撤销。`
-  )
-  if (!confirmed) return
-  state.deletingVersion = versionId
-  renderVersionActions()
-  appendLog('INFO', `正在删除版本 ${versionId}…`)
-  try {
-    const result = await invoke(api.deleteVersion(versionId))
-    appendLog('INFO', `已删除版本 ${result.deleted}`)
-    toast(`已删除版本 ${result.deleted}`)
-    if (result.version) {
-      state.settings = { ...state.settings, version: result.version, loader: result.loader }
-      state.pendingVersion = result.version
-      state.pendingLoader = result.loader
-      updateHomeVersion()
-    }
-    await loadVersions(true).catch(() => {})
-  } catch (error) {
-    appendLog('ERROR', `删除版本失败：${error.message}`)
-    toast(error.message, 'error')
-  } finally {
-    state.deletingVersion = ''
-    renderVersionActions()
-  }
-}
-
-/** Enable/disable the per-version actions according to the current selection and state. */
-function renderVersionActions() {
-  const versionId = state.pendingVersion || state.settings.version
-  const busy = Boolean(state.deletingVersion) || state.launch.status !== 'idle'
-  dom.openVersionFolder.disabled = !versionId || Boolean(state.deletingVersion)
-  dom.deleteVersion.disabled = !versionId || busy
-  dom.deleteVersion.textContent = state.deletingVersion ? '正在删除…' : '删除此版本'
 }
 
 async function handleVerifyVersion() {
@@ -945,17 +912,12 @@ function bindSettings() {
     queueSave({ jvmArgs: dom.jvmArgs.value })
   })
 
-  dom.proxyUrl.addEventListener('change', () => {
-    state.settings.proxyUrl = dom.proxyUrl.value.trim()
-    queueSave({ proxyUrl: state.settings.proxyUrl })
-  })
-
   dom.downloadSource.addEventListener('change', () => {
     state.settings.downloadSource = dom.downloadSource.value.trim()
     queueSave({ downloadSource: state.settings.downloadSource })
   })
 
-  for (const id of ['mirrorMojang', 'mirrorFabric', 'mirrorForge', 'mirrorNeoForge', 'forceLocal', 'versionIsolation']) {
+  for (const id of ['versionIsolation']) {
     dom[id].addEventListener('change', () => {
       state.settings[id] = dom[id].checked
       queueSave({ [id]: dom[id].checked })
@@ -1720,7 +1682,10 @@ function renderVersionList() {
         indicator.innerHTML = '<img alt="" />'
         applyCustomVersionIcon(indicator.querySelector('img'), version.id)
       } else {
-        indicator.innerHTML = blockIconSvg(version.icon || 'blocks/stone', 16)
+        const iconKey = version.icon || DEFAULT_VERSION_ICON
+        indicator.innerHTML = IMAGE_ICONS[iconKey]
+          ? imageIconTag(iconKey)
+          : blockIconSvg(iconKey, 16)
       }
     } else {
       indicator = document.createElement('span')
@@ -1880,7 +1845,6 @@ function updateVersionDetail() {
   // The verify button state depends on the selected version, so refresh it on every detail render
   // (switching versions must never inherit another version's "校验中").
   renderVerifyButton()
-  renderVersionActions()
   const version = state.versions.find((item) => item.id === state.pendingVersion)
   if (!version) {
     dom.detailVersion.textContent = '选择一个版本'
@@ -1909,7 +1873,7 @@ function updateVersionDetail() {
   // 标题：有自定义显示名就用它，版本号作为副标题保留可辨识性
   dom.detailVersion.textContent = version.displayName || version.id
   renderDetailIcon(version)
-  renderIconPicker(version.icon || 'blocks/stone')
+  renderIconPicker(version.icon || DEFAULT_VERSION_ICON)
   if (dom.detailDisplayName) {
     dom.detailDisplayName.value = version.displayName || ''
     delete dom.detailDisplayName.dataset.dirty
@@ -3184,12 +3148,10 @@ function applySettingsToUI() {
   dom.gameChinese.checked = settings.gameChinese !== false
   dom.javaPath.value = settings.javaPath || ''
   dom.jvmArgs.value = settings.jvmArgs || ''
-  dom.proxyUrl.value = settings.proxyUrl || ''
   dom.downloadSource.value = settings.downloadSource || ''
-  for (const id of ['mirrorMojang', 'mirrorFabric', 'mirrorForge', 'mirrorNeoForge', 'forceLocal', 'versionIsolation']) {
+  for (const id of ['versionIsolation']) {
     dom[id].checked = settings[id] !== false
   }
-  dom.forceLocal.checked = Boolean(settings.forceLocal)
   dom.versionIsolation.checked = Boolean(settings.versionIsolation)
   dom.javaManualField.hidden = settings.javaMode !== 'manual'
   dom.javaSegments.forEach((button) => {

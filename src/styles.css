@@ -862,7 +862,7 @@ svg {
 
 .home-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 354px;
+  grid-template-columns: minmax(280px, 1fr) minmax(380px, 1.3fr);
   gap: 18px;
   align-items: stretch;
 }
@@ -3710,7 +3710,7 @@ svg {
   }
 
   .home-layout {
-    grid-template-columns: minmax(0, 1fr) 330px;
+    grid-template-columns: minmax(280px, 1fr) minmax(380px, 1.3fr);
   }
 
   .home-bottom {
@@ -4371,7 +4371,13 @@ svg {
 /* Home --------------------------------------------------------------------- */
 
 .home-layout {
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+}
+
+/* 首页去掉 hero 卡片，启动面板独占整行 */
+.hero-card {
+  display: none;
 }
 
 .home-bottom {
@@ -4650,6 +4656,33 @@ svg {
   border: 1px solid #3f433e;
   border-top: 2px solid var(--accent);
   background: #0e1010;
+}
+
+.launch-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 170px;
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+}
+
+.launch-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.launch-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
+}
+
+.launch-side .glass-btn {
+  width: 100%;
+  justify-content: space-between;
 }
 
 .card-topline {
@@ -8937,20 +8970,6 @@ html[data-theme="light"] .directory-row .text-btn:hover {
 }
 
 
-/* Version detail actions ----------------------------------------------------- */
-
-.detail-action-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.detail-action-row .ghost-btn {
-  width: 100%;
-  margin-top: 0;
-}
-
 /* Loader history ------------------------------------------------------------ */
 
 .loader-history-toggle {
@@ -9467,6 +9486,13 @@ html[data-theme="light"] .directory-row .text-btn:hover {
   background: transparent;
   cursor: pointer;
   transition: border-color 0.14s, background 0.14s;
+}
+
+.icon-choice img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
 }
 
 .icon-choice:hover {

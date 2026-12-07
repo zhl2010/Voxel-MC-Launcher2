@@ -16,13 +16,15 @@
 #include <WebView2.h>
 #include <wrl.h>
 #include <string>
+#include <thread>
 
 class WebViewHost {
 public:
     bool Create(HWND parent,
                 const std::wstring& srcDir,
                 const std::wstring& virtualHost,
-                const std::wstring& startUrl);
+                const std::wstring& startUrl,
+                bool devMode = false);
 
     void Resize();
     void Navigate(const std::wstring& url);
@@ -44,13 +46,29 @@ private:
                         const std::wstring& srcDir,
                         const std::wstring& virtualHost,
                         const std::wstring& startUrl,
-                        const std::wstring& userDataDir);
+                        const std::wstring& userDataDir,
+                        bool devMode);
+
+    // 开发模式：监视 src/ 下的改动，保存后自动 Reload，不用重启启动器。
+    void StartDevWatcher(const std::wstring& dir);
+    void StopDevWatcher();
+    static LRESULT CALLBACK HostSubclassProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR,
+                                             DWORD_PTR);
+
+    HANDLE devDir_ = INVALID_HANDLE_VALUE;
+    HANDLE devStop_ = nullptr;
+    std::thread devThread_;
 
     static std::wstring UserDataDir();
 
     // 从内嵌资源应答一次 https://voxel.local/* 请求。
     // 有了它，发布产物才能是单 exe，不必在旁边放 src/ 目录。
     HRESULT ServeEmbedded(ICoreWebView2WebResourceRequestedEventArgs* args);
+
+    // 开发模式：从磁盘应答请求。先找 src/，再找 assets/，
+    // 这样 icon.png、默认皮肤等不在 src/ 里的资源也能正常显示。
+    HRESULT ServeDevFile(ICoreWebView2WebResourceRequestedEventArgs* args,
+                         const std::wstring& srcDir);
 
     // 把 <dir> 改名成 <dir>.corrupt-<tick>，成功返回 true。
     // 数据目录一旦被上一次异常退出写坏，WebView2 会持续返回 ERROR_BUSY，

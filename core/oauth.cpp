@@ -7,9 +7,6 @@
 
 #include "../net/http.h"
 
-#include <windows.h>
-#include <winhttp.h>
-
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -48,99 +45,24 @@ std::string UrlEncode(const std::string& text) {
     return out;
 }
 
+// 两个登录端点都通过 net::PostText 走统一传输层（Windows WinHTTP / Linux libcurl）。
 bool PostJson(const nlohmann::json& settings, const std::wstring& url, const nlohmann::json& body,
               nlohmann::json& out, std::string* error) {
-    // net::GetText 只做 GET；这里用同样可靠的 WinHTTP 路径自己发 POST。
-    // 复用它里面的代理选择逻辑不现实，直接构造一个最小的 POST。
-    std::string proxyRaw = settings.value("proxyUrl", std::string());
-    std::wstring proxy = Utf8ToWide(proxyRaw);
-    while (!proxy.empty() && iswspace(proxy.front())) proxy.erase(proxy.begin());
-    while (!proxy.empty() && iswspace(proxy.back())) proxy.pop_back();
-    if (proxy.rfind(L"://", proxy.size() >= 3 ? proxy.size() - 3 : 0) != std::wstring::npos) {
-        const size_t p = proxy.find(L"://");
-        if (p != std::wstring::npos) proxy = proxy.substr(p + 3);
-    }
-
-    HINTERNET session = WinHttpOpen(
-        L"VoxelLauncher/1.2 (Windows)",
-        proxy.empty() ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-        proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) {
-        session = WinHttpOpen(L"VoxelLauncher/1.2 (Windows)", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    }
-    if (!session) {
-        if (error) *error = "无法创建网络会话";
-        return false;
-    }
-    WinHttpSetTimeouts(session, 10000, 10000, 20000, 30000);
-
-    // 拆 host / path
-    std::wstring rest = url;
-    const size_t scheme = rest.find(L"://");
-    const bool secure = rest.rfind(L"https", 0) == 0;
-    if (scheme != std::wstring::npos) rest = rest.substr(scheme + 3);
-    const size_t slash = rest.find(L'/');
-    const std::wstring host = slash == std::wstring::npos ? rest : rest.substr(0, slash);
-    const std::wstring path = slash == std::wstring::npos ? L"/" : rest.substr(slash);
-
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), secure ? 443 : 80, 0);
-    if (!connect) {
-        WinHttpCloseHandle(session);
-        if (error) *error = "无法连接登录服务器";
-        return false;
-    }
-
-    HINTERNET request =
-        WinHttpOpenRequest(connect, L"POST", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                           WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
-    if (!request) {
-        WinHttpCloseHandle(connect);
-        WinHttpCloseHandle(session);
-        if (error) *error = "请求创建失败";
-        return false;
-    }
-
-    const std::string payload = body.dump();
-    const std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
-    bool ok = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
-                                 const_cast<char*>(payload.data()),
-                                 static_cast<DWORD>(payload.size()),
-                                 static_cast<DWORD>(payload.size()), 0) != 0 &&
-              WinHttpReceiveResponse(request, nullptr) != 0;
-
     std::string text;
-    DWORD status = 0;
-    DWORD size = sizeof(status);
-    if (ok) {
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-        for (;;) {
-            DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(request, &avail) || avail == 0) break;
-            std::string chunk(avail, '\0');
-            DWORD read = 0;
-            if (!WinHttpReadData(request, chunk.data(), avail, &read) || read == 0) break;
-            chunk.resize(read);
-            text += chunk;
-        }
-    }
-
-    WinHttpCloseHandle(request);
-    WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-
-    if (!ok) {
-        if (error) *error = "网络请求失败";
+    int status = 0;
+    std::wstring netError;
+    if (!net::PostText(url, settings, "application/json", body.dump(), text, &status, &netError)) {
+        if (error) *error = netError.empty() ? "网络请求失败" : WideToUtf8(netError);
         return false;
     }
+
     if (status < 200 || status >= 300) {
         // 尽量把服务端的错误描述带出来，比只报状态码有用得多
         const nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
-        std::string detail = doc.is_object()
-                                 ? doc.value("error_description",
-                                             doc.value("errorMessage", doc.value("error", "")))
-                                 : "";
+        const std::string detail =
+            doc.is_object()
+                ? doc.value("error_description", doc.value("errorMessage", doc.value("error", "")))
+                : "";
         if (error) {
             *error = "登录失败（HTTP " + std::to_string(status) + "）" +
                      (detail.empty() ? "" : "：" + detail);
@@ -158,77 +80,17 @@ bool PostJson(const nlohmann::json& settings, const std::wstring& url, const nlo
 
 bool PostForm(const nlohmann::json& settings, const std::wstring& url, const std::string& form,
               nlohmann::json& out, std::string* error) {
-    // OAuth 的 token 端点只接受 form-urlencoded，所以单独走一次
-    std::wstring proxy;
-    HINTERNET session = WinHttpOpen(L"VoxelLauncher/1.2 (Windows)",
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                    WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) {
-        session = WinHttpOpen(L"VoxelLauncher/1.2 (Windows)", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    }
-    if (!session) {
-        if (error) *error = "无法创建网络会话";
-        return false;
-    }
-    WinHttpSetTimeouts(session, 10000, 10000, 20000, 30000);
-
-    HINTERNET connect = WinHttpConnect(session, L"login.microsoftonline.com", 443, 0);
-    if (!connect) {
-        WinHttpCloseHandle(session);
-        if (error) *error = "无法连接登录服务器";
-        return false;
-    }
-    const size_t hostPos = url.find(L"login.microsoftonline.com");
-    if (hostPos == std::wstring::npos) {
-        WinHttpCloseHandle(session);
-        if (error) *error = "登录地址无效";
-        return false;
-    }
-    const std::wstring path = url.substr(hostPos + wcslen(L"login.microsoftonline.com"));
-    HINTERNET request = WinHttpOpenRequest(connect, L"POST", path.c_str(), nullptr,
-                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                           WINHTTP_FLAG_SECURE);
-    if (!request) {
-        WinHttpCloseHandle(connect);
-        WinHttpCloseHandle(session);
-        if (error) *error = "请求创建失败";
-        return false;
-    }
-
-    const std::wstring headers =
-        L"Content-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\n";
-    bool ok = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
-                                 const_cast<char*>(form.data()),
-                                 static_cast<DWORD>(form.size()), static_cast<DWORD>(form.size()),
-                                 0) != 0 &&
-              WinHttpReceiveResponse(request, nullptr) != 0;
-
+    // OAuth 的 token 端点只接受 form-urlencoded
     std::string text;
-    DWORD status = 0;
-    DWORD size = sizeof(status);
-    if (ok) {
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-        for (;;) {
-            DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(request, &avail) || avail == 0) break;
-            std::string chunk(avail, '\0');
-            DWORD read = 0;
-            if (!WinHttpReadData(request, chunk.data(), avail, &read) || read == 0) break;
-            chunk.resize(read);
-            text += chunk;
-        }
+    int status = 0;
+    std::wstring netError;
+    if (!net::PostText(url, settings, "application/x-www-form-urlencoded", form, text, &status,
+                       &netError)) {
+        if (error) *error = netError.empty() ? "网络请求失败" : WideToUtf8(netError);
+        return false;
     }
-    WinHttpCloseHandle(request);
-    WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
 
     out = nlohmann::json::parse(text, nullptr, false);
-    if (!ok) {
-        if (error) *error = "网络请求失败";
-        return false;
-    }
     if (status < 200 || status >= 300) {
         if (error) {
             const std::string d = out.is_object()

@@ -3,25 +3,29 @@
 #include "fs.h"
 #include "util.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <cwctype>
+#include <set>
+
+#ifdef _WIN32
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <wrl.h>
-#include <algorithm>
-#include <cstdlib>
-#include <set>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "ole32.lib")
+#else
+#include <unistd.h>
+#endif
 
 namespace voxel {
 namespace {
 
-using Microsoft::WRL::ComPtr;
-
-std::wstring Lower(const std::wstring& s) {
-    std::wstring out = s;
-    for (auto& ch : out) ch = static_cast<wchar_t>(::towlower(ch));
+std::wstring Lower(const std::wstring& text) {
+    std::wstring out = text;
+    for (auto& ch : out) ch = static_cast<wchar_t>(std::towlower(ch));
     return out;
 }
 
@@ -37,7 +41,7 @@ int ParseMajorVersion(const std::wstring& raw) {
         if (pos >= text.size()) return false;
         std::wstring digits;
         while (pos < text.size() && iswdigit(text[pos])) digits.push_back(text[pos++]);
-        target = _wtoi(digits.c_str());
+        target = static_cast<int>(std::wcstol(digits.c_str(), nullptr, 10));
         return true;
     };
     if (!nextNumber(first)) return 0;
@@ -45,8 +49,7 @@ int ParseMajorVersion(const std::wstring& raw) {
     return first;
 }
 
-// 从 <home>/release 读版本号；某些 JRE 没有 release 文件，再从 bin/java.exe 的
-// 文件描述里兜底（这里只做 release，读不到就当未知）。
+// 从 <home>/release 读版本号；某些 JRE 没有 release 文件，只能当未知版本。
 std::wstring ReadReleaseVersion(const std::wstring& home) {
     const std::string text = fs::ReadText(fs::Join(home, L"release"));
     if (text.empty()) return std::wstring();
@@ -71,20 +74,27 @@ void AddJavaHome(std::vector<JavaInfo>& out, std::set<std::wstring>& seen, const
 
     JavaInfo info;
     info.home = home;
+#ifdef _WIN32
     const std::wstring javaw = fs::Join(fs::Join(home, L"bin"), L"javaw.exe");
     const std::wstring java = fs::Join(fs::Join(home, L"bin"), L"java.exe");
     // 优先 java.exe：CREATE_NO_WINDOW 会隐藏控制台窗口，但 stdout/stderr 仍能被管道捕获，
-    // 游戏崩溃时才能在日志里看到真实错误。用 javaw.exe 一旦崩溃就是"启动了但没窗口也没报错"。
+    // 游戏崩溃时才能在日志里看到真实错误。
     if (fs::Exists(java)) info.path = java;
     else if (fs::Exists(javaw)) info.path = javaw;
     else return;
+#else
+    const std::wstring java = fs::Join(fs::Join(home, L"bin"), L"java");
+    if (!fs::Exists(java)) return;
+    info.path = java;
+#endif
 
     info.version = ReadReleaseVersion(home);
     info.major = ParseMajorVersion(info.version);
-    // 没有 release 文件时按 java 可执行文件猜测：视为未知（0），排序时排最后
     seen.insert(normalized);
     out.push_back(info);
 }
+
+#ifdef _WIN32
 
 void ScanRegistry(std::vector<JavaInfo>& out, std::set<std::wstring>& seen, HKEY root,
                   const std::wstring& subKey) {
@@ -127,7 +137,6 @@ void ScanCommonDirs(std::vector<JavaInfo>& out, std::set<std::wstring>& seen) {
     for (const wchar_t* root : roots) {
         for (const std::wstring& child : fs::ListDirs(root)) {
             const std::wstring home = fs::Join(root, child);
-            // Microsoft 目录下是 jdk-17.0.1 这类子目录，Java 目录下直接是 jdk-17
             if (fs::Exists(fs::Join(fs::Join(home, L"bin"), L"javaw.exe"))) {
                 AddJavaHome(out, seen, home);
                 continue;
@@ -139,7 +148,41 @@ void ScanCommonDirs(std::vector<JavaInfo>& out, std::set<std::wstring>& seen) {
     }
 }
 
-// 游戏目录自带的 runtime（旧版用官方 JRE 安装到这里）：runtime/<组件>/<平台>/<版本>
+#else
+
+std::wstring HomeDir() {
+    if (const char* home = std::getenv("HOME"); home && *home) return Utf8ToWide(home);
+    return std::wstring();
+}
+
+void ScanCommonDirs(std::vector<JavaInfo>& out, std::set<std::wstring>& seen) {
+    const wchar_t* roots[] = {
+        L"/usr/lib/jvm", L"/usr/java", L"/opt/java", L"/opt/jdk",
+        L"/Library/Java/JavaVirtualMachines",
+    };
+    const std::wstring home = HomeDir();
+    const std::wstring userRoots[] = {
+        fs::Join(fs::Join(home, L".jdks"), L""),
+        fs::Join(fs::Join(fs::Join(home, L".sdkman"), L"candidates"), L"java"),
+        fs::Join(fs::Join(home, L".gradle"), L"jdks"),
+    };
+
+    for (const wchar_t* root : roots) {
+        for (const std::wstring& child : fs::ListDirs(root)) {
+            AddJavaHome(out, seen, fs::Join(root, child));
+        }
+    }
+    for (const std::wstring& root : userRoots) {
+        if (root.empty()) continue;
+        for (const std::wstring& child : fs::ListDirs(root)) {
+            AddJavaHome(out, seen, fs::Join(root, child));
+        }
+    }
+}
+
+#endif
+
+// 游戏目录自带的 runtime：runtime/<组件>/<平台>/<版本>
 void ScanGameRuntime(std::vector<JavaInfo>& out, std::set<std::wstring>& seen,
                      const std::wstring& gameDir) {
     const std::wstring root = fs::Join(gameDir, L"runtime");
@@ -149,9 +192,15 @@ void ScanGameRuntime(std::vector<JavaInfo>& out, std::set<std::wstring>& seen,
             const std::wstring plat = fs::Join(comp, platform);
             for (const std::wstring& version : fs::ListDirs(plat)) {
                 const std::wstring home = fs::Join(plat, version);
+#ifdef _WIN32
                 if (fs::Exists(fs::Join(fs::Join(home, L"bin"), L"javaw.exe"))) {
                     AddJavaHome(out, seen, home);
                 }
+#else
+                if (fs::Exists(fs::Join(fs::Join(home, L"bin"), L"java"))) {
+                    AddJavaHome(out, seen, home);
+                }
+#endif
                 // 多一层 <name> 目录的布局（java-runtime-gamma/gamma/...）
                 for (const std::wstring& inner : fs::ListDirs(home)) {
                     AddJavaHome(out, seen, fs::Join(home, inner));
@@ -161,33 +210,55 @@ void ScanGameRuntime(std::vector<JavaInfo>& out, std::set<std::wstring>& seen,
     }
 }
 
+detail::FilePickerHook g_picker = nullptr;
+
 }  // namespace
 
+namespace detail {
+void SetFilePickerHook(FilePickerHook hook) { g_picker = hook; }
+}  // namespace detail
+
 int SystemMemoryMb() {
+#ifdef _WIN32
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
     if (!GlobalMemoryStatusEx(&status)) return 8192;
     return static_cast<int>(status.ullTotalPhys / (1024 * 1024));
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long pageSize = sysconf(_SC_PAGE_SIZE);
+    if (pages <= 0 || pageSize <= 0) return 8192;
+    return static_cast<int>((static_cast<long long>(pages) * pageSize) / (1024 * 1024));
+#endif
 }
 
 std::vector<JavaInfo> DetectJava(const std::wstring& gameDir) {
     std::vector<JavaInfo> found;
     std::set<std::wstring> seen;
 
+#ifdef _WIN32
     wchar_t buffer[MAX_PATH * 2]{};
     if (GetEnvironmentVariableW(L"JAVA_HOME", buffer, MAX_PATH * 2) > 0) {
         AddJavaHome(found, seen, buffer);
     }
+#else
+    if (const char* javaHome = std::getenv("JAVA_HOME"); javaHome && *javaHome) {
+        AddJavaHome(found, seen, Utf8ToWide(javaHome));
+    }
+#endif
 
     ScanGameRuntime(found, seen, gameDir);
 
+#ifdef _WIN32
     ScanRegistry(found, seen, HKEY_LOCAL_MACHINE, L"SOFTWARE\\JavaSoft\\JDK");
     ScanRegistry(found, seen, HKEY_LOCAL_MACHINE, L"SOFTWARE\\JavaSoft\\JRE");
     ScanRegistry(found, seen, HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\JavaSoft\\JDK");
     ScanRegistry(found, seen, HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\JavaSoft\\JRE");
+#endif
 
     ScanCommonDirs(found, seen);
 
+#ifdef _WIN32
     // PATH 里的 java.exe（Oracle 的 javapath 是个转发器，指向真实 JRE，同样可用）
     if (const wchar_t* pathEnv = _wgetenv(L"PATH")) {
         std::wstring paths = pathEnv;
@@ -199,7 +270,6 @@ std::vector<JavaInfo> DetectJava(const std::wstring& gameDir) {
             if (!part.empty()) {
                 const std::wstring javaw = fs::Join(part, L"javaw.exe");
                 if (fs::Exists(javaw)) {
-                    // javapath 这类目录的上一级不是 JDK，直接把它当独立候选
                     const std::wstring home = fs::ParentDir(part);
                     if (Lower(fs::BaseName(home)) == L"javapath") {
                         if (!seen.count(Lower(part))) {
@@ -220,6 +290,29 @@ std::vector<JavaInfo> DetectJava(const std::wstring& gameDir) {
             start = end + 1;
         }
     }
+#else
+    if (const char* pathEnv = std::getenv("PATH")) {
+        std::wstring paths = Utf8ToWide(pathEnv);
+        size_t start = 0;
+        while (start <= paths.size()) {
+            const size_t end = paths.find(L':', start);
+            const std::wstring part =
+                paths.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+            if (!part.empty()) {
+                const std::wstring java = fs::Join(part, L"java");
+                if (fs::Exists(java)) {
+                    // /usr/bin/java 通常是 alternatives 符号链接，解析到真实 JDK
+                    std::error_code ec;
+                    const auto canonical = std::filesystem::canonical(fs::ToPath(java), ec);
+                    const std::wstring real = ec ? java : fs::FromPath(canonical);
+                    AddJavaHome(found, seen, fs::ParentDir(fs::ParentDir(real)));
+                }
+            }
+            if (end == std::wstring::npos) break;
+            start = end + 1;
+        }
+    }
+#endif
 
     std::sort(found.begin(), found.end(), [](const JavaInfo& a, const JavaInfo& b) {
         if (a.major != b.major) return a.major < b.major;
@@ -263,24 +356,34 @@ JavaInfo SelectJava(const nlohmann::json& settings, const std::wstring& gameDir,
             continue;
         }
         if (requiredMajor > 0 && candidate.major < requiredMajor) continue;
-        // 优先"够用的最低版本"：Java 26 跑 1.21.1 也行，但 21 更贴近官方推荐
+        // 优先"够用的最低版本"
         if (!best || candidate.major < best->major) best = &candidate;
     }
-    if (!best) best = unknown;  // 版本未知的 PATH 转发器：交给 Java 自己决定
+    if (!best) best = unknown;
     if (!best) {
         if (error) {
+#ifdef _WIN32
+            const wchar_t* name = L"java(w).exe";
+#else
+            const wchar_t* name = L"bin/java";
+#endif
+            const std::wstring target(name);
             *error = requiredMajor > 0
-                         ? L"未找到 Java " + std::to_wstring(requiredMajor) +
-                               L" 或更高版本，请在设置中手动指定 java(w).exe"
-                         : L"未找到可用的 Java，请在设置中手动指定 java(w).exe";
+                         ? std::wstring(L"未找到 Java ") + std::to_wstring(requiredMajor) +
+                               L" 或更高版本，请在设置中手动指定 " + target
+                         : std::wstring(L"未找到可用的 Java，请在设置中手动指定 ") + target;
         }
         return JavaInfo{};
     }
     return *best;
 }
 
+// ---------------------------------------------------------------- 文件对话框
+
+#ifdef _WIN32
+
 std::wstring PickFolder(HWND owner, const std::wstring& initial) {
-    ComPtr<IFileOpenDialog> dialog;
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&dialog)))) {
         return std::wstring();
@@ -291,7 +394,7 @@ std::wstring PickFolder(HWND owner, const std::wstring& initial) {
     dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
 
     if (!initial.empty() && fs::IsDirectory(initial)) {
-        ComPtr<IShellItem> folder;
+        Microsoft::WRL::ComPtr<IShellItem> folder;
         if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr,
                                                   IID_PPV_ARGS(&folder)))) {
             dialog->SetFolder(folder.Get());
@@ -300,7 +403,7 @@ std::wstring PickFolder(HWND owner, const std::wstring& initial) {
 
     if (dialog->Show(owner) != S_OK) return std::wstring();
 
-    ComPtr<IShellItem> item;
+    Microsoft::WRL::ComPtr<IShellItem> item;
     if (FAILED(dialog->GetResult(&item))) return std::wstring();
     LPWSTR path = nullptr;
     if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) || !path) return std::wstring();
@@ -310,8 +413,9 @@ std::wstring PickFolder(HWND owner, const std::wstring& initial) {
 }
 
 namespace {
-std::wstring PickFile(HWND owner, const wchar_t* title, const wchar_t* filter, const std::wstring& initialDir) {
-    ComPtr<IFileOpenDialog> dialog;
+std::wstring PickFile(HWND owner, const wchar_t* title, const wchar_t* filter,
+                      const std::wstring& initialDir) {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&dialog)))) {
         return std::wstring();
@@ -326,7 +430,7 @@ std::wstring PickFile(HWND owner, const wchar_t* title, const wchar_t* filter, c
     dialog->SetFileTypes(1, &spec);
 
     if (!initialDir.empty() && fs::IsDirectory(initialDir)) {
-        ComPtr<IShellItem> folder;
+        Microsoft::WRL::ComPtr<IShellItem> folder;
         if (SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr,
                                                   IID_PPV_ARGS(&folder)))) {
             dialog->SetFolder(folder.Get());
@@ -335,7 +439,7 @@ std::wstring PickFile(HWND owner, const wchar_t* title, const wchar_t* filter, c
 
     if (dialog->Show(owner) != S_OK) return std::wstring();
 
-    ComPtr<IShellItem> item;
+    Microsoft::WRL::ComPtr<IShellItem> item;
     if (FAILED(dialog->GetResult(&item))) return std::wstring();
     LPWSTR path = nullptr;
     if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) || !path) return std::wstring();
@@ -355,8 +459,27 @@ std::wstring PickPngFile(HWND owner) {
 }
 
 std::wstring PickIconFile(HWND owner) {
-    // 版本自定义图标：同样是 PNG，但对话框标题要说清楚是图标不是皮肤
     return PickFile(owner, L"选择版本图标（PNG）", L"PNG 图片 (*.png)\0*.png\0", std::wstring());
 }
+
+#else  // POSIX：对话框实现由 GTK 壳注册（voxel-core 不依赖 GTK）
+
+std::wstring PickFolder(platform::WindowHandle owner, const std::wstring& initial) {
+    return g_picker ? g_picker(owner, initial, 0) : std::wstring();
+}
+
+std::wstring PickJavaFile(platform::WindowHandle owner) {
+    return g_picker ? g_picker(owner, std::wstring(), 1) : std::wstring();
+}
+
+std::wstring PickPngFile(platform::WindowHandle owner) {
+    return g_picker ? g_picker(owner, std::wstring(), 2) : std::wstring();
+}
+
+std::wstring PickIconFile(platform::WindowHandle owner) {
+    return g_picker ? g_picker(owner, std::wstring(), 2) : std::wstring();
+}
+
+#endif
 
 }  // namespace voxel

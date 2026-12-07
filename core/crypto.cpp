@@ -1,13 +1,9 @@
 #include "crypto.h"
 
-#include <windows.h>
-#include <wincrypt.h>
-#include <bcrypt.h>
-#include <fstream>
-#include <vector>
+#include "crypto_internal.h"
 
-#pragma comment(lib, "bcrypt.lib")
-#pragma comment(lib, "crypt32.lib")
+#include <string>
+#include <vector>
 
 namespace voxel::crypto {
 namespace {
@@ -23,53 +19,12 @@ std::string ToHex(const unsigned char* bytes, size_t size) {
     return out;
 }
 
-// 通用 CNG 摘要：algo 用 BCRYPT_SHA1_ALGORITHM / BCRYPT_MD5_ALGORITHM。
-bool Digest(const wchar_t* algo, const unsigned char* data, size_t size,
-            std::vector<unsigned char>& out) {
-    BCRYPT_ALG_HANDLE provider = nullptr;
-    if (BCryptOpenAlgorithmProvider(&provider, algo, nullptr, 0) != 0) return false;
-
-    DWORD hashSize = 0;
-    DWORD written = 0;
-    bool ok = BCryptGetProperty(provider, BCRYPT_HASH_LENGTH,
-                                reinterpret_cast<PUCHAR>(&hashSize),
-                                sizeof(hashSize), &written, 0) == 0;
-
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    if (ok) {
-        ok = BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0) == 0;
-    }
-    if (ok) {
-        // BCryptHashData 的长度参数是 ULONG：一次传 size 会在超大输入上截断，
-        // 这里按 1MB 分块喂，语义与一次性喂完全相同。
-        constexpr size_t kChunk = 1u << 20;
-        const unsigned char* cursor = data;
-        size_t remaining = size;
-        do {
-            const size_t step = remaining < kChunk ? remaining : kChunk;
-            if (BCryptHashData(hash, const_cast<PUCHAR>(cursor), static_cast<ULONG>(step), 0) != 0) {
-                ok = false;
-                break;
-            }
-            cursor += step;
-            remaining -= step;
-        } while (remaining > 0);
-    }
-    if (ok) {
-        out.resize(hashSize);
-        ok = BCryptFinishHash(hash, out.data(), hashSize, 0) == 0;
-    }
-    if (hash) BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(provider, 0);
-    return ok;
-}
-
 }  // namespace
 
 std::string Sha1Hex(const std::string& data) {
     std::vector<unsigned char> digest;
-    if (!Digest(BCRYPT_SHA1_ALGORITHM,
-                reinterpret_cast<const unsigned char*>(data.data()), data.size(), digest)) {
+    if (!detail::DigestSha1(reinterpret_cast<const unsigned char*>(data.data()), data.size(),
+                            digest)) {
         return std::string();
     }
     return ToHex(digest.data(), digest.size());
@@ -78,40 +33,15 @@ std::string Sha1Hex(const std::string& data) {
 // 分块流式哈希：客户端 jar 有 26MB，assets 里单个文件不大但总量上千，
 // 一次性读进内存既慢又占堆。
 std::string Sha1FileHex(const std::wstring& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return std::string();
-
-    BCRYPT_ALG_HANDLE provider = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    DWORD hashSize = 20;
-    DWORD written = 0;
     std::vector<unsigned char> digest;
-
-    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA1_ALGORITHM, nullptr, 0) != 0) return std::string();
-    BCryptGetProperty(provider, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashSize),
-                      sizeof(hashSize), &written, 0);
-    if (BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0) == 0) {
-        std::vector<char> buffer(64 * 1024);
-        while (in) {
-            in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-            const std::streamsize got = in.gcount();
-            if (got <= 0) break;
-            BCryptHashData(hash, reinterpret_cast<PUCHAR>(buffer.data()),
-                           static_cast<ULONG>(got), 0);
-        }
-        digest.resize(hashSize);
-        BCryptFinishHash(hash, digest.data(), hashSize, 0);
-    }
-    if (hash) BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(provider, 0);
-    if (digest.empty()) return std::string();
+    if (!detail::DigestSha1File(path, digest) || digest.empty()) return std::string();
     return ToHex(digest.data(), digest.size());
 }
 
 std::string Md5Hex(const std::string& data) {
     std::vector<unsigned char> digest;
-    if (!Digest(BCRYPT_MD5_ALGORITHM,
-                reinterpret_cast<const unsigned char*>(data.data()), data.size(), digest)) {
+    if (!detail::DigestMd5(reinterpret_cast<const unsigned char*>(data.data()), data.size(),
+                           digest)) {
         return std::string();
     }
     return ToHex(digest.data(), digest.size());
@@ -120,8 +50,8 @@ std::string Md5Hex(const std::string& data) {
 std::string OfflineUuid(const std::string& playerName) {
     std::vector<unsigned char> digest;
     const std::string seeded = "OfflinePlayer:" + playerName;
-    if (!Digest(BCRYPT_MD5_ALGORITHM,
-                reinterpret_cast<const unsigned char*>(seeded.data()), seeded.size(), digest) ||
+    if (!detail::DigestMd5(reinterpret_cast<const unsigned char*>(seeded.data()), seeded.size(),
+                           digest) ||
         digest.size() < 16) {
         return std::string();
     }
@@ -195,35 +125,6 @@ std::string Base64Decode(const std::string& text) {
         }
     }
     return out;
-}
-
-bool ProtectData(const std::string& plain, std::string& out) {
-    DATA_BLOB input{};
-    input.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()));
-    input.cbData = static_cast<DWORD>(plain.size());
-    DATA_BLOB result{};
-    if (!CryptProtectData(&input, nullptr, nullptr, nullptr, nullptr,
-                          CRYPTPROTECT_UI_FORBIDDEN, &result)) {
-        return false;
-    }
-    out.assign(reinterpret_cast<const char*>(result.pbData), result.cbData);
-    LocalFree(result.pbData);
-    return true;
-}
-
-bool UnprotectData(const std::string& blob, std::string& out) {
-    if (blob.empty()) return false;
-    DATA_BLOB input{};
-    input.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(blob.data()));
-    input.cbData = static_cast<DWORD>(blob.size());
-    DATA_BLOB result{};
-    if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
-                            CRYPTPROTECT_UI_FORBIDDEN, &result)) {
-        return false;
-    }
-    out.assign(reinterpret_cast<const char*>(result.pbData), result.cbData);
-    LocalFree(result.pbData);
-    return true;
 }
 
 }  // namespace voxel::crypto

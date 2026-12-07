@@ -48,9 +48,11 @@ bool MainWindow::Create(HINSTANCE inst, const wchar_t* title, int width, int hei
     }
 
     // WS_EX_APPWINDOW：无边框窗口默认不进任务栏，显式要求有任务栏按钮
+    // WS_THICKFRAME：让 DWM 提供圆角与投影。非客户区已在 WM_NCCALCSIZE 里
+    // 全部去掉，所以不会显示系统边框，页面四边直接贴到窗口边缘。
     hwnd_ = CreateWindowExW(WS_EX_APPWINDOW,
                             kClassName, title,
-                            WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE,
+                            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_VISIBLE,
                             posX, posY, width, height,
                             nullptr, nullptr, inst, this);
     if (!hwnd_) return false;
@@ -107,11 +109,28 @@ LRESULT MainWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (onResize_) onResize_(w, h);
             return 0;
         }
-        case WM_ERASEBKGND: {
-            RECT rc{};
-            GetClientRect(hwnd_, &rc);
-            FillRect(reinterpret_cast<HDC>(wp), &rc, brush_);
-            return 1;
+        case WM_NCCALCSIZE: {
+            // 去掉全部非客户区：窗口矩形就是客户区，页面四边直接贴边，
+            // 不会再出现系统按主题画出的白/黑边框。
+            if (wp && (GetWindowLongPtrW(hwnd_, GWL_STYLE) & WS_THICKFRAME)) {
+                // 最小化时窗口矩形不可靠，交给系统默认处理，
+                // 否则会算出离谱的客户区尺寸（曾把页面撑到 3 万多像素高）。
+                if (IsIconic(hwnd_)) break;
+                if (IsZoomed(hwnd_)) {
+                    // 最大化时窗口会比屏幕大出一圈，客户区收回到显示器工作区，
+                    // 否则页面底部会被任务栏盖住。
+                    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
+                        params->rgrc[0] = mi.rcWork;
+                        return 0;
+                    }
+                    break;
+                }
+                return 0;
+            }
+            break;
         }
         case WM_DESTROY: {
             PostQuitMessage(0);

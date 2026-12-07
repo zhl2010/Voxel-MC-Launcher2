@@ -31,23 +31,37 @@
   var eventApi = tauri && tauri.event ? tauri.event : null
 
   /*
-   * 两套传输层：
-   *   - C++ 宿主：WebView2 的 postMessage，协议是 { id, cmd, args } → { id, ok, data }；
+   * 三套传输层（信封完全一致，所以 app.js 一行都不用改）：
+   *   - Windows：WebView2 的 postMessage；
+   *   - Linux：WebKitGTK 的 window.webkit.messageHandlers.voxel；
    *   - Tauri 宿主：invoke。
-   * 上面的信封保持一致，所以 app.js 一行都不用改。
    */
   var webview = window.chrome && window.chrome.webview ? window.chrome.webview : null
+  var webkit =
+    window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.voxel
+      ? window.webkit.messageHandlers.voxel
+      : null
   var sequence = 0
   var pending = Object.create(null)
   var localHandlers = Object.create(null)
 
-  function webviewInvoke(command, args) {
-    return new Promise(function (resolve, reject) {
-      var id = ++sequence
-      pending[id] = { resolve: resolve, reject: reject }
-      webview.postMessage({ id: id, cmd: command, args: args })
-    })
+  function hostInvoke(send) {
+    return function (command, args) {
+      return new Promise(function (resolve, reject) {
+        var id = ++sequence
+        pending[id] = { resolve: resolve, reject: reject }
+        try {
+          send({ id: id, cmd: command, args: args })
+        } catch (error) {
+          delete pending[id]
+          reject(error)
+        }
+      })
+    }
   }
+
+  var webviewInvoke = hostInvoke(function (message) { webview.postMessage(message) })
+  var webkitInvoke = hostInvoke(function (message) { webkit.postMessage(message) })
 
   function emitLocal(name, payload) {
     var list = localHandlers[name]
@@ -61,21 +75,67 @@
     }
   }
 
-  if (webview) {
-    webview.addEventListener('message', function (event) {
-      var message = event.data
-      if (!message || typeof message !== 'object') return
+  function dispatchMessage(message) {
+    if (!message || typeof message !== 'object') return
 
-      if (message.type === 'event') {
-        emitLocal(message.event, message.payload)
+    if (message.type === 'event') {
+      emitLocal(message.event, message.payload)
+      return
+    }
+
+    var waiter = pending[message.id]
+    if (!waiter) return
+    delete pending[message.id]
+    if (message.ok) waiter.resolve(message.data)
+    else waiter.reject(new Error(message.error || '操作失败。'))
+  }
+
+  if (webview) {
+    webview.addEventListener('message', function (event) { dispatchMessage(event.data) })
+  }
+
+  if (webkit) {
+    // 原生侧注入的 __voxelFlush 会把加载完成前收到的消息排队后一次性交给我们
+    var installWebkitReceive = function (receive) {
+      if (typeof window.__voxelFlush === 'function') {
+        window.__voxelFlush(receive)
         return
       }
+      window.__voxelReceive = function (text) {
+        try {
+          receive(JSON.parse(text))
+        } catch (error) {
+          console.error('[voxel] 消息解析失败', error)
+        }
+      }
+    }
+    installWebkitReceive(function (payload) {
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload)
+        } catch (error) {
+          console.error('[voxel] 消息解析失败', error)
+          return
+        }
+      }
+      dispatchMessage(payload)
+    })
 
-      var waiter = pending[message.id]
-      if (!waiter) return
-      delete pending[message.id]
-      if (message.ok) waiter.resolve(message.data)
-      else waiter.reject(new Error(message.error || '操作失败。'))
+    // WebKitGTK 不支持 -webkit-app-region/drag，只能把标题栏拖拽区转成原生移动
+    document.addEventListener('mousedown', function (event) {
+      if (event.button !== 0) return
+      var node = event.target
+      while (node && node !== document.body) {
+        if (node.classList && node.classList.contains('titlebar-drag')) {
+          call('window_drag', {
+            button: event.button,
+            x: event.screenX,
+            y: event.screenY
+          })
+          return
+        }
+        node = node.parentNode
+      }
     })
   }
 
@@ -161,6 +221,8 @@
 
     if (webview) {
       transport = webviewInvoke(command, payload)
+    } else if (webkit) {
+      transport = webkitInvoke(command, payload)
     } else if (core && typeof core.invoke === 'function') {
       transport = core.invoke(command, payload)
     } else {
@@ -184,7 +246,7 @@
   /* ---------------------------- 事件订阅 ---------------------------- */
 
   function listen(name, handler) {
-    if (webview) {
+    if (webview || webkit) {
       if (!localHandlers[name]) localHandlers[name] = []
       var bucket = localHandlers[name]
       bucket.push(handler)

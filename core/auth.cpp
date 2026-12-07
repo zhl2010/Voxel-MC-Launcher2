@@ -130,7 +130,7 @@ bool SaveAccount(const Account& account) {
     return fs::WriteTextAtomic(SessionFile(), wrapper.dump());
 }
 
-void ClearAccount() { DeleteFileW(SessionFile().c_str()); }
+void ClearAccount() { fs::DeleteTree(SessionFile()); }
 
 std::string SkinDataUrl() {
     const std::wstring file = SkinFile();
@@ -179,7 +179,7 @@ bool ApplySkin(const std::wstring& pngPath, std::string* error) {
 void ClearSkin() {
     const std::wstring file = SkinFile();
     if (file.empty()) return;
-    DeleteFileW(file.c_str());
+    fs::DeleteTree(file);
 }
 
 namespace {

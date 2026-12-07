@@ -52,10 +52,13 @@ cl /nologo /std:c++20 /utf-8 /EHsc /O2 /GL /Gw /W3 /MD /DUNICODE /D_UNICODE /DNO
    "%ROOT%app\window.cpp" ^
    "%ROOT%app\webview.cpp" ^
    "%ROOT%app\bridge.cpp" ^
+   "%ROOT%app\bridge_win.cpp" ^
+   "%ROOT%app\commands.cpp" ^
    "%ROOT%app\assets.cpp" ^
    "%ROOT%core\config.cpp" ^
    "%ROOT%core\versions.cpp" ^
    "%ROOT%core\crypto.cpp" ^
+   "%ROOT%core\crypto_win.cpp" ^
    "%ROOT%core\manifest.cpp" ^
    "%ROOT%core\auth.cpp" ^
    "%ROOT%core\dirs.cpp" ^
@@ -66,6 +69,7 @@ cl /nologo /std:c++20 /utf-8 /EHsc /O2 /GL /Gw /W3 /MD /DUNICODE /D_UNICODE /DNO
    "%ROOT%core\vmeta.cpp" ^
    "%ROOT%core\oauth.cpp" ^
    "%ROOT%core\skin.cpp" ^
+   "%ROOT%platform\process_win.cpp" ^
    "%ROOT%net\http.cpp" ^
    "%ROOT%launch\launch.cpp" ^
    "%OUT%\obj\resources.res" ^
@@ -96,5 +100,5 @@ if errorlevel 1 (
   echo [build] 警告: 交付副本复制失败
 ) else (
   echo [build] RUN:  %DIST%\voxel-launcher.exe   ^(可直接双击，无需管理员^)
-  echo [build] 便携模式: 配置/账户存 %DIST%\data，游戏文件存 %DIST%\.minecraft
+  echo [build] 便携模式: 配置/账户存 %DIST%\VOXEL，游戏文件存 %DIST%\.minecraft
 )

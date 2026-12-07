@@ -1,4 +1,4 @@
-// IPC 桥：WebView2 postMessage ⇄ C++ 命令表
+// IPC 桥：页面消息 ⇄ C++ 命令表。与具体 WebView 实现解耦。
 //
 // 协议（对齐旧 Electron 版 preload + main.js 的 handle() 信封）：
 //   页面 → 宿主  { id, cmd, args }
@@ -6,14 +6,11 @@
 //   宿主 → 页面  { type: "event", event, payload }
 //
 // 线程模型：
-//  - 同步命令在 UI 线程执行，用于读配置、开文件对话框（IFileOpenDialog 需要 STA）。
-//  - 异步命令丢进工作线程，结果/事件通过隐藏消息窗口回投 UI 线程再发给 WebView2 ——
-//    ICoreWebView2 不是线程安全的，绝不能在工作线程里直接调用。
+//  - 同步命令在 UI 线程执行，用于读配置、开文件对话框。
+//  - 异步命令丢进工作线程，结果/事件通过 Transport::PostToUi 回投 UI 线程再发给页面。
+//  - Transport 由平台壳实现：Windows 是 WebView2，Linux 是 WebKitGTK。
 #pragma once
 
-#include <windows.h>
-#include <WebView2.h>
-#include <wrl.h>
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -24,6 +21,17 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+// 页面方向的传输层。所有方法都允许从工作线程调用。
+class Transport {
+  public:
+    virtual ~Transport() = default;
+
+    // 把 JSON 文本发到页面。实现必须切回 UI 线程。
+    virtual void SendJson(const std::string& json) = 0;
+    // 把一个任务调度到 UI 线程执行。
+    virtual void PostToUi(std::function<void()> task) = 0;
+};
 
 class Bridge;
 
@@ -47,46 +55,35 @@ class Bridge : public std::enable_shared_from_this<Bridge> {
     void Register(const std::string& cmd, SyncHandler handler);
     void RegisterAsync(const std::string& cmd, AsyncHandler handler);
 
-    // file:// 兜底路径的信任目录（应用自带前端目录）。空的表示不信任任何 file:// 来源。
-    void SetTrustedFileDir(const std::wstring& dir) { trustedFileDir_ = dir; }
-
-    bool Attach(ICoreWebView2* web);
+    bool Attach(Transport* transport);
     void Detach();
     void Shutdown();
 
     void Emit(const std::string& event, const nlohmann::json& payload);
     void Post(std::function<void()> task);
 
+    // 传输层收到一条页面消息后调用（必须已在 UI 线程）。
+    void Dispatch(const nlohmann::json& message);
+
   private:
     friend class Reply;
 
-    static LRESULT CALLBACK PumpProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     void Drain();
-    void Dispatch(const nlohmann::json& message);
     void Respond(const std::string& id, bool ok, const nlohmann::json& data,
                  const std::string& error);
 
     std::map<std::string, SyncHandler> sync_;
     std::map<std::string, AsyncHandler> async_;
 
-    Microsoft::WRL::ComPtr<ICoreWebView2> web_;
-    Microsoft::WRL::ComPtr<ICoreWebView2WebMessageReceivedEventHandler> messageHandler_;
-    EventRegistrationToken token_{};
-    std::wstring trustedFileDir_;
+    Transport* transport_ = nullptr;
 
-    // 工作线程槽位：done 让 UI 线程能把已经跑完的线程 join 掉再回收。
-    // 原来每个异步命令都 emplace_back 一个 std::thread 且永不清理，
-    // 反复触发"刷新版本/校验/启动"会把线程数顶到耗尽。
     struct WorkerSlot {
         std::thread thread;
         std::shared_ptr<std::atomic<bool>> done;
     };
 
-    // 同时在跑的异步命令上限：超过就直接拒绝，而不是无限起线程。
     static constexpr int kMaxConcurrentWorkers = 8;
 
-    HWND pump_ = nullptr;
-    WNDPROC originalProc_ = nullptr;
     std::mutex queueMutex_;
     std::vector<std::function<void()>> queue_;
     std::vector<WorkerSlot> workers_;

@@ -4,10 +4,13 @@
 // 它的价值在于把"能编译"升级成"能跑"：清单联网、账户持久化、Java 选择、
 // 文件校验修补、参数拼装与进程拉起，全部走真实代码路径与真实 %APPDATA% 数据。
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -238,13 +241,22 @@ void TestLaunch(const nlohmann::json& settings, const std::wstring& gameDir,
 
 }  // namespace
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
+#else
+int main(int argc, char** argv) {
+#endif
 
     std::string versionId = "1.21.1-fabric-0.20.1";
     int seconds = 25;
+#ifdef _WIN32
     if (argc > 1) versionId = voxel::WideToUtf8(argv[1]);
-    if (argc > 2) seconds = _wtoi(argv[2]);
+    if (argc > 2) seconds = static_cast<int>(std::wcstol(argv[2], nullptr, 10));
+#else
+    if (argc > 1) versionId = argv[1];
+    if (argc > 2) seconds = static_cast<int>(std::strtol(argv[2], nullptr, 10));
+#endif
 
     const nlohmann::json settings = voxel::LoadSettings();
     const std::wstring gameDir = voxel::ResolveGameDir(settings);

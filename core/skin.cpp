@@ -6,8 +6,6 @@
 
 #include "../net/http.h"
 
-#include <windows.h>
-
 namespace voxel::skin {
 namespace {
 
@@ -54,11 +52,11 @@ bool FetchSkinViaToken(const nlohmann::json& settings, const Account& account,
             std::wstring getErr;
             if (!net::GetFile(Utf8ToWide(skinUrl), temp, settings, &getErr, [](uint64_t) {},
                               nullptr)) {
-                DeleteFileW(temp.c_str());
+                fs::DeleteTree(temp);
                 continue;
             }
             outPng = fs::ReadText(temp);
-            DeleteFileW(temp.c_str());
+            fs::DeleteTree(temp);
             if (!outPng.empty()) return true;
         }
     }
@@ -90,11 +88,11 @@ bool FetchFaceViaCrafatar(const nlohmann::json& settings, const Account& account
     const std::wstring temp = fs::UniqueTempPath(L"voxel-face");
     std::wstring error;
     if (!net::GetFile(url, temp, settings, &error, [](uint64_t) {}, nullptr)) {
-        DeleteFileW(temp.c_str());
+        fs::DeleteTree(temp);
         return false;
     }
     outPng = fs::ReadText(temp);
-    DeleteFileW(temp.c_str());
+    fs::DeleteTree(temp);
 
     // Crafatar 对不存在的 UUID 会返回一个默认图，尺寸仍是 PNG，直接用没问题
     if (outPng.size() < 8) {

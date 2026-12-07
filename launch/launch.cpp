@@ -7,8 +7,12 @@
 #include "core/proc.h"
 #include "core/util.h"
 
-#include <windows.h>
+#include "platform/process.h"
+
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -17,14 +21,26 @@
 namespace voxel {
 namespace {
 
-constexpr long long kWindowsCommandLimit = 30000;
+// Windows 命令行上限 32767，留一点余量；POSIX 的 ARG_MAX 通常约 2MB，
+// 但 Java 的 @argfile 仍适合在参数很多时提前启用。
+#ifdef _WIN32
+constexpr long long kCommandLineLimit = 30000;
+#else
+constexpr long long kCommandLineLimit = 120000;
+#endif
 
 std::string NowIso() {
-    SYSTEMTIME utc{};
-    GetSystemTime(&utc);
+    using namespace std::chrono;
+    const std::time_t seconds = system_clock::to_time_t(system_clock::now());
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &seconds);
+#else
+    gmtime_r(&seconds, &utc);
+#endif
     char buffer[64]{};
-    snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth,
-             utc.wDay, utc.wHour, utc.wMinute, utc.wSecond);
+    std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02dZ", utc.tm_year + 1900,
+                  utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec);
     return buffer;
 }
 
@@ -356,7 +372,11 @@ BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::js
     values["natives_directory"] = WideToUtf8(nativesDir);
     values["launcher_name"] = "VoxelLauncher";
     values["launcher_version"] = "1.2";
+#ifdef _WIN32
     values["classpath_separator"] = ";";
+#else
+    values["classpath_separator"] = ":";
+#endif
     values["resolution_width"] = std::to_string(settings.value("windowWidth", 1280));
     values["resolution_height"] = std::to_string(settings.value("windowHeight", 720));
     values["library_directory"] = WideToUtf8(librariesDir);
@@ -422,7 +442,11 @@ BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::js
 
     std::wstring joinedClasspath;
     for (size_t i = 0; i < classpath.size(); ++i) {
+#ifdef _WIN32
         if (i) joinedClasspath += L";";
+#else
+        if (i) joinedClasspath += L":";
+#endif
         joinedClasspath += classpath[i];
     }
 
@@ -540,7 +564,7 @@ void Launcher::Cancel() {
     // 已经拉起 java 时直接结束进程；还没拉起就靠 Run 里的 cancel_ 检查退出
     std::lock_guard<std::mutex> lock(mutex_);
     if (process_) {
-        TerminateProcess(process_, 1);
+        platform::TerminateProcessHandle(process_);
     }
 }
 
@@ -673,20 +697,32 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
     std::wstring commandLine = proc::Quote(java.path);
     for (const auto& arg : built.commandLine) commandLine += L" " + proc::Quote(arg);
 
-    // Windows 命令行上限 32767；超了就把参数写进 @argfile（Java 9+ 支持）
+    // 命令行过长时把参数写进 @argfile（Java 9+ 支持）。
     std::wstring argFile;
-    if (static_cast<long long>(commandLine.size()) > kWindowsCommandLimit) {
+    if (static_cast<long long>(commandLine.size()) > kCommandLineLimit) {
         if (java.major > 0 && java.major < 9) {
-            fail(L"启动命令超过 Windows 命令行长度上限，请减少模组数量或改用 Java 9 以上版本");
+            fail(L"启动命令过长，请减少模组数量或改用 Java 9 以上版本");
             return;
         }
-        argFile = fs::Join(fs::TempDir(), L"voxel-args-" + std::to_wstring(GetCurrentProcessId()) + L".txt");
+        argFile = fs::Join(fs::TempDir(),
+                           L"voxel-args-" + std::to_wstring(platform::CurrentProcessId()) + L".txt");
         std::ostringstream content;
         for (const auto& arg : built.commandLine) {
+#ifdef _WIN32
             std::wstring safe = arg;
             // argfile 里反斜杠是转义符，统一换成正斜杠（Java 在 Windows 上同样可用）
             std::replace(safe.begin(), safe.end(), L'\\', L'/');
             content << WideToUtf8(proc::Quote(safe)) << "\n";
+#else
+            std::string safe = WideToUtf8(arg);
+            std::string quoted = "\"";
+            for (const char ch : safe) {
+                if (ch == '\\' || ch == '"') quoted.push_back('\\');
+                quoted.push_back(ch);
+            }
+            quoted.push_back('"');
+            content << quoted << "\n";
+#endif
         }
         if (!fs::WriteText(argFile, content.str())) {
             fail(L"无法写入启动参数文件");
@@ -711,44 +747,23 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
         return;
     }
 
-    SECURITY_ATTRIBUTES attributes{};
-    attributes.nLength = sizeof(attributes);
-    attributes.bInheritHandle = TRUE;
-    HANDLE readPipe = nullptr;
-    HANDLE writePipe = nullptr;
-    if (!CreatePipe(&readPipe, &writePipe, &attributes, 0)) {
-        fail(L"无法创建输出管道");
+    std::vector<std::wstring> spawnArgs = built.commandLine;
+    if (!argFile.empty()) spawnArgs = {L"@" + argFile};
+
+    platform::ChildProcess child;
+    std::wstring spawnError;
+    if (!platform::SpawnCaptured(java.path, spawnArgs, runtimeDir, &child, &spawnError)) {
+        fail(spawnError.empty() ? L"无法启动 Java" : spawnError);
         return;
     }
-    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdOutput = writePipe;
-    startup.hStdError = writePipe;
-    startup.hStdInput = nullptr;
-
-    PROCESS_INFORMATION process{};
-    const BOOL created = CreateProcessW(
-        java.path.c_str(), commandLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-        nullptr, runtimeDir.c_str(), &startup, &process);
-    CloseHandle(writePipe);
-
-    if (!created) {
-        CloseHandle(readPipe);
-        fail(L"无法启动 Java（错误码 " + std::to_wstring(GetLastError()) + L"）");
-        return;
-    }
-    CloseHandle(process.hThread);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        process_ = process.hProcess;
+        process_ = child.process;
         status_ = "running";
         current_ = nlohmann::json{{"id", version.id},
                                   {"loader", settings.value("loader", std::string("vanilla"))},
-                                  {"pid", static_cast<int>(process.dwProcessId)}};
+                                  {"pid", child.pid}};
     }
     EmitState(emit);
     EmitGame(emit, "phase", nlohmann::json{{"key", "launch"},
@@ -757,7 +772,7 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
                                            {"detail", version.id},
                                            {"done", true}});
 
-    std::ofstream logStream(LogFile(), std::ios::binary | std::ios::trunc);
+    std::ofstream logStream(fs::ToPath(LogFile()), std::ios::binary | std::ios::trunc);
     // unitbuf：日志及时落盘。默认全缓冲时游戏输出几十行才 flush 一次，
     // 一旦游戏崩溃，最后一段日志会丢在缓冲区里。
     logStream << std::unitbuf;
@@ -774,9 +789,9 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
     std::string buffer;
     size_t consumed = 0;
     char chunk[4096];
-    DWORD read = 0;
-    while (ReadFile(readPipe, chunk, sizeof(chunk), &read, nullptr) && read > 0) {
-        buffer.append(chunk, read);
+    int read = 0;
+    while ((read = platform::ReadCaptured(child.output, chunk, sizeof(chunk))) > 0) {
+        buffer.append(chunk, static_cast<size_t>(read));
         for (;;) {
             const size_t newline = buffer.find('\n', consumed);
             if (newline == std::string::npos) break;
@@ -802,18 +817,16 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
         if (!tail.empty() && tail.back() == '\r') tail.pop_back();
         if (!tail.empty()) writeLog(tail, LevelOf(tail));
     }
-    CloseHandle(readPipe);
-
-    WaitForSingleObject(process.hProcess, 5000);
-    DWORD exitCode = 0;
-    GetExitCodeProcess(process.hProcess, &exitCode);
+    int exitCode = 0;
+    bool waitTimedOut = false;
+    platform::WaitProcess(child.process, 5000, &exitCode, &waitTimedOut);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        process_ = nullptr;
+        process_ = platform::kInvalidProcess;
     }
-    CloseHandle(process.hProcess);
-    if (!argFile.empty()) DeleteFileW(argFile.c_str());
+    platform::CloseProcess(child);
+    if (!argFile.empty()) fs::DeleteTree(argFile);
 
     if (cancel_.load()) {
         EmitGame(emit, "cancelled", nlohmann::json::object());
@@ -821,8 +834,9 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
         return;
     }
 
-    const int code = static_cast<int>(exitCode);
-    if (code == STILL_ACTIVE) {
+    // Windows 的 STILL_ACTIVE 与超时语义保持为 259，前端不用改
+    const int code = waitTimedOut ? 259 : exitCode;
+    if (code == 259) {
         // 等了 5 秒还没退：进程多半还挂着（用户在游戏里），如实说明而不是报崩溃
         EmitGame(emit, "log", nlohmann::json{{"level", "INFO"},
                                              {"message", "游戏仍在运行，启动器不再等待其退出"},

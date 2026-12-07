@@ -9,7 +9,11 @@
 
 #include "../net/http.h"
 
+#include "platform/os.h"
+
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -81,13 +85,11 @@ void SaveHashCache() {
 }
 
 uint64_t FileStamp(const std::wstring& path, uint64_t size) {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
-    const uint64_t written =
-        (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
-        data.ftLastWriteTime.dwLowDateTime;
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(fs::ToPath(path), ec);
+    if (ec) return 0;
     // 简单混合：size 与写入时间都参与，任一变化都会换 stamp
-    return written ^ (size * 1099511628211ull);
+    return static_cast<uint64_t>(written.time_since_epoch().count()) ^ (size * 1099511628211ull);
 }
 
 bool HashMatchesCached(const std::wstring& dest, const std::string& expected) {
@@ -403,13 +405,17 @@ std::wstring NativesDir(const std::wstring& gameDir, const std::string& id) {
 bool CopyFlat(const std::wstring& sourceDir, const std::wstring& targetDir) {
     bool ok = true;
     for (const std::wstring& file : fs::ListFiles(sourceDir, true)) {
-        if (LowerKey(file).find(L"\\meta-inf\\") != std::wstring::npos) continue;
+        const std::wstring lower = LowerKey(file);
+        if (lower.find(L"\\meta-inf\\") != std::wstring::npos ||
+            lower.find(L"/meta-inf/") != std::wstring::npos) {
+            continue;
+        }
         const std::wstring name = fs::BaseName(file);
         if (name.rfind(L".natives-", 0) == 0) continue;
         const std::wstring dest = fs::Join(targetDir, name);
-        if (!CopyFileW(file.c_str(), dest.c_str(), FALSE)) {
+        if (!fs::CopyFile(file, dest, true)) {
             // 已存在的同名 dll 直接覆盖（可能是旧版本残留）
-            if (!CopyFileW(file.c_str(), dest.c_str(), TRUE)) ok = false;
+            if (!fs::CopyFile(file, dest, false)) ok = false;
         }
     }
     return ok;
@@ -417,15 +423,18 @@ bool CopyFlat(const std::wstring& sourceDir, const std::wstring& targetDir) {
 
 }  // namespace
 
-// 系统自带 bsdtar 的完整路径。CreateProcessW 的第一个参数是程序路径，
-// 传 "tar" 不会去 PATH 里找，会直接 ERROR_FILE_NOT_FOUND。
+// 系统自带 bsdtar 的完整路径（Windows）；POSIX 直接交给 PATH 里的 tar。
 std::wstring TarExe() {
+#ifdef _WIN32
     wchar_t systemDir[MAX_PATH]{};
     if (GetSystemDirectoryW(systemDir, MAX_PATH) > 0) {
         const std::wstring candidate = fs::Join(systemDir, L"tar.exe");
         if (fs::Exists(candidate)) return candidate;
     }
     return L"tar.exe";
+#else
+    return L"tar";
+#endif
 }
 
 bool SafeVersionId(const std::string& id) {
@@ -538,7 +547,13 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
     }
 
     // 2. 运行库（规则过滤 + natives 分类器）
+#ifdef _WIN32
     std::string nativeKey = "windows";
+#elif defined(__APPLE__)
+    std::string nativeKey = "osx";
+#else
+    std::string nativeKey = "linux";
+#endif
     if (version.manifest.contains("libraries") && version.manifest["libraries"].is_array()) {
         for (const auto& library : version.manifest["libraries"]) {
             if (!library.is_object()) continue;
@@ -761,7 +776,7 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
                 if (item.checkHash && !item.sha1.empty()) {
                     const std::string actual = crypto::Sha1FileHex(item.dest);
                     if (actual != item.sha1) {
-                        DeleteFileW(item.dest.c_str());
+                        fs::DeleteTree(item.dest);
                         recordError(L"文件校验失败：" + fs::BaseName(item.dest));
                         return;
                     }
@@ -771,18 +786,18 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
         });
     }
 
-    const DWORD started = GetTickCount();
-    DWORD lastTick = started;
+    const uint64_t started = platform::NowMs();
+    uint64_t lastTick = started;
     uint64_t lastBytes = 0;
     for (;;) {
         const bool finished = shared.done.load() >= totalFiles;
         const bool failed = shared.failed.load();
-        const DWORD now = GetTickCount();
+        const uint64_t now = platform::NowMs();
 
         if (progress && now - lastTick >= 100) {
             const uint64_t bytes = shared.bytes.load();
             const uint64_t deltaBytes = bytes - lastBytes;
-            const uint32_t deltaMs = now - lastTick;
+            const uint32_t deltaMs = static_cast<uint32_t>(now - lastTick);
             const double speed = deltaMs > 0 ? (deltaBytes * 1000.0 / deltaMs) : 0.0;
             const double percent =
                 totalBytes > 0
@@ -811,7 +826,7 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
             recordError(L"已取消");
             break;
         }
-        Sleep(50);
+        platform::SleepMs(50);
     }
 
     for (auto& worker : workers) worker.join();
@@ -866,9 +881,10 @@ bool ExtractNatives(const VersionPlan& plan, const std::wstring& gameDir, const 
             fs::Join(nativesDir, L".natives-" + fs::BaseName(jar) + L".done");
         std::string fingerprint = std::to_string(fs::FileSize(jar));
         {
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (GetFileAttributesExW(jar.c_str(), GetFileExInfoStandard, &data)) {
-                fingerprint += ":" + std::to_string(data.ftLastWriteTime.dwLowDateTime);
+            std::error_code stampEc;
+            const auto stamp = std::filesystem::last_write_time(fs::ToPath(jar), stampEc);
+            if (!stampEc) {
+                fingerprint += ":" + std::to_string(stamp.time_since_epoch().count());
             }
         }
         if (fs::Exists(marker) && fs::ReadText(marker) == fingerprint) continue;

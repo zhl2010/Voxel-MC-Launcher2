@@ -222,7 +222,6 @@
                   <span class="tree t2"></span>
                   <span class="tree t3"></span>
                 </div>
-                <div class="hero-floating-cube"><i class="f-top"></i><i class="f-left"></i><i class="f-right"></i></div>
               </div>
               <div class="hero-content">
                 <div class="hero-top">
@@ -233,19 +232,6 @@
                   <p class="hero-kicker">READY TO EXPLORE</p>
                   <h2>一块方块，<br />一个世界。</h2>
                 </div>
-                <div class="hero-bottom">
-                  <div class="hero-version-block">
-                    <span>当前版本</span>
-                    <div class="hero-version-line">
-                      <strong id="heroVersion">—</strong>
-                      <span id="heroLoader" class="loader-pill">原版</span>
-                    </div>
-                  </div>
-                  <button id="changeVersion" class="glass-btn">
-                    切换版本
-                    <svg><use href="#i-chevron"></use></svg>
-                  </button>
-                </div>
               </div>
             </article>
 
@@ -255,6 +241,8 @@
                 <span class="mini-state"><i class="status-dot"></i><span id="launchStateLabel">待命</span></span>
               </div>
 
+              <div class="launch-body">
+              <div class="launch-main">
               <button id="accountCard" class="account-card">
                 <span id="homeAvatar" class="pixel-avatar" aria-hidden="true"></span>
                 <span class="account-copy">
@@ -293,6 +281,21 @@
               </button>
               <button id="cancelLaunch" type="button" class="ghost-btn full cancel-launch" hidden>取消启动</button>
               <p id="launchHint" class="launch-hint">首次启动会自动下载游戏文件与 Java 运行时。</p>
+              </div>
+              <div class="launch-side">
+                <div class="hero-version-block">
+                  <span>当前版本</span>
+                  <div class="hero-version-line">
+                    <strong id="heroVersion">—</strong>
+                    <span id="heroLoader" class="loader-pill">原版</span>
+                  </div>
+                </div>
+                <button id="changeVersion" class="glass-btn">
+                  切换版本
+                  <svg><use href="#i-chevron"></use></svg>
+                </button>
+              </div>
+              </div>
             </aside>
           </div>
 
@@ -438,10 +441,6 @@
               <div id="downloadProgress" class="version-download-progress" hidden>
                 <div class="version-download-bar"><i id="downloadBarFill"></i></div>
                 <span id="downloadProgressText">准备下载…</span>
-              </div>
-              <div class="detail-action-row">
-                <button id="openVersionFolder" class="ghost-btn half">打开该版本文件夹</button>
-                <button id="deleteVersion" class="ghost-btn half danger">删除此版本</button>
               </div>
               <button id="openVersionsFolder" class="ghost-btn full">打开版本目录</button>
             </aside>
@@ -788,55 +787,10 @@
               <div class="settings-head">
                 <div>
                   <h3>网络与镜像</h3>
-                  <p>代理、国内镜像和本地版本启动策略</p>
+                  <p>资源下载源与本地版本启动策略</p>
                 </div>
                 <span class="mini-badge">NETWORK</span>
               </div>
-              <label class="field">
-                <span>HTTP / HTTPS 代理</span>
-                <input id="proxyUrl" type="text" placeholder="例如 http://127.0.0.1:7890，留空为直连" spellcheck="false" />
-              </label>
-              <p class="field-hint">代理会同时用于启动器元数据请求和游戏资源下载。只支持 http:// 或 https:// 代理。</p>
-              <label class="toggle-row">
-                <span>
-                  <strong>Mojang 资源镜像</strong>
-                  <small>版本清单、资源、运行库优先走 BMCLAPI</small>
-                </span>
-                <input id="mirrorMojang" type="checkbox" data-setting="mirrorMojang" />
-                <i class="toggle"></i>
-              </label>
-              <label class="toggle-row">
-                <span>
-                  <strong>Fabric 镜像</strong>
-                  <small>Fabric Meta 与 Maven 优先走 BMCLAPI</small>
-                </span>
-                <input id="mirrorFabric" type="checkbox" data-setting="mirrorFabric" />
-                <i class="toggle"></i>
-              </label>
-              <label class="toggle-row">
-                <span>
-                  <strong>Forge 镜像</strong>
-                  <small>Forge 元数据与 Maven 优先走 BMCLAPI</small>
-                </span>
-                <input id="mirrorForge" type="checkbox" data-setting="mirrorForge" />
-                <i class="toggle"></i>
-              </label>
-              <label class="toggle-row">
-                <span>
-                  <strong>NeoForge 镜像</strong>
-                  <small>NeoForge Maven 优先走 BMCLAPI</small>
-                </span>
-                <input id="mirrorNeoForge" type="checkbox" data-setting="mirrorNeoForge" />
-                <i class="toggle"></i>
-              </label>
-              <label class="toggle-row">
-                <span>
-                  <strong>强制本地启动</strong>
-                  <small>有本地版本 JSON 时跳过官方清单查询；适合 1.7.10 整合包</small>
-                </span>
-                <input id="forceLocal" type="checkbox" data-setting="forceLocal" />
-                <i class="toggle"></i>
-              </label>
               <label class="toggle-row">
                 <span>
                   <strong>版本隔离</strong>
@@ -846,7 +800,6 @@
                 <i class="toggle"></i>
               </label>
               <p class="field-hint">开启后，模组会安装到当前版本的 mods 文件夹，游戏也只读取该版本的存档与配置；关闭时所有版本共用游戏目录。</p>
-              <p class="field-hint">镜像不可用时会自动回退官方源。强制本地启动不会下载加载器，只使用本地 JSON 和已有文件。</p>
               <label class="field">
                 <span>自定义资源下载源</span>
                 <input id="downloadSource" type="text" placeholder="例如 https://mirror.example.com（留空则自动测速选择最快源）" spellcheck="false" />
@@ -858,7 +811,7 @@
               <div class="settings-head">
                 <div>
                   <h3>存储位置</h3>
-                  <p>游戏目录、版本、模组与日志的保存位置</p>
+                  <p>游戏目录、模组与启动器数据（VOXEL）的保存位置</p>
                 </div>
                 <span class="mini-badge">STORAGE</span>
               </div>

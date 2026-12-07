@@ -5,26 +5,23 @@
 #include "manifest.h"
 #include "util.h"
 
-#include <windows.h>
-#include <shlobj.h>
 #include <algorithm>
+#include <cstdlib>
+#include <cwchar>
 #include <fstream>
 #include <unordered_set>
-
-#pragma comment(lib, "shell32.lib")
 
 namespace voxel {
 namespace {
 
-std::wstring KnownFolder(REFKNOWNFOLDERID id) {
-    PWSTR p = nullptr;
-    if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &p)) || !p) {
-        if (p) CoTaskMemFree(p);
-        return std::wstring();
-    }
-    std::wstring s = p;
-    CoTaskMemFree(p);
-    return s;
+// exe 目录取不到时的兜底：用户主目录。
+std::wstring HomeDir() {
+#ifdef _WIN32
+    if (const wchar_t* profile = _wgetenv(L"USERPROFILE")) return profile;
+#else
+    if (const char* home = std::getenv("HOME")) return Utf8ToWide(home);
+#endif
+    return std::wstring();
 }
 
 bool UnsafeVersionId(const std::wstring& id) {
@@ -125,13 +122,9 @@ std::wstring ResolveGameDir(const nlohmann::json& settings) {
         // 相对路径的效果取决于当前工作目录（双击启动与命令行启动会落在不同位置），
         // 统一转成绝对路径，行为才可预期。
         const std::wstring raw = Utf8ToWide(custom);
-        std::wstring buffer(MAX_PATH * 2, L'\0');
-        const DWORD length =
-            GetFullPathNameW(raw.c_str(), static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
-        if (length > 0 && length < buffer.size()) {
-            buffer.resize(length);
-            return buffer;
-        }
+        std::error_code ec;
+        const std::filesystem::path absolute = std::filesystem::absolute(fs::ToPath(raw), ec);
+        if (!ec) return fs::FromPath(absolute);
         return raw;
     }
     // 默认游戏目录同样是便携的：exe 同目录\.minecraft。
@@ -142,9 +135,9 @@ std::wstring ResolveGameDir(const nlohmann::json& settings) {
     const std::wstring exeDir = ExeDir();
     if (!exeDir.empty()) return fs::Join(exeDir, L".minecraft");
 
-    const std::wstring roaming = KnownFolder(FOLDERID_RoamingAppData);
-    if (roaming.empty()) return L".minecraft";
-    return fs::Join(roaming, L".minecraft");
+    const std::wstring home = HomeDir();
+    if (home.empty()) return L".minecraft";
+    return fs::Join(home, L".minecraft");
 }
 
 nlohmann::json ListVersions(const nlohmann::json& settings, bool force) {

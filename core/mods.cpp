@@ -7,8 +7,7 @@
 #include "versions.h"
 
 #include "../net/http.h"
-
-#include <windows.h>
+#include "platform/os.h"
 
 #include <algorithm>
 #include <atomic>
@@ -310,12 +309,12 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
     // 速度用"上次上报点 → 现在"的字节差算，前端直接显示 KB/s。
     std::mutex progressMutex;
     uint64_t lastBytes = 0;
-    uint64_t lastTick = GetTickCount64();
+    uint64_t lastTick = platform::NowMs();
     const auto onChunk = [&](uint64_t delta) {
         const uint64_t bytes = downloaded.fetch_add(delta) + delta;
         if (!progress) return;
         std::lock_guard<std::mutex> lock(progressMutex);
-        const uint64_t now = GetTickCount64();
+        const uint64_t now = platform::NowMs();
         if (now - lastTick < 120 && (expectedSize == 0 || bytes < expectedSize)) return;
         const double seconds = (now - lastTick) / 1000.0;
         const double speed = seconds > 0 ? (bytes - lastBytes) / seconds : 0.0;
@@ -352,7 +351,7 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
     // Modrinth 响应自带 sha1：拿到就校验，不符删掉，防止 CDN 上的文件被换
     if (expectedSha1.size() == 40) {
         if (crypto::Sha1FileHex(dest) != expectedSha1) {
-            DeleteFileW(dest.c_str());
+            fs::DeleteTree(dest);
             throw std::runtime_error("下载的文件校验失败（sha1 不符），已删除，请重试");
         }
     }

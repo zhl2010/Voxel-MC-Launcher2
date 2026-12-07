@@ -1,18 +1,24 @@
 #include "config.h"
 
 #include "fs.h"
+#include "platform/os.h"
 
-#include <windows.h>
-#include <shlobj.h>
 #include <fstream>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <shlobj.h>
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
+#else
+#include <cstdlib>
+#endif
 
 namespace voxel {
 namespace {
 
+#ifdef _WIN32
 std::wstring KnownFolder(REFKNOWNFOLDERID id) {
     PWSTR p = nullptr;
     if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &p)) || !p) {
@@ -23,6 +29,18 @@ std::wstring KnownFolder(REFKNOWNFOLDERID id) {
     CoTaskMemFree(p);
     return s;
 }
+#else
+// POSIX 没有“已知文件夹”，用 XDG 规范；都取不到时退回 $HOME。
+std::wstring EnvDir(const char* env, const char* fallbackSuffix) {
+    if (const char* value = std::getenv(env); value && *value) {
+        return Utf8ToWide(value);
+    }
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return fs::Join(Utf8ToWide(home), Utf8ToWide(fallbackSuffix));
+    }
+    return std::wstring();
+}
+#endif
 
 // 读整个文件（二进制），剥掉 UTF-8 BOM —— 旧版写文件时可能带 BOM，
 // nlohmann 遇到 BOM 会直接抛 parse_error。
@@ -32,7 +50,7 @@ std::string ReadTextFile(const std::wstring& path) {
 }
 
 bool WriteTextFile(const std::wstring& path, const std::string& text) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    std::ofstream out(fs::ToPath(path), std::ios::binary | std::ios::trunc);
     if (!out) return false;
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     return static_cast<bool>(out);
@@ -44,15 +62,15 @@ bool CopyTreeShallow(const std::wstring& source, const std::wstring& target) {
     bool ok = true;
 
     std::error_code ec;
-    for (std::filesystem::directory_iterator it(source, ec), end; !ec && it != end;
+    for (std::filesystem::directory_iterator it(fs::ToPath(source), ec), end; !ec && it != end;
          it.increment(ec)) {
-        const std::wstring from = it->path().wstring();
-        const std::wstring to = fs::Join(target, it->path().filename().wstring());
+        const std::wstring from = fs::FromPath(it->path());
+        const std::wstring to = fs::Join(target, fs::FromPath(it->path().filename()));
         std::error_code entryEc;
         if (it->is_directory(entryEc)) {
             if (!CopyTreeShallow(from, to)) ok = false;
         } else if (it->is_regular_file(entryEc)) {
-            if (!CopyFileW(from.c_str(), to.c_str(), TRUE)) ok = false;
+            if (!fs::CopyFile(from, to, true)) ok = false;
         }
     }
     return ok;
@@ -62,24 +80,39 @@ bool CopyTreeShallow(const std::wstring& source, const std::wstring& target) {
 
 // exe 所在目录（便携模式的根）。取不到时返回空串。
 std::wstring ExeDir() {
-    wchar_t path[MAX_PATH * 2]{};
-    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
-    if (length == 0 || length >= MAX_PATH * 2) return std::wstring();
-    return fs::ParentDir(std::wstring(path, length));
+    const std::wstring path = platform::ExePath();
+    if (path.empty()) return std::wstring();
+    return fs::ParentDir(path);
 }
 
-// 便携模式的用户数据目录：exe 同目录下的 "data"。
+// 便携模式的用户数据目录：exe 同目录下的 "VOXEL"。
 std::wstring PortableDataDir() {
     const std::wstring dir = ExeDir();
     if (dir.empty()) return std::wstring();
-    return fs::Join(dir, L"data");
+    return fs::Join(dir, L"VOXEL");
 }
 
-// 旧版把用户数据放在 %APPDATA%\Voxel Launcher。返回该路径（仅用于迁移）。
+// 旧便携目录叫 data；升级后整体改名为 VOXEL，避免账号和设置丢失。
+static void MigrateOldPortableDir(const std::wstring& portable) {
+    const std::wstring exeDir = ExeDir();
+    if (exeDir.empty() || portable.empty()) return;
+    const std::wstring old = fs::Join(exeDir, L"data");
+    if (!fs::IsDirectory(old) || fs::Exists(portable)) return;
+    fs::MoveFile(old, portable, false);
+}
+
+// 旧版把用户数据放在 %APPDATA%\Voxel Launcher；POSIX 上不存在这种旧数据，
+// 这里返回 XDG 数据目录作为“exe 目录不可写”时的兜底落点。
 static std::wstring LegacyUserDataDir() {
+#ifdef _WIN32
     std::wstring roaming = KnownFolder(FOLDERID_RoamingAppData);
     if (roaming.empty()) return std::wstring();
-    return roaming + L"\\Voxel Launcher";
+    return fs::Join(roaming, L"Voxel Launcher");
+#else
+    const std::wstring data = EnvDir("XDG_DATA_HOME", ".local/share");
+    if (data.empty()) return std::wstring();
+    return fs::Join(data, L"VoxelLauncher");
+#endif
 }
 
 std::wstring UserDataDir() {
@@ -89,6 +122,7 @@ std::wstring UserDataDir() {
     // 这种情况退回 %APPDATA%，保证至少能跑起来。
     const std::wstring portable = PortableDataDir();
     if (!portable.empty()) {
+        MigrateOldPortableDir(portable);
         if (fs::EnsureDir(portable)) return portable;
     }
 
@@ -102,6 +136,8 @@ void MigrateLegacyDataIfNeeded() {
     const std::wstring portable = PortableDataDir();
     const std::wstring legacy = LegacyUserDataDir();
     if (portable.empty() || legacy.empty()) return;
+    // 先把旧便携目录 data 改名，避免下面的 EnsureDir 先建出空的 VOXEL
+    MigrateOldPortableDir(portable);
     if (portable == legacy) return;
 
     // 已经迁移过（或本来就是全新的便携环境）就跳过
@@ -121,13 +157,13 @@ void MigrateLegacyDataIfNeeded() {
         if (fs::IsDirectory(source)) {
             CopyTreeShallow(source, target);
         } else {
-            CopyFileW(source.c_str(), target.c_str(), TRUE);
+            fs::CopyFile(source, target, true);
         }
     }
 }
 
 std::wstring ConfigFile() {
-    return UserDataDir() + L"\\launcher-config.json";
+    return fs::Join(UserDataDir(), L"launcher-config.json");
 }
 
 nlohmann::json DefaultSettings() {
@@ -210,7 +246,7 @@ nlohmann::json LoadSettings() {
 
 bool SaveSettings(const nlohmann::json& settings) {
     const std::wstring dir = UserDataDir();
-    CreateDirectoryW(dir.c_str(), nullptr);
+    fs::EnsureDir(dir);
 
     nlohmann::json root = nlohmann::json::object();
     // 保留原文件的 createdAt，避免每次保存都刷新创建时间
@@ -228,8 +264,7 @@ bool SaveSettings(const nlohmann::json& settings) {
     const std::wstring file = ConfigFile();
     const std::wstring temp = file + L".tmp";
     if (!WriteTextFile(temp, root.dump(2))) return false;
-    return MoveFileExW(temp.c_str(), file.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return fs::MoveFile(temp, file, true);
 }
 
 }  // namespace voxel

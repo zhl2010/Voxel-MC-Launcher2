@@ -1,4 +1,4 @@
-// HTTP 客户端：WinHTTP 封装 + BMCLAPI 镜像路由。
+// HTTP 客户端：Windows 用 WinHTTP，Linux/macOS 用 libcurl；镜像路由两平台共用。
 //
 // 设计取舍：
 //  1. 不引 libcurl：WinHTTP 是系统组件，TLS/代理/重定向都是现成的，省一个二进制依赖。
@@ -42,5 +42,11 @@ bool GetFileOnce(const std::wstring& url, const std::wstring& dest, const std::s
                  const std::atomic<bool>* cancel);
 
 std::wstring MirrorUrl(const std::wstring& url, const nlohmann::json& settings);
+
+// 单次 POST（无镜像/重试）。返回 true 表示拿到了 HTTP 响应，
+// 无论状态码是 2xx 还是 4xx/5xx —— 调用方需要读取 out 里的错误描述。
+bool PostText(const std::wstring& url, const nlohmann::json& settings,
+              const std::string& contentType, const std::string& body, std::string& out,
+              int* status, std::wstring* error);
 
 }  // namespace voxel::net
