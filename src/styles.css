@@ -9285,6 +9285,32 @@ html[data-theme="light"] .directory-row .text-btn:hover {
 
 .installed-main {
   display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 版本图标：方块 SVG 或上传的 PNG，统一 24×24，像素图不做平滑 */
+.installed-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.installed-icon img,
+.installed-icon svg {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.installed-text {
+  display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;

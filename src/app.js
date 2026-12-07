@@ -150,6 +150,20 @@ function renderIconPicker(currentKey) {
   picker.replaceChildren(fragment)
 }
 
+/** 把版本图标填进任意容器（详情头部、已安装列表通用）。 */
+function fillVersionIcon(holder, version, size = 24) {
+  if (!holder || !version) return
+  if (version.icon === 'custom') {
+    const img = document.createElement('img')
+    img.alt = ''
+    holder.replaceChildren(img)
+    applyCustomVersionIcon(img, version.id)
+    return
+  }
+  const iconKey = version.icon || DEFAULT_VERSION_ICON
+  holder.innerHTML = IMAGE_ICONS[iconKey] ? imageIconTag(iconKey) : blockIconSvg(iconKey, size)
+}
+
 /** 详情标题旁的大图标。 */
 function renderDetailIcon(version) {
   const holder = dom.detailIcon
@@ -1458,11 +1472,20 @@ function populateContentTargets() {
 
     const main = document.createElement('div')
     main.className = 'installed-main'
+
+    // 图标跟着版本走：安装前在详情里挑的方块头像 / 上传的 PNG 都存在版本 meta 里
+    const icon = document.createElement('div')
+    icon.className = 'installed-icon'
+    fillVersionIcon(icon, item)
+
+    const copy = document.createElement('div')
+    copy.className = 'installed-text'
     const title = document.createElement('strong')
     title.textContent = item.id
     const meta = document.createElement('span')
     meta.textContent = versionIdentity(item)
-    main.append(title, meta)
+    copy.append(title, meta)
+    main.append(icon, copy)
 
     const actions = document.createElement('div')
     actions.className = 'installed-actions'
