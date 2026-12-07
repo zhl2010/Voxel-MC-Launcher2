@@ -177,6 +177,7 @@ nlohmann::json DefaultSettings() {
         {"windowWidth", 1280},
         {"windowHeight", 720},
         {"fullscreen", false},
+        {"collapseDelay", 3},
         {"gameChinese", true},
         {"javaMode", "auto"},
         {"javaPath", ""},

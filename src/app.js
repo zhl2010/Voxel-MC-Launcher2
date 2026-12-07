@@ -437,7 +437,8 @@ function cacheDom() {
     'saveState', 'settingsAvatar', 'settingsAccountName', 'settingsAccountType',
     'settingsLogin', 'settingsLogout',
     'maxMemory', 'maxMemoryValue', 'maxMemoryLimit', 'minMemory', 'minMemoryValue',
-    'minMemoryLimit', 'systemMemory', 'windowWidth', 'windowHeight', 'fullscreen', 'gameChinese',
+    'minMemoryLimit', 'systemMemory', 'windowWidth', 'windowHeight', 'fullscreen', 'collapseDelay',
+    'gameChinese',
     'javaModeControl', 'javaManualField', 'javaPath', 'browseJava', 'jvmArgs',
     'versionIsolation',
     'downloadSource',
@@ -923,6 +924,9 @@ function bindSettings() {
 
   dom.windowWidth.addEventListener('change', () => saveNumberField(dom.windowWidth, 'windowWidth', 854, 3840))
   dom.windowHeight.addEventListener('change', () => saveNumberField(dom.windowHeight, 'windowHeight', 480, 2160))
+  if (dom.collapseDelay) {
+    dom.collapseDelay.addEventListener('change', () => saveNumberField(dom.collapseDelay, 'collapseDelay', 0, 60))
+  }
 
   dom.fullscreen.addEventListener('change', () => {
     state.settings.fullscreen = dom.fullscreen.checked
@@ -3378,6 +3382,10 @@ function applySettingsToUI() {
   dom.windowWidth.value = String(settings.windowWidth)
   dom.windowHeight.value = String(settings.windowHeight)
   dom.fullscreen.checked = Boolean(settings.fullscreen)
+  if (dom.collapseDelay) {
+    const delay = Number(settings.collapseDelay)
+    dom.collapseDelay.value = String(Number.isFinite(delay) ? delay : 3)
+  }
   dom.gameChinese.checked = settings.gameChinese !== false
   dom.javaPath.value = settings.javaPath || ''
   dom.jvmArgs.value = settings.jvmArgs || ''
@@ -4436,6 +4444,19 @@ function markHudRunning() {
   dom.hudBar.style.width = '100%'
   dom.hudRetry.hidden = true
   updateHudPhases(5)
+
+  // 游戏已经进主菜单：按设置里的秒数把面板收掉、顺带最小化窗口，
+  // 别让启动面板一直压在界面上。0 表示不自动收起。
+  clearTimeout(state.hudTimer)
+  const delay = Number(state.settings?.collapseDelay ?? 3)
+  if (Number.isFinite(delay) && delay > 0) {
+    state.hudTimer = setTimeout(() => {
+      if (state.launch.status !== 'running') return
+      collapseHud()
+      dom.hudPill.hidden = true
+      api.minimizeWindow().catch(() => {})
+    }, delay * 1000)
+  }
 }
 
 function markHudComplete() {

@@ -150,6 +150,7 @@
     windowWidth: 1280,
     windowHeight: 720,
     fullscreen: false,
+    collapseDelay: 3,
     javaMode: 'auto',
     javaPath: '',
     jvmArgs: '',
