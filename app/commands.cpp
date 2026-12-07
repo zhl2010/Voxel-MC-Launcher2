@@ -179,8 +179,19 @@ void Commands::Register() {
         const std::string customName = payload.value("customName", std::string());
         try {
             const nlohmann::json current = Snapshot();
-            reply.Ok(voxel::loader::InstallLoader(current, voxel::ResolveGameDir(current),
-                                                  mcVersion, loader, loaderVersion, customName));
+            nlohmann::json installed =
+                voxel::loader::InstallLoader(current, voxel::ResolveGameDir(current), mcVersion,
+                                             loader, loaderVersion, customName);
+            // 装完立刻独立化：合并清单 + 复制 jar，之后原版父版本可以单独删
+            const std::string installedId = installed.value("id", std::string());
+            if (!installedId.empty()) {
+                std::wstring flattenError;
+                if (!voxel::FlattenInstance(voxel::ResolveGameDir(current), current, installedId,
+                                            &flattenError)) {
+                    installed["flattenError"] = voxel::WideToUtf8(flattenError);
+                }
+            }
+            reply.Ok(installed);
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -449,6 +460,37 @@ void Commands::Register() {
         return nlohmann::json{{"ok", true}};
     });
 
+    // 一次性把所有"继承自别人"的实例改成自包含，之后父版本可以单独删
+    bridge_->RegisterAsync("versions_make_independent", [this](const nlohmann::json&, Reply reply) {
+        try {
+            const nlohmann::json current = Snapshot();
+            const std::wstring gameDir = voxel::ResolveGameDir(current);
+            const std::wstring versionsDir = voxel::fs::Join(gameDir, L"versions");
+            nlohmann::json changed = nlohmann::json::array();
+            nlohmann::json failed = nlohmann::json::array();
+            for (const auto& child : voxel::fs::ListDirs(versionsDir)) {
+                const std::string id = voxel::WideToUtf8(child);
+                if (!voxel::SafeVersionId(id)) continue;
+                const std::string text = voxel::fs::ReadText(
+                    voxel::fs::Join(voxel::fs::Join(versionsDir, child), child + L".json"));
+                if (text.empty()) continue;
+                const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
+                if (parsed.is_discarded() || !parsed.is_object()) continue;
+                if (!parsed.contains("inheritsFrom")) continue;
+                std::wstring error;
+                if (voxel::FlattenInstance(gameDir, current, id, &error)) {
+                    changed.push_back(id);
+                } else {
+                    failed.push_back(
+                        nlohmann::json{{"id", id}, {"error", voxel::WideToUtf8(error)}});
+                }
+            }
+            reply.Ok(nlohmann::json{{"changed", changed}, {"failed", failed}});
+        } catch (const std::exception& error) {
+            reply.Fail(std::string("独立化失败：") + error.what());
+        }
+    });
+
     // ---- 离线账户 ----
     bridge_->Register("auth_offline", [](const nlohmann::json& args) {
         const std::string name = args.value("username", std::string());
@@ -685,6 +727,13 @@ void Commands::Register() {
         if (!voxel::fs::WriteTextAtomic(
                 voxel::fs::Join(dir, voxel::Utf8ToWide(id) + L".json"), profile.dump(2))) {
             throw std::runtime_error("写入实例配置失败");
+        }
+        // 新实例一律自包含：清单合并进自己的 json，jar 也复制一份，
+        // 之后删掉源版本不影响这个实例
+        std::wstring flattenError;
+        if (!voxel::FlattenInstance(gameDir, current, id, &flattenError)) {
+            throw std::runtime_error("实例创建成功但独立化失败：" +
+                                     voxel::WideToUtf8(flattenError));
         }
         return nlohmann::json{{"id", id}, {"source", source}};
     });

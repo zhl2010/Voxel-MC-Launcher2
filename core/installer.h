@@ -77,6 +77,11 @@ bool EnsureVersion(const ResolvedVersion& version, const nlohmann::json& setting
                    const std::wstring& gameDir, std::atomic<bool>* cancel,
                    const ProgressFn& progress, std::wstring* error, VersionPlan* outPlan);
 
+// 把实例改成自包含：合并后的完整清单落到自己的 json，客户端 jar 也复制/硬链一份，
+// 之后删父版本不再影响它。已经独立的实例直接返回 true。
+bool FlattenInstance(const std::wstring& gameDir, const nlohmann::json& settings,
+                     const std::string& id, std::wstring* error);
+
 // game_verify 的响应体
 nlohmann::json VerifyVersion(const std::wstring& gameDir, const nlohmann::json& settings,
                              const std::string& id, std::atomic<bool>* cancel,

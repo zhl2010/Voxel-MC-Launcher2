@@ -389,6 +389,9 @@ async function init() {
     setBoot(38, '正在同步版本清单…')
     await loadVersions(false)
 
+    // 老实例可能还是 inheritsFrom 挂父版本：后台独立化一次，之后父版本可单独删
+    makeInstancesIndependent().catch(() => {})
+
     setBoot(100, '准备就绪')
     setTimeout(hideBoot, 300)
     refreshHomeLoader()
@@ -396,6 +399,16 @@ async function init() {
     console.error('Launcher initialization failed:', error)
     showBootError(error)
   }
+}
+
+// 把还挂在父版本上的实例改成自包含，启动时静默跑一次
+async function makeInstancesIndependent() {
+  const result = await invoke(api.makeVersionsIndependent())
+  const changed = result?.changed || []
+  if (!changed.length) return
+  await loadVersions(true).catch(() => {})
+  renderInstalledVersions()
+  toast(`已把 ${changed.length} 个实例改为独立（${changed.join('、')}）`, 'success')
 }
 
 function cacheDom() {

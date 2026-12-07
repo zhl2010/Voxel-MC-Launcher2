@@ -148,7 +148,13 @@ void BaseInfoOf(const std::wstring& gameDir, const std::string& id, std::string*
     const nlohmann::json doc = nlohmann::json::parse(fs::ReadText(json), nullptr, false);
     if (doc.is_object()) {
         const std::string parent = doc.value("inheritsFrom", std::string());
-        if (!parent.empty()) *gameVersion = parent;
+        if (!parent.empty()) {
+            *gameVersion = parent;
+        } else {
+            // 独立化后的实例：来源版本在 voxelBase
+            const std::string base = doc.value("voxelBase", std::string());
+            if (!base.empty()) *gameVersion = base;
+        }
     }
 }
 

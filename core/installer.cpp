@@ -974,6 +974,51 @@ bool EnsureVersion(const ResolvedVersion& version, const nlohmann::json& setting
     return true;
 }
 
+bool FlattenInstance(const std::wstring& gameDir, const nlohmann::json& settings,
+                     const std::string& id, std::wstring* error) {
+    const std::wstring versionsDir = fs::Join(gameDir, L"versions");
+    const std::wstring dir = fs::Join(versionsDir, Utf8ToWide(id));
+    const std::wstring jsonPath = fs::Join(dir, Utf8ToWide(id) + L".json");
+    if (!fs::Exists(jsonPath)) {
+        if (error) *error = L"实例不存在：" + Utf8ToWide(id);
+        return false;
+    }
+
+    std::wstring resolveError;
+    const ResolvedVersion version = ResolveVersion(gameDir, settings, id, &resolveError);
+    if (version.id.empty() || version.manifest.is_null() || version.manifest.empty()) {
+        if (error) *error = resolveError.empty() ? (L"无法解析实例 " + Utf8ToWide(id)) : resolveError;
+        return false;
+    }
+    // 已经只有一层（没有父版本）就不用动
+    if (version.levels.size() <= 1 && version.jarId == id) return true;
+
+    // 客户端 jar：硬链接一份进自己的目录。硬链接在同一分区几乎不占空间，
+    // 失败（跨卷/文件系统不支持）再退回真实复制。
+    const std::wstring ownJar = fs::Join(dir, Utf8ToWide(id) + L".jar");
+    if (!fs::Exists(ownJar)) {
+        const std::wstring srcJar = fs::Join(fs::Join(versionsDir, Utf8ToWide(version.jarId)),
+                                             Utf8ToWide(version.jarId) + L".jar");
+        if (fs::Exists(srcJar)) {
+            std::error_code ec;
+            std::filesystem::create_hard_link(fs::ToPath(srcJar), fs::ToPath(ownJar), ec);
+            if (ec) fs::CopyFile(srcJar, ownJar, false);
+        }
+    }
+
+    // manifest 是合并后的完整清单（MergeVersionJson 已经删掉 inheritsFrom），
+    // 落盘后这个实例就不再依赖父版本，父版本可以随便删。
+    nlohmann::json flat = version.manifest;
+    flat["id"] = id;
+    flat["voxelBase"] = version.jarId;  // 记录来源版本，皮肤/模组判断还要用
+    if (!flat.contains("type") || !flat["type"].is_string()) flat["type"] = "release";
+    if (!fs::WriteTextAtomic(jsonPath, flat.dump(2))) {
+        if (error) *error = L"版本 JSON 写入失败：" + jsonPath;
+        return false;
+    }
+    return true;
+}
+
 nlohmann::json VerifyVersion(const std::wstring& gameDir, const nlohmann::json& settings,
                              const std::string& id, std::atomic<bool>* cancel,
                              const ProgressFn& progress, std::wstring* error) {

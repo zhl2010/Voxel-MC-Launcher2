@@ -236,6 +236,12 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
         WriteVanillaInstance(gameDir, id, target.gameVersion);
     }
 
+    // 整合包实例同样独立化：清单和 jar 都落到自己目录，删原版父版本不受影响
+    {
+        std::wstring flattenError;
+        FlattenInstance(gameDir, settings, id, &flattenError);
+    }
+
     const std::wstring dir = InstanceDirOf(gameDir, id);
 
     // 按清单下载文件

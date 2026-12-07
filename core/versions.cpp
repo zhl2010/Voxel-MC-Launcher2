@@ -93,9 +93,13 @@ nlohmann::json ScanLocalVersions(const std::wstring& gameDir) {
             {"loader", InferLoader(name)},
         };
 
-        // inheritsFrom 存在时，官方父版本号就是最可靠的依据
+        // inheritsFrom 存在时，官方父版本号就是最可靠的依据；
+        // 独立化后的实例没有 inheritsFrom，来源版本记在 voxelBase
         if (manifest.contains("inheritsFrom") && manifest["inheritsFrom"].is_string()) {
             entry["baseVersion"] = manifest["inheritsFrom"].get<std::string>();
+            entry["loader"] = InferLoader(name);
+        } else if (manifest.contains("voxelBase") && manifest["voxelBase"].is_string()) {
+            entry["baseVersion"] = manifest["voxelBase"].get<std::string>();
             entry["loader"] = InferLoader(name);
         }
         list.push_back(entry);

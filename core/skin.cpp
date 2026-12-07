@@ -300,6 +300,9 @@ std::string BaseVersionOf(const std::wstring& gameDir, const std::string& versio
         if (doc.is_object()) {
             const std::string parent = doc.value("inheritsFrom", std::string());
             if (!parent.empty()) return parent;
+            // 独立化后的实例没有 inheritsFrom，来源版本记在 voxelBase
+            const std::string base = doc.value("voxelBase", std::string());
+            if (!base.empty()) return base;
         }
     }
     return versionId;

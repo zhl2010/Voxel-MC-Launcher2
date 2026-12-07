@@ -305,6 +305,9 @@
     deleteVersion: function (versionId, cascade) {
       return call('versions_delete', { versionId: versionId, cascade: !!cascade })
     },
+    makeVersionsIndependent: function () {
+      return call('versions_make_independent', {})
+    },
     createInstance: function (payload) {
       return call('versions_create_instance', {
         source: payload.source,
