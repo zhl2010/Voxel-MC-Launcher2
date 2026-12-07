@@ -762,9 +762,17 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
 
                 const PlanItem& item = plan.downloads[taskIndex];
                 std::wstring localError;
-                bool ok = net::GetFile(
-                    item.url, item.dest, settings, &localError,
-                    [&shared](uint64_t bytes) { shared.bytes.fetch_add(bytes); }, cancel);
+                // 资源文件动辄几千个小文件，32 并发下偶发的 DNS/连接抖动（如 12007）
+                // 不该把整批下载作废：单文件重试两次再判失败。
+                bool ok = false;
+                for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+                    if (cancel && cancel->load()) break;
+                    localError.clear();
+                    ok = net::GetFile(
+                        item.url, item.dest, settings, &localError,
+                        [&shared](uint64_t bytes) { shared.bytes.fetch_add(bytes); }, cancel);
+                    if (!ok && attempt < 2) platform::SleepMs(150 * (attempt + 1));
+                }
                 if (!ok) {
                     const std::wstring message =
                         L"下载失败：" + fs::BaseName(item.dest) +

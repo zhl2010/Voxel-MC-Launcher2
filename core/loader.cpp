@@ -990,6 +990,29 @@ nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mc
     return result;
 }
 
+// 加载器运行时文件是否缺失。只看"安装期生成、maven 上不存在"的那几个文件：
+//   Forge     libraries/net/minecraftforge/forge/<mc>-<forge>/forge-<mc>-<forge>-client.jar
+//   NeoForge  libraries/net/neoforged/neoforge/<ver>/neoforge-<ver>-universal.jar
+// 用于判断"实例已存在但是坏的"，决定要不要重跑安装流程。
+bool RuntimeFileMissing(const std::wstring& gameDir, const std::string& loader,
+                        const std::string& mc, const std::string& version) {
+    const std::wstring libraries = fs::Join(gameDir, L"libraries");
+    if (loader == "forge") {
+        const std::wstring full = Utf8ToWide(mc + "-" + version);
+        const std::wstring jar = fs::Join(
+            fs::Join(fs::Join(fs::Join(libraries, L"net"), L"minecraftforge"), L"forge"),
+            fs::Join(full, L"forge-" + full + L"-client.jar"));
+        return !fs::Exists(jar);
+    }
+    if (loader == "neoforge") {
+        const std::wstring dir = fs::Join(
+            fs::Join(fs::Join(fs::Join(libraries, L"net"), L"neoforged"), L"neoforge"),
+            Utf8ToWide(version));
+        return !fs::Exists(fs::Join(dir, L"neoforge-" + Utf8ToWide(version) + L"-universal.jar"));
+    }
+    return false;
+}
+
 nlohmann::json InstallLoader(const nlohmann::json& settings, const std::wstring& gameDir,
                              const std::string& mcVersion, const std::string& loader,
                              const std::string& loaderVersion, const std::string& customName) {
@@ -1059,7 +1082,12 @@ nlohmann::json InstallLoader(const nlohmann::json& settings, const std::wstring&
             const std::string id = customName.empty()
                                         ? InstanceIdFor(baseVersion, loader, resolvedVersion)
                                         : customName;
-            if (fs::Exists(fs::Join(VersionDir(gameDir, id), Utf8ToWide(id) + L".json"))) {
+            // 实例 json 在，不等于能启动：现代 Forge 的 client jar、NeoForge 的
+            // universal jar 都是安装期由 processor 生成的，maven 上没有。
+            // 这类文件被删或损坏时如果照样返回 alreadyInstalled，用户重装多少次都修不好，
+            // 所以这里再确认一次运行时文件，缺了就走完整安装流程补出来。
+            if (fs::Exists(fs::Join(VersionDir(gameDir, id), Utf8ToWide(id) + L".json")) &&
+                !RuntimeFileMissing(gameDir, loader, baseVersion, resolvedVersion)) {
                 return nlohmann::json{{"id", id},
                                       {"loader", loader},
                                       {"loaderVersion", resolvedVersion},

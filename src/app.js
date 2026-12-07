@@ -15,7 +15,7 @@ const TYPE_META = {
   old_alpha: { label: '远古 Alpha', className: 'old_alpha' }
 }
 
-const LOADER_ORDER = ['vanilla', 'fabric', 'quilt', 'forge', 'neoforge']
+const LOADER_ORDER = ['vanilla', 'fabric', 'forge', 'neoforge']
 const LOADER_NAMES = {
   vanilla: '原版',
   fabric: 'Fabric',
@@ -2367,7 +2367,7 @@ function updateModsTargetUI(target) {
     dom.modsCompatText.textContent = '请先在版本库中选择游戏版本与模组加载器。'
   } else {
     dom.modsCompatTitle.textContent = '当前实例没有模组加载器'
-    dom.modsCompatText.textContent = `原版 Minecraft ${target.version} 无法加载模组，请先在版本库选择 Fabric、Quilt、Forge 或 NeoForge。`
+    dom.modsCompatText.textContent = `原版 Minecraft ${target.version} 无法加载模组，请先在版本库选择 Fabric、Forge 或 NeoForge。`
   }
 }
 
@@ -2411,7 +2411,7 @@ function modTargetHint(target, folder, loaderLabel) {
 function renderModsNoLoader(target) {
   const title = target.version ? '需要模组加载器' : '尚未选择版本'
   const detail = target.version
-    ? `原版 Minecraft ${target.version} 不能加载模组。请前往版本库，为该版本选择 Fabric、Quilt、Forge 或 NeoForge。`
+    ? `原版 Minecraft ${target.version} 不能加载模组。请前往版本库，为该版本选择 Fabric、Forge 或 NeoForge。`
     : '请先在版本库中选定游戏版本和加载器，再回到模组工坊。'
   dom.modsResultMeta.textContent = '未启用模组加载器'
   if (dom.modPagination) {
