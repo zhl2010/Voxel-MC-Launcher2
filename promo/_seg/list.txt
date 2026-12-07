@@ -1,6 +1,0 @@
-file 'C:/Users/zhl2010/Desktop/Voxel-MC-Launcher2/promo/_seg/01_title.mp4'
-file 'C:/Users/zhl2010/Desktop/Voxel-MC-Launcher2/promo/_seg/02_home.mp4'
-file 'C:/Users/zhl2010/Desktop/Voxel-MC-Launcher2/promo/_seg/03_download.mp4'
-file 'C:/Users/zhl2010/Desktop/Voxel-MC-Launcher2/promo/_seg/04_installed.mp4'
-file 'C:/Users/zhl2010/Desktop/Voxel-MC-Launcher2/promo/_seg/05_settings.mp4'
-file 'C:/Users/zhl2010/Desktop/Voxel-MC-Launcher2/promo/_seg/06_end.mp4'

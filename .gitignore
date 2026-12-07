@@ -21,3 +21,8 @@ desktop.ini
 # 本地运行产物
 *.log
 /.launcher-user-data
+
+# 宣传片素材：脚本和截图留在仓库，成片、配乐、分段临时文件不进版本库
+/promo/_seg/
+/promo/*.mp4
+/promo/*.wav
