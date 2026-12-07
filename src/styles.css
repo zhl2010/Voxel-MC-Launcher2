@@ -6814,6 +6814,39 @@ html {
   font-size: 0.4063rem;
 }
 
+/* 本地内容条目：右侧启停 / 删除按钮 */
+.content-row {
+  align-items: flex-start;
+}
+
+.content-row.is-disabled .installed-copy strong {
+  color: var(--muted-2);
+  text-decoration: line-through;
+}
+
+.content-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.ghost-btn.tiny {
+  padding: 2px 6px;
+  font-size: 0.4375rem;
+  line-height: 1.4;
+}
+
+.ghost-btn.tiny.danger {
+  color: #e0857f;
+  border-color: #4a3230;
+}
+
+.ghost-btn.tiny.danger:hover {
+  color: #ff9d95;
+  border-color: #7a4642;
+}
+
 .installed-skeleton {
   height: 38px;
   border-bottom: 1px solid #292c29;

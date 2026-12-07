@@ -462,6 +462,12 @@ std::wstring PickIconFile(HWND owner) {
     return PickFile(owner, L"选择版本图标（PNG）", L"PNG 图片 (*.png)\0*.png\0", std::wstring());
 }
 
+std::wstring PickZipFile(HWND owner) {
+    return PickFile(owner, L"选择整合包",
+                    L"整合包 (*.zip;*.mrpack)\0*.zip;*.mrpack\0所有文件 (*.*)\0*.*\0",
+                    std::wstring());
+}
+
 #else  // POSIX：对话框实现由 GTK 壳注册（voxel-core 不依赖 GTK）
 
 std::wstring PickFolder(platform::WindowHandle owner, const std::wstring& initial) {
@@ -478,6 +484,10 @@ std::wstring PickPngFile(platform::WindowHandle owner) {
 
 std::wstring PickIconFile(platform::WindowHandle owner) {
     return g_picker ? g_picker(owner, std::wstring(), 2) : std::wstring();
+}
+
+std::wstring PickZipFile(platform::WindowHandle owner) {
+    return g_picker ? g_picker(owner, std::wstring(), 3) : std::wstring();
 }
 
 #endif

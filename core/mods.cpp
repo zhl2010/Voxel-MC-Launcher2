@@ -11,7 +11,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -124,6 +127,31 @@ std::wstring VersionQuery(const std::string& gameVersion, const std::string& loa
     return query;
 }
 
+// 实例 ID → (原版版本号, 加载器)。前端偶尔没带筛选条件时靠它兜底，
+// 否则会按"最新版"去装前置，装进老实例里直接崩。
+void BaseInfoOf(const std::wstring& gameDir, const std::string& id, std::string* gameVersion,
+                std::string* loader) {
+    if (id.empty()) return;
+    std::string lower = id;
+    for (char& ch : lower) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (loader && loader->empty()) {
+        if (lower.find("-neoforge") != std::string::npos) *loader = "neoforge";
+        else if (lower.find("-fabric") != std::string::npos) *loader = "fabric";
+        else if (lower.find("-quilt") != std::string::npos) *loader = "quilt";
+        else if (lower.find("-forge") != std::string::npos) *loader = "forge";
+    }
+    if (!gameVersion || !gameVersion->empty() || !SafeVersionId(id)) return;
+    const std::wstring json = fs::Join(
+        fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(id)), Utf8ToWide(id) + L".json");
+    const nlohmann::json doc = nlohmann::json::parse(fs::ReadText(json), nullptr, false);
+    if (doc.is_object()) {
+        const std::string parent = doc.value("inheritsFrom", std::string());
+        if (!parent.empty()) *gameVersion = parent;
+    }
+}
+
 std::wstring TargetDir(const std::wstring& gameDir, const std::string& projectType,
                        const std::string& targetVersionId, bool* isolatedOut) {
     const std::string folder = DirNameFor(projectType);
@@ -217,6 +245,119 @@ nlohmann::json Versions(const nlohmann::json& settings, const nlohmann::json& pa
     return nlohmann::json{{"versions", out}, {"total", out.size()}};
 }
 
+namespace {
+
+// 从 Modrinth 的版本对象里取出主文件的三要素；取不到返回 false
+bool FileInfo(const nlohmann::json& version, std::string* url, std::string* name,
+              uint64_t* size, std::string* sha1) {
+    const nlohmann::json* file = PrimaryFile(version);
+    if (!file) return false;
+    *url = (*file).value("url", std::string());
+    *name = (*file).value("filename", std::string());
+    *size = (*file).value("size", 0ull);
+    sha1->clear();
+    if ((*file).contains("hashes") && (*file)["hashes"].is_object()) {
+        *sha1 = (*file)["hashes"].value("sha1", std::string());
+    }
+    return !url->empty();
+}
+
+bool DownloadTo(const nlohmann::json& settings, const std::string& url, const std::wstring& dest,
+                const std::string& sha1, std::atomic<bool>* cancel, std::wstring* error) {
+    const std::string host = HostOf(url);
+    if (url.rfind("https://", 0) != 0 ||
+        (host != "cdn.modrinth.com" && host != "cdn-raw.modrinth.com")) {
+        if (error) *error = L"下载地址不在允许的域名内";
+        return false;
+    }
+    if (!net::GetFileParallel(Utf8ToWide(url), dest, settings, error, {}, cancel)) return false;
+    if (sha1.size() == 40 && crypto::Sha1FileHex(dest) != sha1) {
+        fs::DeleteTree(dest);
+        if (error) *error = L"文件校验失败（sha1 不符）";
+        return false;
+    }
+    return true;
+}
+
+// 递归装必需前置。Modrinth 的依赖里 dependency_type=required 的才自动装，
+// optional / incompatible / embedded 一律跳过（和 PCL 的行为一致）。
+// 已经存在同名文件的直接跳过，避免同一个前置被装两遍。
+void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir,
+                         const nlohmann::json& version, const std::string& gameVersion,
+                         const std::string& loader, std::atomic<bool>* cancel,
+                         const InstallProgressFn& progress, int depth,
+                         std::vector<std::string>* installed, nlohmann::json* skipped) {
+    if (depth > 4) return;
+    if (!version.contains("dependencies") || !version["dependencies"].is_array()) return;
+
+    for (const auto& dep : version["dependencies"]) {
+        if (cancel && cancel->load()) throw std::runtime_error("下载已取消");
+        if (!dep.is_object()) continue;
+        if (dep.value("dependency_type", std::string()) != "required") continue;
+
+        const std::string depProject = dep.value("project_id", std::string());
+        const std::string depVersion = dep.value("version_id", std::string());
+        if (depVersion.empty() && depProject.empty()) continue;
+
+        nlohmann::json depDoc;
+        try {
+            if (!depVersion.empty() && SafeVersionId(depVersion)) {
+                depDoc = FetchJson(settings, std::wstring(kApi) + L"/version/" +
+                                                Utf8ToWide(depVersion),
+                                   "前置版本");
+            } else if (SafeVersionId(depProject)) {
+                const nlohmann::json list =
+                    FetchJson(settings, std::wstring(kApi) + L"/project/" + Utf8ToWide(depProject) +
+                                            L"/version" + VersionQuery(gameVersion, loader),
+                              "前置版本列表");
+                if (!list.is_array() || list.empty()) {
+                    if (skipped) skipped->push_back(depProject);
+                    continue;
+                }
+                depDoc = list.front();
+            }
+        } catch (const std::exception&) {
+            // 某个前置查不到不该让主文件白装：记下来继续下一个
+            if (skipped) skipped->push_back(depProject);
+            continue;
+        }
+        if (!depDoc.is_object()) continue;
+
+        std::string url, name, sha1;
+        uint64_t size = 0;
+        if (!FileInfo(depDoc, &url, &name, &size, &sha1)) continue;
+        for (char& ch : name) {
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '\0') ch = '_';
+        }
+        if (name.empty() || name == "." || name == "..") continue;
+
+        const std::wstring dest = fs::Join(dir, Utf8ToWide(name));
+        if (fs::Exists(dest)) {
+            // 已经装过，但仍要往下钻一层：它的前置可能还没装
+            InstallDependencies(settings, dir, depDoc, gameVersion, loader, cancel, progress,
+                                depth + 1, installed, skipped);
+            continue;
+        }
+
+        if (progress) {
+            progress(nlohmann::json{{"stage", "dependency"},
+                                    {"fileName", name},
+                                    {"percent", 0},
+                                    {"finished", false}});
+        }
+        std::wstring error;
+        if (!DownloadTo(settings, url, dest, sha1, cancel, &error)) {
+            if (skipped) skipped->push_back(name);
+            continue;
+        }
+        if (installed) installed->push_back(name);
+        InstallDependencies(settings, dir, depDoc, gameVersion, loader, cancel, progress,
+                            depth + 1, installed, skipped);
+    }
+}
+
+}  // namespace
+
 nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameDir,
                        const nlohmann::json& payload, std::atomic<bool>* cancel,
                        const InstallProgressFn& progress) {
@@ -224,6 +365,11 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
     const std::string versionId = payload.value("versionId", std::string());
     const std::string projectId = payload.value("projectId", std::string());
     const std::string targetVersionId = payload.value("targetVersionId", std::string());
+
+    // 前端没带筛选条件时，从目标实例推出来
+    std::string gameVersionEff = payload.value("gameVersion", std::string());
+    std::string loaderEff = payload.value("loader", std::string());
+    BaseInfoOf(gameDir, targetVersionId, &gameVersionEff, &loaderEff);
 
     if (versionId.empty() && projectId.empty()) {
         throw std::runtime_error("缺少要安装的项目或版本");
@@ -240,11 +386,12 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
     std::string expectedSha1;
     uint64_t expectedSize = 0;  // Modrinth 返回的文件大小，用来算下载百分比
     std::string chosenVersionId = versionId;
+    nlohmann::json mainVersion;  // 用来读 dependencies
 
     if (chosenVersionId.empty()) {
         if (!SafeVersionId(projectId)) throw std::runtime_error("项目 ID 非法");
-        const std::string gameVersion = payload.value("gameVersion", std::string());
-        const std::string loader = payload.value("loader", std::string());
+        const std::string gameVersion = payload.value("gameVersion", gameVersionEff);
+        const std::string loader = payload.value("loader", loaderEff);
         const std::wstring url = std::wstring(kApi) + L"/project/" + Utf8ToWide(projectId) +
                                  L"/version" + VersionQuery(gameVersion, loader);
         const nlohmann::json list = FetchJson(settings, url, "版本列表");
@@ -257,6 +404,7 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
         }
         const nlohmann::json* file = PrimaryFile(list.front());
         if (!file) throw std::runtime_error("该项目的最新版本没有可下载文件");
+        mainVersion = list.front();
         chosenVersionId = list.front().value("id", std::string());
         downloadUrl = (*file).value("url", std::string());
         fileName = (*file).value("filename", std::string());
@@ -270,6 +418,7 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
     if (downloadUrl.empty()) {
         const std::wstring url = std::wstring(kApi) + L"/version/" + Utf8ToWide(versionId);
         const nlohmann::json v = FetchJson(settings, url, "版本详情");
+        mainVersion = v;
         const nlohmann::json* file = PrimaryFile(v);
         if (!file) throw std::runtime_error("该版本没有可下载文件");
         downloadUrl = (*file).value("url", std::string());
@@ -356,10 +505,20 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
         }
     }
 
+    // 前置只对模组有意义；资源包和光影没有依赖链
+    std::vector<std::string> depsInstalled;
+    nlohmann::json depsSkipped = nlohmann::json::array();
+    if (projectType == "mod" && mainVersion.is_object()) {
+        InstallDependencies(settings, dir, mainVersion, gameVersionEff, loaderEff, cancel, progress, 0,
+                            &depsInstalled, &depsSkipped);
+    }
+
     return nlohmann::json{{"ok", true},
                           {"path", WideToUtf8(dest)},
                           {"fileName", fileName},
                           {"id", chosenVersionId},
+                          {"dependencies", depsInstalled},
+                          {"skippedDependencies", depsSkipped},
                           {"projectType", projectType},
                           {"targetVersionId", targetVersionId},
                           {"isolated", isolated}};
@@ -409,6 +568,359 @@ nlohmann::json Icon(const nlohmann::json& settings, const nlohmann::json& payloa
         mime = "image/jpeg";
     }
     return nlohmann::json("data:" + mime + ";base64," + crypto::Base64Encode(bytes));
+}
+
+// ---------------------------------------------------------------------------
+// 本地内容管理
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// 用户传进来的文件名只允许是目录里的一个条目，不能带分隔符或 ..
+bool SafeContentName(const std::string& name) {
+    if (name.empty() || name.size() > 200) return false;
+    if (name == "." || name == "..") return false;
+    for (char ch : name) {
+        if (ch == '/' || ch == '\\' || ch == ':' || ch == '\0') return false;
+    }
+    return true;
+}
+
+bool EndsWith(const std::string& text, const std::string& suffix) {
+    return text.size() >= suffix.size() &&
+           text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string LowerAscii(std::string text) {
+    for (char& ch : text) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return text;
+}
+
+// 读 zip 的中央目录，只为拿条目名列表（不解压、不碰数据区）。
+// 模组 jar 动辄几十 MB，全量读进内存没必要：先读尾部 128KB 找 EOCD，
+// 再只读中央目录那一段。
+std::vector<std::string> ZipEntryNames(const std::wstring& path) {
+    std::vector<std::string> names;
+    std::ifstream in(fs::ToPath(path), std::ios::binary);
+    if (!in) return names;
+
+    in.seekg(0, std::ios::end);
+    const std::streamoff total = in.tellg();
+    if (total < 22) return names;
+
+    const std::streamoff tailLen = std::min<std::streamoff>(total, 131072);
+    std::string tail(static_cast<size_t>(tailLen), '\0');
+    in.seekg(total - tailLen, std::ios::beg);
+    in.read(tail.data(), static_cast<std::streamsize>(tailLen));
+
+    // 从后往前找 EOCD：0x06054b50
+    std::streamoff eocd = -1;
+    for (std::streamoff i = tailLen - 22; i >= 0; --i) {
+        const auto* p = reinterpret_cast<const unsigned char*>(tail.data() + i);
+        if (p[0] == 0x50 && p[1] == 0x4B && p[2] == 0x05 && p[3] == 0x06) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd < 0) return names;
+
+    const auto* e = reinterpret_cast<const unsigned char*>(tail.data() + eocd);
+    auto le16 = [](const unsigned char* p) { return static_cast<uint32_t>(p[0] | (p[1] << 8)); };
+    auto le32 = [](const unsigned char* p) {
+        return static_cast<uint32_t>(p[0] | (p[1] << 8) | (p[2] << 16) |
+                                     (static_cast<uint32_t>(p[3]) << 24));
+    };
+    const uint32_t count = le16(e + 10);
+    const uint32_t cdSize = le32(e + 12);
+    const uint32_t cdOffset = le32(e + 16);
+    if (cdSize == 0 || cdSize > 32u * 1024 * 1024) return names;
+
+    std::string cd(cdSize, '\0');
+    in.seekg(cdOffset, std::ios::beg);
+    in.read(cd.data(), static_cast<std::streamsize>(cdSize));
+    if (!in) return names;
+
+    size_t pos = 0;
+    for (uint32_t i = 0; i < count && pos + 46 <= cd.size(); ++i) {
+        const auto* p = reinterpret_cast<const unsigned char*>(cd.data() + pos);
+        if (!(p[0] == 0x50 && p[1] == 0x4B && p[2] == 0x01 && p[3] == 0x02)) break;
+        const uint32_t nameLen = le16(p + 28);
+        const uint32_t extraLen = le16(p + 30);
+        const uint32_t commentLen = le16(p + 32);
+        if (pos + 46 + nameLen > cd.size()) break;
+        names.emplace_back(cd.substr(pos + 46, nameLen));
+        pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+}
+
+// 按 jar 里的元数据文件判断加载器。PCL 也是这么识别的：
+// fabric.mod.json / quilt.mod.json / neoforge.mods.toml / mods.toml。
+// mods.toml 在 NeoForge 1.20.x 也还可能出现，所以 neoforge 优先判。
+std::string DetectLoader(const std::wstring& path, const std::string& fileName) {
+    const std::string lower = LowerAscii(fileName);
+    if (!EndsWith(lower, ".jar")) return std::string();
+    const std::vector<std::string> entries = ZipEntryNames(path);
+    bool hasNeo = false;
+    bool hasForge = false;
+    for (const auto& name : entries) {
+        if (name == "fabric.mod.json") return "fabric";
+        if (name == "quilt.mod.json") return "quilt";
+        if (name == "META-INF/neoforge.mods.toml") hasNeo = true;
+        if (name == "META-INF/mods.toml") hasForge = true;
+    }
+    if (hasNeo) return "neoforge";
+    if (hasForge) return "forge";
+    return std::string();
+}
+
+// options.txt 里的 resourcePacks 是一行 JSON 数组：resourcePacks:["vanilla","file/a.zip"]
+std::vector<std::string> ReadPackList(const std::string& text) {
+    std::vector<std::string> out;
+    std::string line;
+    std::istringstream stream(text);
+    while (std::getline(stream, line)) {
+        if (line.rfind("resourcePacks:", 0) != 0) continue;
+        std::string value = line.substr(14);
+        while (!value.empty() && (value.back() == '\r' || value.back() == '\n')) value.pop_back();
+        // 改见过老版本写成空格分隔的纯文本，两种都认
+        if (!value.empty() && value.front() == '[') {
+            const auto doc = nlohmann::json::parse(value, nullptr, false);
+            if (doc.is_array()) {
+                for (const auto& item : doc) {
+                    if (item.is_string()) out.push_back(item.get<std::string>());
+                }
+            }
+        } else {
+            std::istringstream words(value);
+            std::string word;
+            while (words >> word) out.push_back(word);
+        }
+        break;
+    }
+    return out;
+}
+
+std::string WritePackList(const std::string& text, const std::vector<std::string>& packs) {
+    nlohmann::json array = nlohmann::json::array();
+    for (const auto& pack : packs) array.push_back(pack);
+    const std::string line = "resourcePacks:" + array.dump();
+
+    std::string out;
+    bool replaced = false;
+    std::istringstream stream(text);
+    std::string current;
+    while (std::getline(stream, current)) {
+        if (!current.empty() && current.back() == '\r') current.pop_back();
+        if (!replaced && current.rfind("resourcePacks:", 0) == 0) {
+            out += line + "\n";
+            replaced = true;
+        } else {
+            out += current + "\n";
+        }
+    }
+    if (!replaced) out += line + "\n";
+    return out;
+}
+
+// Iris 的当前光影写在 config/iris.properties 的 shaderPack=<文件名>，空值 = 关闭
+constexpr wchar_t kIrisConfig[] = L"config\\iris.properties";
+
+std::string ReadIrisShader(const std::wstring& runtimeDir) {
+    const std::string raw = fs::ReadText(fs::Join(runtimeDir, kIrisConfig));
+    std::istringstream stream(raw);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("shaderPack=", 0) == 0) return line.substr(11);
+    }
+    return std::string();
+}
+
+bool WriteIrisShader(const std::wstring& runtimeDir, const std::string& pack) {
+    const std::wstring path = fs::Join(runtimeDir, kIrisConfig);
+    const std::string raw = fs::ReadText(path);
+    std::string out;
+    bool replaced = false;
+    std::istringstream stream(raw);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!replaced && line.rfind("shaderPack=", 0) == 0) {
+            out += "shaderPack=" + pack + "\n";
+            replaced = true;
+        } else {
+            out += line + "\n";
+        }
+    }
+    if (!replaced) {
+        if (!out.empty() && out.back() != '\n') out += "\n";
+        out += "shaderPack=" + pack + "\n";
+    }
+    return fs::WriteTextAtomic(path, out);
+}
+
+}  // namespace
+
+nlohmann::json LocalList(const std::wstring& gameDir, const nlohmann::json& payload) {
+    const std::string projectType = payload.value("projectType", std::string("mod"));
+    const std::string targetVersionId = payload.value("targetVersionId", std::string());
+
+    bool isolated = false;
+    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
+    // 隔离目录和公共目录都要看：游戏实际会读两处，用户也想知道两边各有什么
+    std::vector<std::wstring> dirs{dir};
+    if (isolated) dirs.push_back(TargetDir(gameDir, projectType, std::string(), nullptr));
+
+    const std::wstring runtimeDir = isolated
+                                        ? fs::Join(fs::Join(gameDir, L"versions"),
+                                                   Utf8ToWide(targetVersionId))
+                                        : gameDir;
+    const std::string optionsText = fs::ReadText(fs::Join(runtimeDir, L"options.txt"));
+    const std::vector<std::string> enabledPacks = ReadPackList(optionsText);
+    const std::string currentShader = ReadIrisShader(runtimeDir);
+
+    nlohmann::json items = nlohmann::json::array();
+    for (size_t d = 0; d < dirs.size(); ++d) {
+        for (const auto& path : fs::ListFiles(dirs[d], false)) {
+            const std::string name = WideToUtf8(fs::BaseName(path));
+            const std::string lower = LowerAscii(name);
+            // 只认内容文件，别把 .txt 之类也列出来
+            const bool content =
+                EndsWith(lower, ".jar") || EndsWith(lower, ".zip") || EndsWith(lower, ".litemod") ||
+                EndsWith(lower, ".jar.disabled") || EndsWith(lower, ".zip.disabled") ||
+                EndsWith(lower, ".disabled");
+            if (!content) continue;
+
+            const bool disabled = EndsWith(lower, ".disabled");
+            const std::string shown = disabled ? name.substr(0, name.size() - 9) : name;
+            nlohmann::json item{{"name", shown},
+                                {"fileName", name},
+                                {"disabled", disabled},
+                                {"size", fs::FileSize(path)},
+                                {"scope", d == 0 && isolated ? "instance" : "shared"}};
+            if (projectType == "mod") {
+                // 判断加载器要先知道真实文件（禁用的也能读，名字带 .disabled 而已）
+                item["loader"] = DetectLoader(path, shown);
+                item["enabled"] = !disabled;
+            } else if (projectType == "resourcepack") {
+                bool on = false;
+                for (const auto& pack : enabledPacks) {
+                    if (pack == "file/" + shown) on = true;
+                }
+                item["enabled"] = on;
+            } else {
+                item["selected"] = !currentShader.empty() && currentShader == shown;
+                item["enabled"] = !currentShader.empty() && currentShader == shown;
+            }
+            items.push_back(item);
+        }
+    }
+
+    std::sort(items.begin(), items.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+        return a.value("fileName", std::string()) < b.value("fileName", std::string());
+    });
+
+    return nlohmann::json{{"dir", WideToUtf8(dir)}, {"isolated", isolated}, {"items", items}};
+}
+
+nlohmann::json SetEnabled(const std::wstring& gameDir, const nlohmann::json& payload) {
+    const std::string projectType = payload.value("projectType", std::string("mod"));
+    const std::string targetVersionId = payload.value("targetVersionId", std::string());
+    const std::string name = payload.value("name", std::string());
+    const bool want = payload.value("enabled", true);
+    if (!SafeContentName(name)) throw std::runtime_error("文件名非法");
+
+    bool isolated = false;
+    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
+    const std::wstring runtimeDir = isolated
+                                        ? fs::Join(fs::Join(gameDir, L"versions"),
+                                                   Utf8ToWide(targetVersionId))
+                                        : gameDir;
+
+    if (projectType == "mod") {
+        const std::wstring plain = fs::Join(dir, Utf8ToWide(name));
+        const std::wstring renamed = plain + L".disabled";
+        if (want) {
+            if (!fs::Exists(renamed)) throw std::runtime_error("找不到已禁用的这个模组");
+            fs::MoveFile(renamed, plain, true);
+        } else {
+            if (!fs::Exists(plain)) throw std::runtime_error("找不到这个模组");
+            fs::MoveFile(plain, renamed, true);
+        }
+        return nlohmann::json{{"ok", true}, {"enabled", want}};
+    }
+
+    if (projectType == "resourcepack") {
+        const std::wstring optionsPath = fs::Join(runtimeDir, L"options.txt");
+        const std::string raw = fs::ReadText(optionsPath);
+        std::vector<std::string> packs = ReadPackList(raw);
+        const std::string entry = "file/" + name;
+        packs.erase(std::remove(packs.begin(), packs.end(), entry), packs.end());
+        if (want) packs.insert(packs.begin(), entry);
+        // options.txt 不存在时也该建出来，否则游戏里永远开不起来
+        if (!fs::WriteTextAtomic(optionsPath, WritePackList(raw, packs))) {
+            throw std::runtime_error("无法写入 options.txt");
+        }
+        return nlohmann::json{{"ok", true}, {"enabled", want}};
+    }
+
+    // 光影：启用 = 设为当前光影，关闭 = 清空
+    if (!WriteIrisShader(runtimeDir, want ? name : std::string())) {
+        throw std::runtime_error("无法写入光影配置");
+    }
+    return nlohmann::json{{"ok", true}, {"enabled", want}};
+}
+
+nlohmann::json Remove(const std::wstring& gameDir, const nlohmann::json& payload) {
+    const std::string projectType = payload.value("projectType", std::string("mod"));
+    const std::string targetVersionId = payload.value("targetVersionId", std::string());
+    if (!payload.contains("names") || !payload["names"].is_array()) {
+        throw std::runtime_error("缺少要删除的文件");
+    }
+
+    bool isolated = false;
+    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
+    const std::wstring runtimeDir = isolated
+                                        ? fs::Join(fs::Join(gameDir, L"versions"),
+                                                   Utf8ToWide(targetVersionId))
+                                        : gameDir;
+
+    nlohmann::json removed = nlohmann::json::array();
+    nlohmann::json missing = nlohmann::json::array();
+    std::vector<std::string> packsNeeded;
+    for (const auto& entry : payload["names"]) {
+        if (!entry.is_string()) continue;
+        const std::string name = entry.get<std::string>();
+        if (!SafeContentName(name)) continue;
+        const std::wstring plain = fs::Join(dir, Utf8ToWide(name));
+        const std::wstring disabled = plain + L".disabled";
+        bool done = false;
+        if (fs::Exists(plain) && fs::DeleteTree(plain)) done = true;
+        if (fs::Exists(disabled) && fs::DeleteTree(disabled)) done = true;
+        if (done) {
+            removed.push_back(name);
+            packsNeeded.push_back(name);
+        } else {
+            missing.push_back(name);
+        }
+    }
+
+    // 删掉的资源包要从 options.txt 里摘掉，不然下次进游戏会报"资源包丢失"
+    if (projectType == "resourcepack" && !packsNeeded.empty()) {
+        const std::wstring optionsPath = fs::Join(runtimeDir, L"options.txt");
+        const std::string raw = fs::ReadText(optionsPath);
+        std::vector<std::string> packs = ReadPackList(raw);
+        for (const auto& name : packsNeeded) {
+            const std::string entry = "file/" + name;
+            packs.erase(std::remove(packs.begin(), packs.end(), entry), packs.end());
+        }
+        fs::WriteTextAtomic(optionsPath, WritePackList(raw, packs));
+    }
+
+    return nlohmann::json{{"ok", missing.empty()}, {"removed", removed}, {"missing", missing}};
 }
 
 }  // namespace voxel::mods

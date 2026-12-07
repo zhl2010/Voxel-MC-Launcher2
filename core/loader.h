@@ -39,6 +39,11 @@ struct LoaderOption {
 // 本函数不抛异常——前端只把这里当"建议性"数据，超时会退回纯原版。
 nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mcVersion);
 
+// 某个加载器的全部可选版本（新→旧），给"新建实例时挑加载器版本"用。
+// 字段：[{version, stable?}]；未支持或不适用时返回空数组，网络失败抛异常。
+nlohmann::json LoaderVersions(const nlohmann::json& settings, const std::string& mcVersion,
+                              const std::string& loader);
+
 // 安装加载器为独立版本。成功返回前端需要的字段，失败抛 std::runtime_error。
 // customName 非空时用作实例目录名——同一游戏版本 + 同一加载器要装多份时靠它区分；
 // 为空则用默认的 <mc>-<loader>-<版本>。

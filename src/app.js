@@ -299,6 +299,8 @@ const state = {
     requestSeq: 0,
     page: 1,
     installed: [],
+    // 本地内容列表（带启用态、加载器、大小），与上面的文件名数组并存
+    local: [],
     installedLoading: false,
     // mod | resourcepack | shader
     projectType: 'mod',
@@ -417,8 +419,8 @@ function cacheDom() {
     'modsRefresh', 'modSearchInput', 'modSearchBtn', 'modsTarget', 'modsTargetLabel',
     'modsCompat', 'modsCompatTitle', 'modsCompatText', 'modsResultMeta', 'modResults', 'modPagination',
     'modsGameVersion', 'modsLoaderName', 'modsFolderPath', 'modsDirHint', 'chooseModDir',
-    'installedModsCount',
-    'installedModsList',
+    'installedModsCount', 'installedModsTitle', 'installedModsList',
+    'importModpack', 'modpackHint',
     'saveState', 'settingsAvatar', 'settingsAccountName', 'settingsAccountType',
     'settingsLogin', 'settingsLogout',
     'maxMemory', 'maxMemoryValue', 'maxMemoryLimit', 'minMemory', 'minMemoryValue',
@@ -822,6 +824,30 @@ function bindMods() {
   })
 
   dom.chooseModDir.addEventListener('click', () => chooseModDir(state.modSaveDir || state.appInfo?.modsDir || ''))
+
+  if (dom.importModpack) {
+    dom.importModpack.addEventListener('click', () => importLocalModpack())
+  }
+}
+
+/** 选一个本地 zip / mrpack，解成一个独立实例。 */
+async function importLocalModpack() {
+  if (!dom.importModpack) return
+  dom.importModpack.disabled = true
+  try {
+    const path = await invoke(api.pickModpack())
+    if (!path) return
+    toast('正在导入整合包，文件多的话要等一会儿…', 'info')
+    const result = await invoke(api.importModpack({ path }))
+    toast(`整合包已导入：实例 ${result.id}，${result.files} 个文件`, 'success')
+    appendLog('INFO', `导入整合包 ${result.id}（${result.files} 个文件）`)
+    await loadVersions(true).catch(() => {})
+    await loadInstalledMods(true)
+  } catch (error) {
+    toast(`导入失败：${error.message}`, 'error')
+  } finally {
+    dom.importModpack.disabled = false
+  }
 }
 
 /**
@@ -1017,6 +1043,7 @@ function resetModsForGameDir() {
   state.mods.loadedKey = ''
   state.mods.error = ''
   state.mods.installed = []
+  state.mods.local = []
   state.mods.installedLoading = false
   state.mods.installing.clear()
 }
@@ -1253,7 +1280,7 @@ function switchDownloadTab(tab, options = {}) {
  * 所以切到这两类时把加载器过滤重置为"不限"。
  */
 function setContentType(type) {
-  const target = ['mod', 'resourcepack', 'shader'].includes(type) ? type : 'mod'
+  const target = ['mod', 'resourcepack', 'shader', 'modpack'].includes(type) ? type : 'mod'
   state.mods.projectType = target
   state.mods.loadedKey = ''
   state.mods.results = []
@@ -1264,7 +1291,7 @@ function setContentType(type) {
   })
 
   if (dom.contentLoader) {
-    // 资源包/光影包不吃加载器过滤
+    // 资源包/光影包/整合包不吃加载器过滤
     dom.contentLoader.disabled = target !== 'mod'
     if (target !== 'mod') {
       dom.contentLoader.value = 'vanilla'
@@ -1275,11 +1302,15 @@ function setContentType(type) {
     dom.modSearchInput.placeholder =
       target === 'resourcepack' ? '搜索 Modrinth 资源包…'
       : target === 'shader' ? '搜索 Modrinth 光影包…'
+      : target === 'modpack' ? '搜索 Modrinth 整合包…'
       : '搜索 Modrinth 模组…'
   }
   if (dom.modsHeading) {
     dom.modsHeading.textContent =
-      target === 'resourcepack' ? '资源包下载' : target === 'shader' ? '光影包下载' : '模组下载'
+      target === 'resourcepack' ? '资源包下载'
+      : target === 'shader' ? '光影包下载'
+      : target === 'modpack' ? '整合包'
+      : '模组下载'
   }
   if (typeof loadModsPage === 'function') loadModsPage()
 }
@@ -2293,10 +2324,12 @@ function getModTarget() {
   const isolationOn = Boolean(state.settings?.versionIsolation)
   const matched = findContentInstance(version, loader)
   const autoTarget = isolationOn ? (matched?.id || activeId) : ''
+  const projectType = state.mods.projectType || 'mod'
   return {
     version,
     loader,
-    supported: Boolean(version),
+    // 整合包自带游戏版本和加载器，不受当前实例限制
+    supported: projectType === 'modpack' ? true : Boolean(version),
     key: `${version || ''}|${loader}`,
     isolationOn,
     activeId,
@@ -2341,25 +2374,38 @@ async function loadModsPage() {
 
 function updateModsTargetUI(target) {
   const loaderLabel = loaderDisplay(target.loader)
-  dom.modsGameVersion.textContent = target.version || '—'
-  dom.modsLoaderName.textContent = loaderLabel
-  dom.modsTargetLabel.textContent = target.version ? `${target.version} · ${loaderLabel}` : '未选择版本'
+  const isModpack = (target.projectType || 'mod') === 'modpack'
+  dom.modsGameVersion.textContent = isModpack ? '由整合包决定' : target.version || '—'
+  dom.modsLoaderName.textContent = isModpack ? '由整合包决定' : loaderLabel
+  dom.modsTargetLabel.textContent = isModpack
+    ? '整合包 → 独立实例'
+    : target.version
+      ? `${target.version} · ${loaderLabel}`
+      : '未选择版本'
 
   // 真实落盘目录：实例目标 → versions/<id>/<mods|resourcepacks|shaderpacks>，
-  // 否则 → 公共 gameDir/<...>
+  // 否则 → 公共 gameDir/<...>；整合包则落在 versions/ 下新建的实例里
   const folder = contentFolderName(target.projectType)
-  const saveDir = resolveContentFolder()
+  const saveDir = isModpack
+    ? state.appInfo?.versionsDir || ''
+    : resolveContentFolder()
   dom.modsFolderPath.textContent = saveDir || '—'
   dom.modsFolderPath.title = saveDir || ''
 
   if (dom.modsDirHint) {
-    dom.modsDirHint.textContent = modTargetHint(target, folder, loaderLabel)
+    dom.modsDirHint.textContent = isModpack
+      ? '整合包会解成一个独立实例，自带游戏版本、加载器和模组，导入后直接切换过去启动。'
+      : modTargetHint(target, folder, loaderLabel)
   }
   dom.modSearchInput.disabled = !target.supported
   dom.modSearchBtn.disabled = !target.supported
 
   dom.modsCompat.className = `compat-banner${target.supported ? ' ok' : ' warn'}`
-  if (target.supported) {
+  if (isModpack) {
+    dom.modsCompatTitle.textContent = '整合包整包安装'
+    dom.modsCompatText.textContent =
+      '整合包自带游戏版本和加载器，装完会多出一个独立实例；下方列表显示已装过的整合包。'
+  } else if (target.supported) {
     dom.modsCompatTitle.textContent = '兼容性目标已锁定'
     dom.modsCompatText.textContent = `只显示支持 Minecraft ${target.version} 与 ${loaderLabel} 的模组。`
   } else if (!target.version) {
@@ -2825,17 +2871,35 @@ async function installMod(mod, button, target, chosenVersionId = '') {
   })
 
   try {
-    const result = await invoke(
-      api.installMod({
-        projectId: mod.projectId,
-        projectType: target.projectType || 'mod',
-        versionId: chosenVersionId,
-        targetVersionId: target.targetVersionId || '',
-        gameVersion: target.version,
-        loader: target.loader,
-        targetDir: state.modSaveDir || ''
-      })
-    )
+    // 整合包不是"往目录里丢一个文件"，而是解出一整个实例，走单独的接口
+    const result =
+      (target.projectType || 'mod') === 'modpack'
+        ? await invoke(
+            api.installModpack({
+              projectId: mod.projectId,
+              versionId: chosenVersionId,
+              name: mod.title || ''
+            })
+          )
+        : await invoke(
+            api.installMod({
+              projectId: mod.projectId,
+              projectType: target.projectType || 'mod',
+              versionId: chosenVersionId,
+              targetVersionId: target.targetVersionId || '',
+              gameVersion: target.version,
+              loader: target.loader,
+              targetDir: state.modSaveDir || ''
+            })
+          )
+    if ((target.projectType || 'mod') === 'modpack') {
+      toast(`整合包已装成实例 ${result.id}（${result.files} 个文件）`, 'success')
+      await loadVersions(true).catch(() => {})
+      finishDownloadTask(modTaskId, 'done')
+      button.textContent = '已安装'
+      button.disabled = true
+      return
+    }
     toast(
       result.alreadyInstalled
         ? `${result.fileName} 已存在，无需重复下载。`
@@ -2861,24 +2925,47 @@ async function installMod(mod, button, target, chosenVersionId = '') {
 
 async function loadInstalledMods(force = false) {
   if (state.mods.installedLoading) return
-  if (state.mods.installed.length && !force) {
+  if (state.mods.local && !force) {
     renderInstalledMods()
     return
   }
   state.mods.installedLoading = true
-  if (!state.mods.installed.length) renderInstalledSkeleton()
+  if (!state.mods.local?.length) renderInstalledSkeleton()
   try {
-    // 按当前安装目标读同一个目录，装在哪就列哪
     const target = getModTarget()
-    const list = await invoke(api.getInstalledMods(target.targetVersionId || ''))
-    state.mods.installed = Array.isArray(list) ? list : []
-    renderInstalledMods()
+    // 整合包不是目录里的文件，而是独立实例，单独取
+    if ((target.projectType || 'mod') === 'modpack') {
+      const packs = await invoke(api.listModpacks())
+      const list = Array.isArray(packs) ? packs : []
+      state.mods.local = list.map((pack) => ({
+        name: pack.name || pack.id,
+        fileName: pack.id,
+        instanceId: pack.id,
+        size: 0,
+        kind: 'modpack',
+        meta: [pack.gameVersion, pack.loader].filter(Boolean).join(' · ')
+      }))
+      state.mods.installed = state.mods.local.map((item) => item.name)
+      renderInstalledMods('')
+      return
+    }
+    const data = await invoke(
+      api.listLocalContent({
+        projectType: target.projectType || 'mod',
+        targetVersionId: target.targetVersionId || ''
+      })
+    )
+    const items = Array.isArray(data?.items) ? data.items : []
+    state.mods.local = items
+    // 老代码按"文件名数组"判断某个项目是否已安装，这里保持同一个形状
+    state.mods.installed = items.map((item) => item.name)
+    renderInstalledMods(data?.dir || '')
     if (state.mods.results.length && state.page === 'mods') {
       renderModResults(getModTarget())
     }
   } catch (error) {
     dom.installedModsList.replaceChildren(
-      createModsEmpty('无法读取 mods 文件夹', error.message)
+      createModsEmpty('无法读取内容目录', error.message)
     )
     dom.installedModsCount.textContent = '0'
   } finally {
@@ -2896,35 +2983,141 @@ function renderInstalledSkeleton() {
   dom.installedModsList.replaceChildren(fragment)
 }
 
-function renderInstalledMods() {
-  const mods = state.mods.installed
-  dom.installedModsCount.textContent = String(mods.length)
-  if (!mods.length) {
-    const empty = createModsEmpty('mods 文件夹为空', '下载的模组会显示在这里。')
+const CONTENT_TYPE_LABEL = { mod: '模组', resourcepack: '资源包', shader: '光影包', modpack: '整合包' }
+
+function renderInstalledMods(dir) {
+  const items = state.mods.local || []
+  const target = getModTarget()
+  const projectType = target.projectType || 'mod'
+  dom.installedModsCount.textContent = String(items.length)
+  if (dom.installedModsTitle) {
+    dom.installedModsTitle.textContent = `已安装${CONTENT_TYPE_LABEL[projectType] || '内容'}`
+  }
+  if (!items.length) {
+    const where =
+      projectType === 'modpack'
+        ? '还没有装过整合包'
+        : `${contentFolderName(projectType)} 文件夹为空`
+    const empty = createModsEmpty(where, `下载的${CONTENT_TYPE_LABEL[projectType] || '内容'}会显示在这里。`)
     empty.classList.add('small')
     dom.installedModsList.replaceChildren(empty)
     return
   }
 
   const fragment = document.createDocumentFragment()
-  for (const mod of mods) {
+  for (const item of items) {
     const row = document.createElement('div')
-    row.className = 'installed-item'
+    row.className = 'installed-item content-row'
+    if (item.disabled) row.classList.add('is-disabled')
+
     const mark = document.createElement('span')
     mark.className = 'installed-mark'
     mark.innerHTML = '<svg><use href="#i-package"></use></svg>'
+
     const copy = document.createElement('div')
     copy.className = 'installed-copy'
     const name = document.createElement('strong')
-    name.textContent = mod.name
-    name.title = mod.name
+    name.textContent = item.name
+    name.title = item.fileName || item.name
+
     const meta = document.createElement('span')
-    meta.textContent = `${formatBytes(mod.size)} · ${formatDate(mod.modified)}`
+    const bits = []
+    if (item.kind === 'modpack') {
+      if (item.meta) bits.push(item.meta)
+      bits.push(`实例 ${item.instanceId}`)
+    } else {
+      bits.push(formatBytes(item.size))
+      if (item.loader) bits.push(loaderDisplay(item.loader))
+      if (item.scope === 'shared') bits.push('公共目录')
+      if (item.disabled) bits.push('已禁用')
+    }
+    meta.textContent = bits.join(' · ')
     copy.append(name, meta)
-    row.append(mark, copy)
+
+    const actions = document.createElement('div')
+    actions.className = 'content-actions'
+
+    if (item.kind === 'modpack') {
+      const open = document.createElement('button')
+      open.type = 'button'
+      open.className = 'ghost-btn tiny'
+      open.textContent = '打开目录'
+      open.addEventListener('click', () => {
+        invoke(api.openVersionFolder(item.instanceId)).catch((error) =>
+          toast(error.message, 'error')
+        )
+      })
+      actions.append(open)
+      row.append(mark, copy, actions)
+      fragment.append(row)
+      continue
+    }
+
+    // 光影的"启用"= 选中为当前光影，所以开关文案单独处理
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'ghost-btn tiny'
+    toggle.textContent =
+      projectType === 'shader' ? (item.selected ? '取消' : '使用') : item.enabled ? '禁用' : '启用'
+    toggle.addEventListener('click', () => toggleContent(item, !item.enabled, toggle))
+
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'ghost-btn tiny danger'
+    remove.textContent = '删除'
+    remove.addEventListener('click', () => removeContent(item, remove))
+
+    actions.append(toggle, remove)
+    row.append(mark, copy, actions)
     fragment.append(row)
   }
   dom.installedModsList.replaceChildren(fragment)
+  if (dir && dom.modsFolderPath && !state.modSaveDir) {
+    // 列表读的是真实落盘目录，跟侧栏"保存到"保持一致
+    dom.modsFolderPath.textContent = dir
+    dom.modsFolderPath.title = dir
+  }
+}
+
+async function toggleContent(item, enabled, button) {
+  const target = getModTarget()
+  button.disabled = true
+  try {
+    await invoke(
+      api.setContentEnabled({
+        projectType: target.projectType || 'mod',
+        targetVersionId: target.targetVersionId || '',
+        name: item.name,
+        enabled
+      })
+    )
+    await loadInstalledMods(true)
+  } catch (error) {
+    button.disabled = false
+    toast(`操作失败：${error.message}`, 'error')
+  }
+}
+
+async function removeContent(item, button) {
+  const label = CONTENT_TYPE_LABEL[getModTarget().projectType || 'mod'] || '内容'
+  if (!window.confirm(`确定删除这个${label}吗？\n${item.name}\n\n文件会直接从磁盘删除，不能恢复。`)) {
+    return
+  }
+  const target = getModTarget()
+  button.disabled = true
+  try {
+    await invoke(
+      api.removeContent({
+        projectType: target.projectType || 'mod',
+        targetVersionId: target.targetVersionId || '',
+        names: [item.name]
+      })
+    )
+    await loadInstalledMods(true)
+  } catch (error) {
+    button.disabled = false
+    toast(`删除失败：${error.message}`, 'error')
+  }
 }
 
 function formatCompactNumber(value) {

@@ -987,7 +987,93 @@ nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mc
     }
     result["neoforge"] = neoforge.ToJson();
 
+    // 前端「查看历史版本」要的是完整列表，不只是最新那个。
+    // 顺手带上去，省得再发一次请求；失败就留空，不影响最新版可用。
+    if (!mcVersion.empty()) {
+        for (const char* type : {"fabric", "forge", "neoforge"}) {
+            try {
+                nlohmann::json list = LoaderVersions(settings, mcVersion, type);
+                if (list.is_array() && !list.empty()) result[type]["versions"] = list;
+            } catch (const std::exception&) {
+                // 网络抖动不拦主流程
+            }
+        }
+    }
+
     return result;
+}
+
+// 新建实例时要能挑具体加载器版本，这里把某个 Minecraft 版本下所有可选加载器版本列出来。
+// 顺序按新→旧，前端直接渲染下拉框。
+nlohmann::json LoaderVersions(const nlohmann::json& settings, const std::string& mcVersion,
+                              const std::string& loader) {
+    nlohmann::json out = nlohmann::json::array();
+    if (mcVersion.empty()) return out;
+    if (loader.empty() || loader == "vanilla") return out;
+
+    std::wstring error;
+    std::string body;
+
+    if (loader == "fabric") {
+        const std::wstring url = ReplaceAll(kFabricGame, L"{mc}", Utf8ToWide(mcVersion));
+        if (!net::GetText(url, settings, body, &error)) {
+            throw std::runtime_error("无法获取 Fabric 版本列表" +
+                                     (error.empty() ? std::string() : "：" + WideToUtf8(error)));
+        }
+        const nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
+        for (const auto& v : FabricLoaderVersions(list, false)) {
+            out.push_back(nlohmann::json{{"version", v}, {"stable", true}});
+        }
+        return out;
+    }
+
+    if (loader == "forge") {
+        if (!net::GetText(ForgeSource().metaUrl, settings, body, &error)) {
+            throw std::runtime_error("无法获取 Forge 版本列表");
+        }
+        // maven-metadata 里的版本号形如 1.21.1-52.1.0：去掉 "<mc>-" 前缀后按数字排序
+        const std::string prefix = mcVersion + "-";
+        std::vector<std::string> versions;
+        size_t pos = 0;
+        while ((pos = body.find("<version>", pos)) != std::string::npos) {
+            const size_t end = body.find("</version>", pos);
+            if (end == std::string::npos) break;
+            const std::string v = body.substr(pos + 9, end - pos - 9);
+            pos = end + 1;
+            if (v.rfind(prefix, 0) != 0) continue;
+            versions.push_back(v.substr(prefix.size()));
+        }
+        std::sort(versions.begin(), versions.end(), [](const std::string& a, const std::string& b) {
+            return CompareDotted(a, b) > 0;
+        });
+        for (const auto& v : versions) out.push_back(nlohmann::json{{"version", v}});
+        return out;
+    }
+
+    if (loader == "neoforge") {
+        const std::string neoPrefix = NeoForgePrefixFor(mcVersion);
+        if (neoPrefix.empty()) return out;
+        if (!net::GetText(NeoForgeSource().metaUrl, settings, body, &error)) {
+            throw std::runtime_error("无法获取 NeoForge 版本列表");
+        }
+        std::vector<std::string> versions;
+        size_t pos = 0;
+        while ((pos = body.find("<version>", pos)) != std::string::npos) {
+            const size_t end = body.find("</version>", pos);
+            if (end == std::string::npos) break;
+            const std::string v = body.substr(pos + 9, end - pos - 9);
+            pos = end + 1;
+            if (v.rfind(neoPrefix, 0) != 0) continue;
+            versions.push_back(v);
+        }
+        std::sort(versions.begin(), versions.end(), [](const std::string& a, const std::string& b) {
+            return CompareDotted(a, b) > 0;
+        });
+        for (const auto& v : versions) out.push_back(nlohmann::json{{"version", v}});
+        return out;
+    }
+
+    return out;
 }
 
 // 加载器运行时文件是否缺失。只看"安装期生成、maven 上不存在"的那几个文件：

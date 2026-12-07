@@ -477,6 +477,10 @@
                 <svg><use href="#i-refresh"></use></svg>
                 刷新已安装
               </button>
+              <button id="importModpack" class="ghost-btn">
+                <svg><use href="#i-folder"></use></svg>
+                导入整合包
+              </button>
               <button class="ghost-btn" data-open-mods>
                 <svg><use href="#i-folder"></use></svg>
                 打开 mods
@@ -491,6 +495,7 @@
                 <button class="content-type-tab active" data-content-type="mod" role="tab">模组</button>
                 <button class="content-type-tab" data-content-type="resourcepack" role="tab">资源包</button>
                 <button class="content-type-tab" data-content-type="shader" role="tab">光影包</button>
+                <button class="content-type-tab" data-content-type="modpack" role="tab">整合包</button>
               </div>
 
               <!-- 用户自选筛选条件与安装目标，不再强制跟随当前版本 -->
@@ -575,7 +580,7 @@
               </div>
 
               <div class="installed-head">
-                <span>已安装模组</span>
+                <span id="installedModsTitle">已安装内容</span>
                 <strong id="installedModsCount">0</strong>
               </div>
               <div id="installedModsList" class="installed-list">

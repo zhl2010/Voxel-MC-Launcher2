@@ -346,6 +346,39 @@
     getInstalledMods: function (versionId) {
       return call('mods_installed', { versionId: versionId || '' })
     },
+    /* 本地内容管理：模组 / 资源包 / 光影 */
+    listLocalContent: function (payload) {
+      return call('mods_local_list', { payload: payload })
+    },
+    setContentEnabled: function (payload) {
+      return call('mods_set_enabled', { payload: payload })
+    },
+    removeContent: function (payload) {
+      return call('mods_remove', { payload: payload })
+    },
+    openContentFolder: function (payload) {
+      return call('mods_open_folder', {
+        projectType: payload.projectType || 'mod',
+        targetVersionId: payload.targetVersionId || ''
+      })
+    },
+    /* 加载器版本列表（新建实例时挑选） */
+    getLoaderVersions: function (mcVersion, loader) {
+      return call('loaders_versions', { mcVersion: mcVersion, loader: loader })
+    },
+    /* 整合包 */
+    pickModpack: function () {
+      return call('modpack_pick')
+    },
+    importModpack: function (payload) {
+      return call('modpack_import', { payload: payload })
+    },
+    installModpack: function (payload) {
+      return call('modpack_install', { payload: payload })
+    },
+    listModpacks: function () {
+      return call('modpack_list')
+    },
 
     /* 账户 */
     loginOffline: function (username) {

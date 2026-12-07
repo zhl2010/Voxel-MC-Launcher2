@@ -10,6 +10,7 @@
 #include "../core/installer.h"
 #include "../core/loader.h"
 #include "../core/mods.h"
+#include "../core/modpack.h"
 #include "../core/oauth.h"
 #include "../core/skin.h"
 #include "../core/util.h"
@@ -159,6 +160,16 @@ void Commands::Register() {
         }
     });
 
+    bridge_->RegisterAsync("loaders_versions", [this](const nlohmann::json& args, Reply reply) {
+        const std::string mcVersion = args.value("mcVersion", std::string());
+        const std::string loader = args.value("loader", std::string("forge"));
+        try {
+            reply.Ok(voxel::loader::LoaderVersions(Snapshot(), mcVersion, loader));
+        } catch (const std::exception& error) {
+            reply.Fail(std::string("加载器版本列表获取失败：") + error.what());
+        }
+    });
+
     bridge_->RegisterAsync("loader_install", [this](const nlohmann::json& args, Reply reply) {
         const nlohmann::json payload =
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
@@ -230,6 +241,128 @@ void Commands::Register() {
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
+    });
+
+    // ---- 整合包 ----
+    bridge_->Register("modpack_pick", [this](const nlohmann::json&) {
+        return nlohmann::json(voxel::WideToUtf8(voxel::PickZipFile(host_.Window())));
+    });
+
+    bridge_->RegisterAsync("modpack_import", [this, setDownloadCancel,
+                                              clearDownloadCancel](const nlohmann::json& args,
+                                                                   Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        const std::string zipPath = payload.value("path", std::string());
+        if (zipPath.empty()) {
+            reply.Fail("没有选择整合包文件");
+            return;
+        }
+        const std::string taskId = "modpack:" + zipPath;
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        setDownloadCancel(taskId, cancel);
+        try {
+            const nlohmann::json current = Snapshot();
+            const auto progress = [this, taskId](const nlohmann::json& data) {
+                nlohmann::json tagged = data;
+                tagged["taskId"] = taskId;
+                bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
+            };
+            reply.Ok(voxel::modpack::Import(current, voxel::ResolveGameDir(current),
+                                            voxel::Utf8ToWide(zipPath),
+                                            payload.value("name", std::string()), cancel.get(),
+                                            progress));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+        clearDownloadCancel(taskId);
+    });
+
+    bridge_->RegisterAsync("modpack_install", [this, setDownloadCancel,
+                                               clearDownloadCancel](const nlohmann::json& args,
+                                                                    Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        const std::string projectId = payload.value("projectId", std::string());
+        const std::string taskId = "modpack:" + projectId;
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        setDownloadCancel(taskId, cancel);
+        try {
+            const nlohmann::json current = Snapshot();
+            const auto progress = [this, taskId](const nlohmann::json& data) {
+                nlohmann::json tagged = data;
+                tagged["taskId"] = taskId;
+                bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
+            };
+            reply.Ok(voxel::modpack::InstallOnline(
+                current, voxel::ResolveGameDir(current), projectId,
+                payload.value("versionId", std::string()), payload.value("name", std::string()),
+                cancel.get(), progress));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+        clearDownloadCancel(taskId);
+    });
+
+    bridge_->RegisterAsync("modpack_list", [this](const nlohmann::json&, Reply reply) {
+        try {
+            const nlohmann::json current = Snapshot();
+            reply.Ok(voxel::modpack::Installed(voxel::ResolveGameDir(current)));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    // ---- 本地内容管理：列出 / 启停 / 删除 / 打开目录 ----
+    bridge_->RegisterAsync("mods_local_list", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        try {
+            const nlohmann::json current = Snapshot();
+            reply.Ok(voxel::mods::LocalList(voxel::ResolveGameDir(current), payload));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    bridge_->RegisterAsync("mods_set_enabled", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        try {
+            const nlohmann::json current = Snapshot();
+            reply.Ok(voxel::mods::SetEnabled(voxel::ResolveGameDir(current), payload));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    bridge_->RegisterAsync("mods_remove", [this](const nlohmann::json& args, Reply reply) {
+        const nlohmann::json payload =
+            args.contains("payload") ? args["payload"] : nlohmann::json::object();
+        try {
+            const nlohmann::json current = Snapshot();
+            reply.Ok(voxel::mods::Remove(voxel::ResolveGameDir(current), payload));
+        } catch (const std::exception& error) {
+            reply.Fail(error.what());
+        }
+    });
+
+    // 打开某个内容目录（模组 / 资源包 / 光影，可指定实例）
+    bridge_->Register("mods_open_folder", [this](const nlohmann::json& args) {
+        const std::string projectType = args.value("projectType", std::string("mod"));
+        const std::string targetId = args.value("targetVersionId", std::string());
+        const nlohmann::json current = Snapshot();
+        const std::wstring gameDir = voxel::ResolveGameDir(current);
+        const std::string folder = voxel::mods::DirNameFor(projectType);
+        std::wstring path = voxel::fs::Join(gameDir, voxel::Utf8ToWide(folder));
+        if (!targetId.empty() && voxel::SafeVersionId(targetId)) {
+            path = voxel::fs::Join(voxel::fs::Join(voxel::fs::Join(gameDir, L"versions"),
+                                                   voxel::Utf8ToWide(targetId)),
+                                   voxel::Utf8ToWide(folder));
+        }
+        if (!voxel::fs::EnsureDir(path)) throw std::runtime_error("无法创建目录");
+        host_.OpenDirectory(path);
+        return nlohmann::json::object();
     });
 
     bridge_->RegisterAsync("mods_icon", [this](const nlohmann::json& args, Reply reply) {

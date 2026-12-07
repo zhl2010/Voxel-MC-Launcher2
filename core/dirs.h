@@ -35,6 +35,9 @@ std::wstring PickPngFile(platform::WindowHandle owner);
 // 选择版本自定义图标（PNG）
 std::wstring PickIconFile(platform::WindowHandle owner);
 
+// 选择整合包（zip / mrpack）
+std::wstring PickZipFile(platform::WindowHandle owner);
+
 namespace detail {
 
 // kind：0=文件夹 1=Java 可执行文件 2=PNG 图片。
