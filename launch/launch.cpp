@@ -155,8 +155,15 @@ std::vector<std::string> CollectArguments(const nlohmann::json& entries,
     if (!entries.is_array()) return out;
     for (const auto& entry : entries) {
         if (entry.is_string()) {
-            const std::string resolved = Substitute(entry.get<std::string>(), values);
-            if (UsableArgument(resolved)) out.push_back(resolved);
+            const std::string raw = entry.get<std::string>();
+            const std::string resolved = Substitute(raw, values);
+            if (UsableArgument(resolved)) {
+                out.push_back(resolved);
+            } else if (raw.rfind("${", 0) == 0 && !out.empty() && out.back().rfind("--", 0) == 0) {
+                // 纯占位符解析不出来时，把前一个参数也丢掉，
+                // 否则会留下一个悬空的 --versionType，把后面的 --width 吃掉
+                out.pop_back();
+            }
             continue;
         }
         if (!entry.is_object()) continue;
@@ -372,6 +379,9 @@ BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::js
     values["natives_directory"] = WideToUtf8(nativesDir);
     values["launcher_name"] = "VoxelLauncher";
     values["launcher_version"] = "1.2";
+    // 少了这个占位符，--versionType 就成了悬空参数，会把后面的 --width 当成它的值，
+    // 结果窗口尺寸失效（日志里能看到 --versionType --width 1280 --height 720）
+    values["version_type"] = manifest.value("type", std::string("release"));
 #ifdef _WIN32
     values["classpath_separator"] = ";";
 #else
