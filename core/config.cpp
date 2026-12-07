@@ -263,6 +263,22 @@ nlohmann::json LoadSettings() {
 
 // ---- PCL 风格版本隔离 ----
 
+// 这个版本的文件夹里是不是已经有"玩家数据"了。
+// 判断依据是各启动器放隔离数据的那些目录，任一命中就认为它是隔离实例。
+// 刻意不认 options.txt：我们自己在隔离目录里也会写这个文件，
+// 那样"先隔离跑过一次"就会把版本永久钉死成隔离，和全局设置打架。
+bool VersionFolderHasData(const std::wstring& gameDir, const std::string& versionId) {
+    if (versionId.empty() || !SafeVersionId(versionId)) return false;
+    const std::wstring dir =
+        fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(versionId));
+
+    for (const wchar_t* name : {L"mods", L"saves", L"resourcepacks", L"shaderpacks", L"config",
+                                L"logs", L"crash-reports", L"texturepacks", L"schematics"}) {
+        if (fs::Exists(fs::Join(dir, name))) return true;
+    }
+    return false;
+}
+
 bool VersionLooksModded(const std::wstring& gameDir, const std::string& versionId) {
     if (versionId.empty() || !SafeVersionId(versionId)) return false;
 
@@ -307,6 +323,10 @@ bool InstanceIsolated(const nlohmann::json& settings, const std::wstring& gameDi
     const std::string override = vmeta::Load(versionId).isolation;
     if (override == "on") return true;
     if (override == "off") return false;
+
+    // 外来实例（PCL / HMCL 隔离过的）目录里已经有 mods、saves、options.txt：
+    // 直接按隔离算，不然后进来的存档和模组会"消失"。这条优先于全局策略。
+    if (VersionFolderHasData(gameDir, versionId)) return true;
 
     const std::string mode = settings.value("isolationMode", std::string("modded"));
     if (mode == "off") return false;

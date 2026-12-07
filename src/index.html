@@ -818,7 +818,7 @@
                   <option value="all">全部隔离：每个版本都有自己的 mods 与存档</option>
                 </select>
               </label>
-              <p class="field-hint">隔离后，该版本的模组、存档、资源包与配置都放在 <code>versions\&lt;版本名&gt;\</code> 里；不隔离时统一放在 <code>.minecraft</code> 根目录，和 PCL 的「版本隔离」含义一致。单个版本可以在版本详情里单独覆盖。</p>
+              <p class="field-hint">隔离后，该版本的模组、存档、资源包与配置都放在 <code>versions\&lt;版本名&gt;\</code> 里；不隔离时统一放在 <code>.minecraft</code> 根目录，和 PCL 的「版本隔离」含义一致。从别的启动器搬来的版本，只要它的文件夹里已经有 mods、saves、resourcepacks 这些目录，就自动按隔离处理，存档和模组不会丢。单个版本可以在版本详情里单独覆盖。</p>
               <label class="field">
                 <span>自定义资源下载源</span>
                 <input id="downloadSource" type="text" placeholder="例如 https://mirror.example.com（留空则自动测速选择最快源）" spellcheck="false" />
