@@ -432,9 +432,18 @@ void Commands::Register() {
             }
         }
         if (!dependents.empty()) {
-            throw std::runtime_error("还有 " + std::to_string(dependents.size()) +
-                                     " 个实例继承自 " + id + "（" +
-                                     voxel::WideToUtf8(dependents.front()) + " 等），请先删除这些实例");
+            if (!args.value("cascade", false)) {
+                throw std::runtime_error("还有 " + std::to_string(dependents.size()) +
+                                         " 个实例继承自 " + id + "（" +
+                                         voxel::WideToUtf8(dependents.front()) + " 等），请先删除这些实例");
+            }
+            // 用户确认连依赖一起删：先删子实例，避免留下启动不了的孤儿 json
+            for (const auto& child : dependents) {
+                if (!voxel::fs::DeleteTree(voxel::fs::Join(versionsDir, child))) {
+                    throw std::runtime_error("删除依赖实例 " + voxel::WideToUtf8(child) +
+                                             " 失败，可能有文件被占用");
+                }
+            }
         }
         if (!voxel::fs::DeleteTree(dir)) throw std::runtime_error("删除失败，可能有文件被占用");
         return nlohmann::json{{"ok", true}};

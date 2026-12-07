@@ -1474,7 +1474,17 @@ function populateContentTargets() {
     delBtn.addEventListener('click', async () => {
       if (!window.confirm(`确定删除版本 ${item.id}？该操作不可撤销。`)) return
       try {
-        await invoke(api.deleteVersion(item.id))
+        try {
+          await invoke(api.deleteVersion(item.id))
+        } catch (error) {
+          // 父版本被实例继承：问一句要不要连实例一起删，而不是直接把人堵回来
+          if (!/继承自/.test(error.message)) throw error
+          const again = window.confirm(
+            `${error.message}\n\n是否把这些实例一并删除？删除后它们里面的模组和存档也会一起没。`
+          )
+          if (!again) return
+          await invoke(api.deleteVersion(item.id, true))
+        }
         await loadVersions(true)
         renderInstalledVersions()
         toast(`已删除 ${item.id}`, 'success')
