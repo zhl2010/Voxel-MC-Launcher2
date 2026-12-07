@@ -18,6 +18,7 @@
 #include "../launch/launch.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -630,6 +631,73 @@ void Commands::Register() {
         }
 
         const std::wstring gameDir = voxel::ResolveGameDir(current);
+
+        // 本地皮肤：铺到通用皮肤补丁认的目录，游戏才看得见。
+        // 原版版本没有补丁可装，只能提示用户换带加载器的版本。
+        const std::string launchVersion = current.value("version", std::string());
+        const std::string launchLoader = current.value("loader", std::string("vanilla"));
+        if (!launchVersion.empty()) {
+            const bool isolated = current.value("versionIsolation", false);
+            const std::wstring runtimeDir =
+                isolated ? voxel::fs::Join(voxel::fs::Join(gameDir, L"versions"),
+                                           voxel::Utf8ToWide(launchVersion))
+                         : gameDir;
+            if (voxel::skin::PrepareGameSkin(runtimeDir, account)) {
+                if (launchLoader.empty() || launchLoader == "vanilla") {
+                    emitGame("game:event",
+                             nlohmann::json{
+                                 {"type", "log"},
+                                 {"data", nlohmann::json{
+                                              {"level", "WARN"},
+                                              {"message",
+                                               "当前是原版版本，游戏不会读取启动器里的本地皮肤；"
+                                               "换到带模组加载器的版本才会显示"}}}});
+                } else {
+                    const std::wstring modsDir = voxel::fs::Join(runtimeDir, L"mods");
+                    bool hasSkinMod = false;
+                    for (const auto& file : voxel::fs::ListFiles(modsDir)) {
+                        std::string name = voxel::WideToUtf8(voxel::fs::BaseName(file));
+                        for (char& ch : name) ch = static_cast<char>(::tolower(ch));
+                        if (name.find("customskinloader") != std::string::npos) {
+                            hasSkinMod = true;
+                            break;
+                        }
+                    }
+                    if (!hasSkinMod) {
+                        try {
+                            const std::string baseVersion =
+                                voxel::skin::BaseGameVersion(gameDir, launchVersion);
+                            voxel::mods::Install(
+                                current, gameDir,
+                                nlohmann::json{{"projectId", voxel::skin::kSkinModProjectId},
+                                               {"projectType", "mod"},
+                                               {"gameVersion", baseVersion},
+                                               {"loader", launchLoader},
+                                               {"targetVersionId", launchVersion}});
+                            emitGame("game:event",
+                                     nlohmann::json{
+                                         {"type", "log"},
+                                         {"data", nlohmann::json{
+                                                      {"level", "INFO"},
+                                                      {"message",
+                                                       "已为这个版本装上本地皮肤补丁，"
+                                                       "本次启动即可看到皮肤"}}}});
+                        } catch (const std::exception& error) {
+                            emitGame("game:event",
+                                     nlohmann::json{
+                                         {"type", "log"},
+                                         {"data", nlohmann::json{
+                                                      {"level", "WARN"},
+                                                      {"message",
+                                                       std::string("本地皮肤补丁没装上（") +
+                                                           error.what() +
+                                                           "），皮肤这次不会生效"}}}});
+                        }
+                    }
+                }
+            }
+        }
+
         reply.Ok(voxel::Launcher::Instance().Start(current, account, gameDir, emitGame));
     });
 

@@ -1,6 +1,8 @@
 #include "skin.h"
 
 #include "crypto.h"
+#include "config.h"
+#include "dirs.h"
 #include "fs.h"
 #include "util.h"
 
@@ -134,6 +136,63 @@ std::string OnlineSkinDataUrl(const nlohmann::json& settings, const Account& acc
 std::string OnlineFaceDataUrl(const nlohmann::json& settings, const Account& account) {
     // 头像和皮肤走同一条链路；真正的裁剪在前端 canvas 完成
     return OnlineSkinDataUrl(settings, account);
+}
+
+namespace {
+
+// 与 auth.cpp 里 ApplySkin 的落盘位置保持一致：<数据目录>/skins/<uuid>.png
+std::wstring LocalSkinPath(const Account& account) {
+    if (account.uuid.empty()) return std::wstring();
+    return fs::Join(fs::Join(UserDataDir(), L"skins"), Utf8ToWide(account.uuid) + L".png");
+}
+
+}  // namespace
+
+bool PrepareGameSkin(const std::wstring& runtimeDir, const Account& account) {
+    if (runtimeDir.empty() || account.name.empty()) return false;
+
+    // 玩家名会变成文件名：只留字母数字下划线，和游戏里的合法名一致
+    std::string safeName;
+    for (char ch : account.name) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_';
+        safeName.push_back(ok ? ch : '_');
+    }
+    if (safeName.empty()) return false;
+
+    const std::wstring target =
+        fs::Join(fs::Join(fs::Join(fs::Join(runtimeDir, L"CustomSkinLoader"), L"LocalSkin"),
+                          L"skins"),
+                 Utf8ToWide(safeName) + L".png");
+
+    std::string bytes;
+    const std::wstring source = LocalSkinPath(account);
+    if (!source.empty() && fs::Exists(source)) bytes = fs::ReadText(source);
+    if (bytes.size() < 8) {
+        // 没有自定义皮肤：把上次留下的文件删掉，换账户后不会顶着别人的皮肤
+        if (fs::Exists(target)) fs::DeleteTree(target);
+        return false;
+    }
+
+    fs::EnsureDir(fs::ParentDir(target));
+    if (!fs::WriteText(target, bytes)) return false;
+    return true;
+}
+
+std::string BaseGameVersion(const std::wstring& gameDir, const std::string& versionId) {
+    if (gameDir.empty() || versionId.empty()) return versionId;
+    const std::wstring path = fs::Join(
+        fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(versionId)),
+        Utf8ToWide(versionId) + L".json");
+    const std::string raw = fs::ReadText(path);
+    if (!raw.empty()) {
+        const nlohmann::json doc = nlohmann::json::parse(raw, nullptr, false);
+        if (doc.is_object()) {
+            const std::string parent = doc.value("inheritsFrom", std::string());
+            if (!parent.empty()) return parent;
+        }
+    }
+    return versionId;
 }
 
 }  // namespace voxel::skin
