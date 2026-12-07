@@ -154,6 +154,15 @@ std::wstring FromSlashPath(const std::wstring& base, const std::string& relative
 
 bool RuleMatches(const nlohmann::json& rule) {
     if (!rule.is_object()) return false;
+    // features 是启动器声明「我开了哪些功能」。官方清单里 "--demo" 就挂在
+    // is_demo_user 规则下，以前完全忽略 features，等于每次启动都带上 --demo，
+    // 游戏会直接进试玩模式（主菜单只剩「开始试玩世界」）。
+    // 本启动器不开启任何 feature，所以只认「要求 feature 为 false」的规则。
+    if (rule.contains("features") && rule["features"].is_object()) {
+        for (const auto& item : rule["features"].items()) {
+            if (item.value().is_boolean() && item.value().get<bool>()) return false;
+        }
+    }
     if (!rule.contains("os") || !rule["os"].is_object()) return true;
     const nlohmann::json& os = rule["os"];
     const std::string name = os.value("name", std::string());

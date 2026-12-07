@@ -460,6 +460,23 @@ BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::js
     args.push_back(built.mainClass);
     for (const auto& arg : cleanGame) args.push_back(Utf8ToWide(arg));
 
+    // 分辨率：清单里那对 --width/--height 挂在 has_custom_resolution feature 下，
+    // 现在 feature 不匹配会被丢掉，所以窗口尺寸由启动器自己给。
+    {
+        auto hasArg = [&args](const std::wstring& name) {
+            for (const auto& arg : args) {
+                if (arg == name) return true;
+            }
+            return false;
+        };
+        if (!hasArg(L"--width") && !hasArg(L"--height")) {
+            args.push_back(L"--width");
+            args.push_back(std::to_wstring(settings.value("windowWidth", 1280)));
+            args.push_back(L"--height");
+            args.push_back(std::to_wstring(settings.value("windowHeight", 720)));
+        }
+    }
+
     if (settings.value("fullscreen", false)) {
         bool already = false;
         for (const auto& arg : args) {
