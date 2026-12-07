@@ -700,7 +700,7 @@ async function handleDownloadVersion() {
 
   state.verifyingVersionId = id
   // 在左侧多任务列表登记：taskId 与后端 progress 事件里的 taskId 一致
-  const verifyTaskId = `verify:${id}`
+  const verifyTaskId = `install:${id}`
   setDownloadTask(verifyTaskId, {
     kind: 'version',
     name: id,
@@ -750,21 +750,15 @@ async function handleDownloadVersion() {
   })
 
   try {
-    const result = await invoke(api.verifyFiles(id))
-    const summary = result?.summary || {}
-    appendLog(
-      'INFO',
-      `完成：修补 ${result?.repaired ?? 0} 个，剩余缺失 ${result?.remaining ?? 0} 个`
-    )
+    const result = await invoke(api.installVersion(id))
+    appendLog('INFO', `完成：${id} 已安装（jar / 库 / 资源 / natives 全部就位）`)
     if (result?.ok) {
       // 收尾：把进度条补满并换掉"正在下载"文案，避免完成后界面还停在 99% 让人以为没结束
       if (dom.downloadBarFill) dom.downloadBarFill.style.width = '100%'
-      if (dom.downloadProgressText) dom.downloadProgressText.textContent = '下载完成'
-      toast(wasInstalled ? `实例 ${id} 已创建` : `版本 ${id} 下载完成`, 'success')
-    } else if ((result?.remaining ?? 0) > 0) {
-      toast(`仍有 ${result.remaining} 个文件缺失，请检查网络后重试`, 'error')
+      if (dom.downloadProgressText) dom.downloadProgressText.textContent = '安装完成'
+      toast(wasInstalled ? `实例 ${id} 已创建` : `版本 ${id} 安装完成`, 'success')
     } else {
-      toast('下载完成', 'success')
+      toast('安装完成', 'success')
     }
     // 重新扫本地清单，"已安装"角标才会更新；不强制重拉官方 manifest
     await loadVersions().catch(() => {})
@@ -847,20 +841,41 @@ function bindMods() {
 async function importLocalModpack() {
   if (!dom.importModpack) return
   dom.importModpack.disabled = true
+  let taskId = ''
   try {
     const path = await invoke(api.pickModpack())
     if (!path) return
-    toast('正在导入整合包，文件多的话要等一会儿…', 'info')
+    // 后端用的是 "modpack:<zip 路径>" 作为任务 id，这里必须一致，进度才会进左侧任务行
+    taskId = `modpack:${path}`
+    setDownloadTask(taskId, {
+      kind: 'modpack',
+      name: `整合包 ${path.split(/[\\/]/).pop()}`,
+      detail: '准备安装…',
+      percent: 0,
+      status: 'downloading'
+    })
+    toast('正在导入整合包，游戏文件会一起装好，文件多的话要等一会儿…', 'info')
     const result = await invoke(api.importModpack({ path }))
     toast(`整合包已导入：实例 ${result.id}，${result.files} 个文件`, 'success')
     appendLog('INFO', `导入整合包 ${result.id}（${result.files} 个文件）`)
+    finishDownloadTask(taskId, 'done')
     await loadVersions(true).catch(() => {})
     await loadInstalledMods(true)
   } catch (error) {
     toast(`导入失败：${error.message}`, 'error')
+    if (taskId) finishDownloadTask(taskId, 'error')
   } finally {
     dom.importModpack.disabled = false
+    resetSideStateIfIdle()
   }
+}
+
+// 后台任务（整合包 / 版本安装）结束后，把左侧状态栏从"正在下载…"恢复成待机，
+// 否则会一直停在最后一条进度文案上。
+function resetSideStateIfIdle() {
+  if (state.launch.status === 'launching') return
+  if (state.downloads.size > 0) return
+  setSideState('idle', '准备就绪', '等待开始新的冒险', 0)
 }
 
 /**
@@ -1200,9 +1215,15 @@ function subscribeGameEvents() {
     } else if (type === 'phase') {
       handleGamePhase(data)
     } else if (type === 'progress') {
-      handleGameProgress(data)
-      // 带 taskId 的进度（版本下载 / 模组下载 / 启动下载）同步到左侧多任务列表
-      if (data && data.taskId) applyProgressToTask(data.taskId, data)
+      // 带 taskId 的是任务型下载（版本安装 / 模组 / 整合包 / 启动），只更新对应任务行；
+      // 只有真正在启动游戏时才去改"启动"相关的全局状态。
+      // 以前不分流，装完整合包后左侧栏会一直停在"下载游戏文件 / 获取文件"。
+      if (data && data.taskId) {
+        applyProgressToTask(data.taskId, data)
+        if (data.taskId === 'launch') handleGameProgress(data)
+      } else if (state.launch.status === 'launching') {
+        handleGameProgress(data)
+      }
     } else if (type === 'log') {
       appendLog(data.level || 'INFO', data.message || '', data.time)
     } else if (type === 'error') {
@@ -2079,6 +2100,15 @@ async function installLoaderInstance(mc, loader, loaderVersion) {
 
   state.installingLoader = true
   state.installingLoaderType = loader
+  // 后端任务 id 是 loader:<游戏版本>，把安装过程挂到左侧任务行，能看到库和资源的下载进度
+  const loaderTaskId = `loader:${mc}`
+  setDownloadTask(loaderTaskId, {
+    kind: 'version',
+    name: `${mc}-${loader}-${loaderVersion || ''}`.replace(/-+$/, ''),
+    detail: '准备安装加载器…',
+    percent: 0,
+    status: 'downloading'
+  })
   // 立刻把卡片切成「安装中…」并锁住下载按钮：安装要下载安装包，几秒内没有反馈
   // 会被当成"点了没反应"。
   loadPendingLoaders()
@@ -2101,6 +2131,7 @@ async function installLoaderInstance(mc, loader, loaderVersion) {
       toast(`已安装独立版本 ${result.id}${result.librariesDownloaded ? `（含 ${result.librariesDownloaded} 个加载器库）` : ''}`, 'success')
     }
     appendLog('INFO', `已安装独立版本 ${result.id}（${loader} ${result.loaderVersion}）`)
+    finishDownloadTask(loaderTaskId, 'done')
     await loadVersions(true)
     // 留在原版版本上，让卡片继续显示（可以接着装另一个加载器），
     // 新实例已经在左侧列表里。以前会跳到新实例，而实例页只显示
@@ -2116,11 +2147,13 @@ async function installLoaderInstance(mc, loader, loaderVersion) {
   } catch (error) {
     appendLog('ERROR', `加载器安装失败：${error.message}`)
     toast(error.message, 'error')
+    finishDownloadTask(loaderTaskId, error.message === '下载已取消' ? 'cancelled' : 'error')
   } finally {
     state.installingLoader = false
     state.installingLoaderType = ''
     loadPendingLoaders()
     updateVersionDetail()
+    resetSideStateIfIdle()
   }
 }
 
@@ -2860,7 +2893,9 @@ function setModIcon(mark, dataUrl) {
 async function installMod(mod, button, target, chosenVersionId = '') {
   if (state.mods.installing.has(mod.projectId)) return
 
-  const modTaskId = `mod:${mod.projectId}`
+  // 整合包后端用的任务 id 是 modpack:<projectId>，和普通模组不同，别串了
+  const isModpackTarget = (target.projectType || 'mod') === 'modpack'
+  const modTaskId = isModpackTarget ? `modpack:${mod.projectId}` : `mod:${mod.projectId}`
   // 以前每次都会弹目录选择框；现在目标实例由下拉框决定，
   // 只有用户显式点过"自定义目录"（state.modSaveDir 非空）时才沿用那个目录。
   state.mods.installing.add(mod.projectId)
@@ -2900,6 +2935,7 @@ async function installMod(mod, button, target, chosenVersionId = '') {
       toast(`整合包已装成实例 ${result.id}（${result.files} 个文件）`, 'success')
       await loadVersions(true).catch(() => {})
       finishDownloadTask(modTaskId, 'done')
+      resetSideStateIfIdle()
       button.textContent = '已安装'
       button.disabled = true
       return
@@ -4574,6 +4610,20 @@ function renderDownloads() {
 function applyProgressToTask(taskId, data) {
   const task = state.downloads.get(taskId)
   if (!task) return
+  if (data.stage === 'done') {
+    task.status = 'done'
+    task.percent = 100
+    task.detail = '安装完成'
+    renderDownloads()
+    return
+  }
+  if (data.stage === 'prepare') {
+    task.status = 'downloading'
+    task.percent = 0
+    task.detail = data.name ? `准备安装 ${data.name}…` : '准备安装…'
+    renderDownloads()
+    return
+  }
   if (data.stage === 'extract') {
     task.status = 'extracting'
     task.detail = `解压中… ${data.detail || ''}`
@@ -4592,7 +4642,7 @@ function applyProgressToTask(taskId, data) {
       const files = data.overallTotalFiles
         ? `${data.overallDownloadedFiles || 0}/${data.overallTotalFiles} 个文件`
         : total ? `${formatBytes(done)} / ${formatBytes(total)}` : ''
-      const label = data.typeLabel || data.fileName || '下载中'
+      const label = data.typeLabel || (data.fileName ? String(data.fileName).split(/[\\/]/).pop() : '下载中')
       task.detail = files ? `${label} · ${files}` : label
     }
   }

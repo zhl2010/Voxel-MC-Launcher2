@@ -170,13 +170,24 @@ void Commands::Register() {
         }
     });
 
-    bridge_->RegisterAsync("loader_install", [this](const nlohmann::json& args, Reply reply) {
+    bridge_->RegisterAsync("loader_install", [this, setDownloadCancel,
+                                              clearDownloadCancel](const nlohmann::json& args,
+                                                                   Reply reply) {
         const nlohmann::json payload =
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         const std::string mcVersion = payload.value("gameVersion", std::string());
         const std::string loader = payload.value("loader", std::string());
         const std::string loaderVersion = payload.value("loaderVersion", std::string());
         const std::string customName = payload.value("customName", std::string());
+        // 前端按 "loader:<游戏版本>" 登记任务行，游戏文件下载的进度就能显示出来
+        const std::string taskId = "loader:" + mcVersion;
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        setDownloadCancel(taskId, cancel);
+        const auto progress = [this, taskId](const nlohmann::json& data) {
+            nlohmann::json tagged = data;
+            tagged["taskId"] = taskId;
+            bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
+        };
         try {
             const nlohmann::json current = Snapshot();
             nlohmann::json installed =
@@ -190,11 +201,18 @@ void Commands::Register() {
                                             &flattenError)) {
                     installed["flattenError"] = voxel::WideToUtf8(flattenError);
                 }
+                // 再把游戏文件一次装完（库 / 资源 / natives），别等点启动才补
+                std::wstring ensureError;
+                installed["gameFilesReady"] =
+                    voxel::EnsureInstance(voxel::ResolveGameDir(current), current, installedId,
+                                          cancel.get(), progress, &ensureError);
+                if (!ensureError.empty()) installed["gameFilesError"] = voxel::WideToUtf8(ensureError);
             }
             reply.Ok(installed);
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
+        clearDownloadCancel(taskId);
     });
 
     // ---- Modrinth 内容：模组 / 资源包 / 光影包 ----
@@ -850,6 +868,37 @@ void Commands::Register() {
     bridge_->Register("game_cancel", [](const nlohmann::json&) {
         voxel::Launcher::Instance().Cancel();
         return voxel::Launcher::Instance().State();
+    });
+
+    // 版本下载：一次装完（jar / 库 / 资源 / natives），而不是等点启动才补。
+    bridge_->RegisterAsync("versions_install", [this, setDownloadCancel,
+                                               clearDownloadCancel](const nlohmann::json& args,
+                                                                    Reply reply) {
+        const std::string versionId = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(versionId)) {
+            reply.Fail("版本名非法");
+            return;
+        }
+        const std::string taskId = "install:" + versionId;
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        setDownloadCancel(taskId, cancel);
+        const nlohmann::json current = Snapshot();
+        const std::wstring gameDir = voxel::ResolveGameDir(current);
+        std::wstring error;
+        auto progress = [this, taskId](const nlohmann::json& data) {
+            nlohmann::json tagged = data;
+            tagged["taskId"] = taskId;
+            bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
+        };
+        const bool ok = voxel::EnsureInstance(gameDir, current, versionId, cancel.get(), progress,
+                                              &error);
+        clearDownloadCancel(taskId);
+        if (!ok) {
+            reply.Fail(cancel->load() ? "下载已取消"
+                                      : (error.empty() ? "安装失败" : voxel::WideToUtf8(error)));
+            return;
+        }
+        reply.Ok(nlohmann::json{{"ok", true}, {"id", versionId}});
     });
 
     bridge_->RegisterAsync("game_verify", [this, setDownloadCancel,

@@ -77,6 +77,12 @@ bool EnsureVersion(const ResolvedVersion& version, const nlohmann::json& setting
                    const std::wstring& gameDir, std::atomic<bool>* cancel,
                    const ProgressFn& progress, std::wstring* error, VersionPlan* outPlan);
 
+// 按版本名一次性装完：解析实例 → 写 json → 下载 jar/库/资源 → 解压 natives。
+// 安装页和整合包导入都用它，避免"安装时只写配置、启动时才补文件"。
+bool EnsureInstance(const std::wstring& gameDir, const nlohmann::json& settings,
+                    const std::string& id, std::atomic<bool>* cancel, const ProgressFn& progress,
+                    std::wstring* error);
+
 // 把实例改成自包含：合并后的完整清单落到自己的 json，客户端 jar 也复制/硬链一份，
 // 之后删父版本不再影响它。已经独立的实例直接返回 true。
 bool FlattenInstance(const std::wstring& gameDir, const nlohmann::json& settings,

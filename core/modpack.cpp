@@ -27,6 +27,19 @@ bool EndsWith(const std::string& text, const std::string& suffix) {
            text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+// 把一段下载的 0~100% 映射到整体进度的 [base, base+span]，
+// 免得整合包安装时进度条走完一遍又从头开始。
+ProgressFn ScaledProgress(const ProgressFn& sink, double base, double span) {
+    if (!sink) return nullptr;
+    return [sink, base, span](nlohmann::json data) {
+        if (data.contains("percent") && data["percent"].is_number()) {
+            const double percent = std::clamp(data["percent"].get<double>(), 0.0, 100.0);
+            data["percent"] = base + percent * span / 100.0;
+        }
+        sink(data);
+    };
+}
+
 std::string SanitizeId(std::string text) {
     for (char& ch : text) {
         if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' ||
@@ -242,6 +255,17 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
         FlattenInstance(gameDir, settings, id, &flattenError);
     }
 
+    // 安装期一次性把游戏本体装完（库、资源对象、natives），
+    // 不能等到点启动才从头下载：那样用户刚"装好"的整合包还得再等一遍。
+    // 这一段占整体进度 0~72%，后面的整合包文件用 72~96%。
+    {
+        std::wstring ensureError;
+        if (!EnsureInstance(gameDir, settings, id, cancel, ScaledProgress(progress, 0.0, 72.0),
+                            &ensureError)) {
+            throw std::runtime_error("游戏本体安装失败：" + WideToUtf8(ensureError));
+        }
+    }
+
     const std::wstring dir = InstanceDirOf(gameDir, id);
 
     // 按清单下载文件
@@ -287,7 +311,7 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
 
         if (progress) {
             progress(nlohmann::json{{"stage", "download"},
-                                    {"percent", total ? done * 100.0 / total : 0},
+                                    {"percent", 72.0 + (total ? done * 24.0 / total : 0)},
                                     {"fileName", path},
                                     {"finished", false}});
         }
@@ -313,7 +337,7 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
 
     // 覆盖目录：overrides 所有平台都要，client-overrides 只进客户端
     if (progress) {
-        progress(nlohmann::json{{"stage", "extract"}, {"percent", 0}, {"finished", false}});
+        progress(nlohmann::json{{"stage", "extract"}, {"percent", 97}, {"finished", false}});
     }
     for (const wchar_t* name : {L"overrides", L"client-overrides"}) {
         const std::wstring unpack = fs::Join(temp, L"overrides");

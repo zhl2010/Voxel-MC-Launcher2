@@ -302,6 +302,9 @@
     installLoader: function (payload) {
       return call('loader_install', { payload: payload })
     },
+    installVersion: function (versionId) {
+      return call('versions_install', { versionId: versionId })
+    },
     deleteVersion: function (versionId, cascade) {
       return call('versions_delete', { versionId: versionId, cascade: !!cascade })
     },

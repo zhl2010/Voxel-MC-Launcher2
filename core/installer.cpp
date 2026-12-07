@@ -974,6 +974,17 @@ bool EnsureVersion(const ResolvedVersion& version, const nlohmann::json& setting
     return true;
 }
 
+bool EnsureInstance(const std::wstring& gameDir, const nlohmann::json& settings,
+                    const std::string& id, std::atomic<bool>* cancel, const ProgressFn& progress,
+                    std::wstring* error) {
+    ResolvedVersion version = ResolveVersion(gameDir, settings, id, error);
+    if (version.id.empty() || version.manifest.is_null() || version.manifest.empty()) {
+        if (error && error->empty()) *error = L"无法解析实例 " + Utf8ToWide(id);
+        return false;
+    }
+    return EnsureVersion(version, settings, gameDir, cancel, progress, error, nullptr);
+}
+
 bool FlattenInstance(const std::wstring& gameDir, const nlohmann::json& settings,
                      const std::string& id, std::wstring* error) {
     const std::wstring versionsDir = fs::Join(gameDir, L"versions");
