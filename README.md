@@ -2,7 +2,7 @@
 
 一个用 **C++20 + WebView2** 实现的 Minecraft Java 版启动器，是旧 Electron 版 [Voxel-MC-Launcher](https://github.com/zhl2010/Voxel-MC-Launcher) 的原生重写。
 
-- **当前版本**：2.5.0
+- **当前版本**：2.5.1
 - **发布形态**：单个 `voxel-launcher.exe`，前端资源编译进 PE，运行时从内存应答
 - **支持架构**：x64 / x86
 - **运行环境**：Windows 10 1803+ / Windows 11 + Microsoft Edge WebView2 Runtime

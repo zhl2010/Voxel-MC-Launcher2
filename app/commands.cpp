@@ -45,7 +45,7 @@ nlohmann::json BuildAppInfo(const nlohmann::json& settings, Host& host) {
     const voxel::JavaInfo java = voxel::SelectJava(settings, gameDir, 0, nullptr);
 
     return nlohmann::json{
-        {"version", "2.5.0"},
+        {"version", "2.5.1"},
         {"emlVersion", "native"},
         {"electron", "—"},
         {"chrome", "—"},
