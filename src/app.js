@@ -1523,9 +1523,14 @@ function populateContentTargets() {
     const copy = document.createElement('div')
     copy.className = 'installed-text'
     const title = document.createElement('strong')
-    title.textContent = item.id
+    // 自定义名只在这个视图里生效：下载页永远显示官方版本号，
+    // 改了名要能在这里看见，否则改名等于没地方体现。
+    title.textContent = item.displayName || item.id
     const meta = document.createElement('span')
-    meta.textContent = versionIdentity(item) + isolationSuffix(item)
+    const identity = versionIdentity(item) + isolationSuffix(item)
+    meta.textContent = item.displayName
+      ? `${item.id} · ${identity}`
+      : identity
     copy.append(title, meta)
     main.append(icon, copy)
 
@@ -2000,12 +2005,15 @@ function updateVersionDetail() {
     dom.detailType.className = `type-pill ${meta.className}`
     dom.detailType.textContent = meta.label
   }
-  // 标题：有自定义显示名就用它，版本号作为副标题保留可辨识性
-  dom.detailVersion.textContent = version.displayName || version.id
-  renderDetailIcon(version)
-  renderIconPicker(version.icon || DEFAULT_VERSION_ICON)
+  // 下载页只展示"版本本身"：官方条目一律用官方版本号和默认图标，
+  // 本机改过的名字/图标只在「已安装」视图里体现。否则点 1.21 却看到自己起的
+  // JNTM 和一个自定义图标，会让人以为下错了东西。
+  const isLocal = Boolean(version.local)
+  dom.detailVersion.textContent = isLocal ? version.displayName || version.id : version.id
+  renderDetailIcon(isLocal ? version : { ...version, icon: '' })
+  renderIconPicker(isLocal ? version.icon || DEFAULT_VERSION_ICON : DEFAULT_VERSION_ICON)
   if (dom.detailDisplayName) {
-    dom.detailDisplayName.value = version.displayName || ''
+    dom.detailDisplayName.value = isLocal ? version.displayName || '' : ''
     delete dom.detailDisplayName.dataset.dirty
   }
   dom.detailInstalled.hidden = !version.installed
