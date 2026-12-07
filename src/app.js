@@ -1447,6 +1447,8 @@ function populateContentTargets() {
         state.settings.version = item.id
         updateHomeVersion()
         renderInstalledVersions()
+        // 下载列表里的「当前」标记也要跟着走，否则切完版本那边还停在旧的一行
+        renderVersionList()
         toast(`已切换到 ${item.id}`, 'success')
       } catch (error) {
         toast(error.message, 'error')
@@ -1758,8 +1760,15 @@ function renderVersionList() {
     main.append(title, subtitle)
 
     const badge = document.createElement('span')
-    badge.className = `type-badge ${meta.className}`
-    badge.textContent = meta.label
+    // 已安装的版本优先显示安装状态，别让人从一个小图标去猜
+    if (version.installed) {
+      badge.className = 'type-badge installed'
+      badge.textContent = '已安装'
+    } else {
+      badge.className = `type-badge ${meta.className}`
+      badge.textContent = meta.label
+    }
+    if (version.installed) button.classList.remove('not-installed')
 
     button.append(indicator, main, badge)
     fragment.append(button)

@@ -8844,6 +8844,11 @@ html[data-theme="light"] .loader-skeleton {
   border-color: var(--accent);
 }
 
+.type-badge.installed {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .loader-local-note {
   display: flex;
   grid-column: 1 / -1;
