@@ -1721,54 +1721,26 @@ function renderVersionList() {
     button.setAttribute('role', 'option')
     button.setAttribute('aria-selected', version.id === state.pendingVersion ? 'true' : 'false')
     if (version.id === state.pendingVersion) button.classList.add('selected')
-    if (version.id === state.settings.version) button.classList.add('current')
-    // 未安装的版本可以点开查看并下载，只是还不能被"使用"——
-    // 用右侧详情里的「下载此版本」把它装到本机。
-    if (!version.installed && !version.local) {
-      button.classList.add('not-installed')
-      button.title = '尚未安装，可点击右侧「下载此版本」安装'
-    }
 
-    // 已安装的版本在列表里显示图标（自选方块 / 自定义上传）；未安装的保留小圆点
-    let indicator
-    if (version.installed || version.local) {
-      indicator = document.createElement('span')
-      indicator.className = 'version-indicator version-indicator-icon'
-      if (version.icon === 'custom') {
-        indicator.innerHTML = '<img alt="" />'
-        applyCustomVersionIcon(indicator.querySelector('img'), version.id)
-      } else {
-        const iconKey = version.icon || DEFAULT_VERSION_ICON
-        indicator.innerHTML = IMAGE_ICONS[iconKey]
-          ? imageIconTag(iconKey)
-          : blockIconSvg(iconKey, 16)
-      }
-    } else {
-      indicator = document.createElement('span')
-      indicator.className = 'version-indicator'
-    }
+    // 下载页统一成"版本目录"样式：不区分装没装，方块占位、类型角标一致，
+    // 已安装状态和当前使用只在「已安装」视图里体现。
+    const indicator = document.createElement('span')
+    indicator.className = 'version-indicator'
 
     const main = document.createElement('span')
     main.className = 'version-item-main'
     const title = document.createElement('strong')
-    title.textContent = version.displayName || version.id
+    // 下载页只认版本号本身，自定义名称留给「已安装」视图
+    title.textContent = version.id
     const subtitle = document.createElement('span')
-    // 下载页只展示游戏版本本身：日期保留，"已安装"状态只在「已安装」视图里体现
     subtitle.textContent = [versionIdentity(version), formatDate(version.releaseTime)]
       .filter(Boolean)
       .join(' · ')
     main.append(title, subtitle)
 
     const badge = document.createElement('span')
-    // 已安装的版本优先显示安装状态，别让人从一个小图标去猜
-    if (version.installed) {
-      badge.className = 'type-badge installed'
-      badge.textContent = '已安装'
-    } else {
-      badge.className = `type-badge ${meta.className}`
-      badge.textContent = meta.label
-    }
-    if (version.installed) button.classList.remove('not-installed')
+    badge.className = `type-badge ${meta.className}`
+    badge.textContent = meta.label
 
     button.append(indicator, main, badge)
     fragment.append(button)
