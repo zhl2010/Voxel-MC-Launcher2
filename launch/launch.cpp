@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <cwctype>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -507,13 +508,36 @@ BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::js
     return built;
 }
 
-std::wstring MaskedCommand(const std::wstring& javaPath, const std::vector<std::wstring>& args) {
+// 看起来像 JWT 的字符串（正版 / 外置登录的 accessToken 都是这个形状）：
+// 三段 base64，以 ey 开头。老版本把令牌当位置参数传，靠 flag 名遮不住，只能按形状认。
+bool LooksLikeToken(const std::wstring& arg) {
+    if (arg.size() < 40 || arg.compare(0, 2, L"ey") != 0) return false;
+    int dots = 0;
+    for (const wchar_t ch : arg) {
+        if (ch == L'.') ++dots;
+        else if (!iswalnum(ch) && ch != L'-' && ch != L'_') return false;
+    }
+    return dots == 2;
+}
+
+std::wstring MaskedCommand(const std::wstring& javaPath, const std::vector<std::wstring>& args,
+                           const std::string& secret = std::string()) {
+    const std::wstring secretWide = Utf8ToWide(secret);
     std::wstring text = proc::Quote(javaPath);
     bool maskNext = false;
     for (const auto& arg : args) {
         if (maskNext) {
             text += L" **********";
             maskNext = false;
+            continue;
+        }
+        // 1) 值与账户令牌完全相同 2) 形如 JWT 3) 老版本的 "token:<jwt>:<uuid>"
+        if ((!secretWide.empty() && arg == secretWide) || LooksLikeToken(arg)) {
+            text += L" **********";
+            continue;
+        }
+        if (arg.rfind(L"token:", 0) == 0) {
+            text += L" token:**********:<uuid>";
             continue;
         }
         text += L" " + proc::Quote(arg);
@@ -884,7 +908,8 @@ void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json s
     }
 
     emitSession("log", nlohmann::json{{"level", "INFO"},
-                                      {"message", WideToUtf8(MaskedCommand(java.path, built.commandLine))},
+                                      {"message", WideToUtf8(MaskedCommand(java.path, built.commandLine,
+                                                                           account.accessToken))},
                                       {"time", NowIso()}});
 
     emitSession("phase", nlohmann::json{{"key", "launch"},
