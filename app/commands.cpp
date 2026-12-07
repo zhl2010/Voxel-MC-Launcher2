@@ -870,6 +870,13 @@ void Commands::Register() {
         return voxel::Launcher::Instance().State();
     });
 
+    // 关掉某个正在运行的游戏：启动中的中止流程，已跑起来的直接结束进程
+    bridge_->Register("game_close", [](const nlohmann::json& args) {
+        const int sessionId = args.value("sessionId", 0);
+        const bool ok = sessionId > 0 && voxel::Launcher::Instance().CancelSession(sessionId);
+        return nlohmann::json{{"ok", ok}, {"state", voxel::Launcher::Instance().State()}};
+    });
+
     // 版本下载：一次装完（jar / 库 / 资源 / natives），而不是等点启动才补。
     bridge_->RegisterAsync("versions_install", [this, setDownloadCancel,
                                                clearDownloadCancel](const nlohmann::json& args,

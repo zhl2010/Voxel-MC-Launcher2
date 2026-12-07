@@ -451,6 +451,9 @@
     minimizeWindow: function () {
       return call('window_minimize')
     },
+    closeGame: function (sessionId) {
+      return call('game_close', { sessionId: sessionId })
+    },
     toggleMaximizeWindow: function () {
       return call('window_toggle_maximize')
     },

@@ -5,12 +5,18 @@
 //     含未解析 ${...} 的条目整条丢弃（否则会变成 --quickPlayPath 这种空值）。
 //  2. 类路径只由启动器生成：清单里遗留的 -cp / -Djava.class.path 一律剥离。
 //  3. 老版本没有 -Djava.library.path，缺了就注入，否则 LWJGL 报 UnsatisfiedLinkError。
+//
+// 一个 Launcher 里可以同时跑多个会话：每次启动新建一个 Session，
+// 各自持有进程句柄、取消标记和日志线程，所以能同时开几个游戏。
 #pragma once
 
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,36 +30,50 @@ class Launcher {
   public:
     using EmitFn = std::function<void(const std::string& event, const nlohmann::json& payload)>;
 
+    struct Session {
+        int id = 0;
+        std::string status = "launching";  // launching / running / cancelling
+        std::string version;
+        std::string loader;
+        std::string name;
+        int64_t startedAt = 0;
+        uint32_t pid = 0;
+        std::atomic<bool> cancel{false};
+        platform::ProcessHandle process = platform::kInvalidProcess;
+        std::thread worker;
+    };
+
     static Launcher& Instance();
 
-    // 立即返回 launching 状态，真正的工作在后台线程里跑
+    // 立即返回，真正的启动在后台线程里跑；返回值里带 sessionId
     nlohmann::json Start(const nlohmann::json& settings, const Account& account,
                          const std::wstring& gameDir, EmitFn emit);
 
-    void Cancel();
+    void Cancel();  // 取消所有还在启动中的会话
+    // 结束指定会话：启动中的中止流程；已经跑起来的直接关掉游戏进程
+    bool CancelSession(int sessionId);
     nlohmann::json State();
     void Shutdown();
 
-    bool Busy();
+    bool Busy();  // 是否还有会话处于启动中
 
   private:
     Launcher() = default;
 
-    void Run(nlohmann::json settings, Account account, std::wstring gameDir, EmitFn emit);
-    void RunImpl(nlohmann::json settings, Account account, std::wstring gameDir, EmitFn emit);
-    void SetStatus(const std::string& status, const nlohmann::json& current);
+    void Run(std::shared_ptr<Session> session, nlohmann::json settings, Account account,
+             std::wstring gameDir, EmitFn emit);
+    void RunImpl(const std::shared_ptr<Session>& session, nlohmann::json settings, Account account,
+                 std::wstring gameDir, EmitFn emit);
+    void SetRunning(const std::shared_ptr<Session>& session, uint32_t pid);
+    void FinishSession(const std::shared_ptr<Session>& session);
     void EmitGame(const EmitFn& emit, const std::string& type, const nlohmann::json& data);
     void EmitState(const EmitFn& emit);
+    nlohmann::json SnapshotLocked();
 
     std::mutex mutex_;
-    // 串行化 Start：检查"是否已在跑"与 join 上一次 worker_ 必须原子地完成，
-    // 否则两次并发 game_launch 可能都通过检查，起两个 JVM。
-    std::mutex startMutex_;
-    std::atomic<bool> cancel_{false};
-    std::string status_ = "idle";
-    nlohmann::json current_ = nullptr;
+    std::map<int, std::shared_ptr<Session>> sessions_;
+    int nextId_ = 1;
     nlohmann::json accountJson_ = nullptr;
-    platform::ProcessHandle process_ = platform::kInvalidProcess;    std::thread worker_;
 };
 
 }  // namespace voxel

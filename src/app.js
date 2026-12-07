@@ -277,8 +277,12 @@ const state = {
     crashed: false,
     error: '',
     hudCollapsed: false,
-    cancelReady: false
+    cancelReady: false,
+    // 当前界面在跟踪哪个会话（后端起多个游戏时，HUD 只显示自己发起的那个）
+    sessionId: null
   },
+  // 正在运行的游戏会话列表，来自后端 state 事件的 sessions
+  runningGames: [],
   logs: [],
   hudTimer: null,
   // 下载任务清单：key = taskId（verify:<版本> / mod:<项目> / launch）
@@ -423,7 +427,7 @@ function cacheDom() {
     'heroInstanceChip', 'heroVersion', 'heroLoader', 'changeVersion', 'launchStateLabel',
     'accountCard', 'homeAvatar', 'homeAccountName', 'homeAccountType',
     'homeJavaMode', 'homeMemory', 'openGameFolder',
-    'launchButton', 'launchButtonLabel', 'launchButtonSub', 'launchHint', 'cancelLaunch',
+    'launchButton', 'launchButtonLabel', 'launchButtonSub', 'launchHint', 'cancelLaunch', 'runningGames',
     'runtimeMemoryValue', 'runtimeMemoryText', 'runtimeJava', 'runtimeInstalled',
     'quickVersions', 'versionsRefresh', 'versionSearch', 'versionCount', 'versionList',
     'loadMoreVersions', 'detailType', 'detailVersion', 'detailInstalled', 'detailDate',
@@ -1223,8 +1227,9 @@ function subscribeGameEvents() {
       // 只有真正在启动游戏时才去改"启动"相关的全局状态。
       // 以前不分流，装完整合包后左侧栏会一直停在"下载游戏文件 / 获取文件"。
       if (data && data.taskId) {
-        applyProgressToTask(data.taskId, data)
-        if (data.taskId === 'launch') handleGameProgress(data)
+        const taskId = String(data.taskId).startsWith('launch') ? 'launch' : data.taskId
+        applyProgressToTask(taskId, data)
+        if (taskId === 'launch') handleGameProgress(data)
       } else if (state.launch.status === 'launching') {
         handleGameProgress(data)
       }
@@ -3268,7 +3273,9 @@ function updateLaunchAvailability() {
   if (!state.settings) return
   const status = state.launch.status
   const cancelling = status === 'cancelling'
-  const active = status === 'launching' || status === 'running' || cancelling
+  // 只有"正在启动/正在取消"才锁按钮：游戏跑起来之后按钮还原成「开始游戏」，
+  // 这样能直接再开一个（多个游戏可以同时运行）。
+  const active = status === 'launching' || cancelling
   const canCancel =
     (status === 'launching' && state.launch.cancelReady) || status === 'cancelling'
 
@@ -3280,27 +3287,26 @@ function updateLaunchAvailability() {
   dom.hudCancel.disabled = cancelling
   dom.hudCancel.textContent = cancelling ? '正在取消…' : '取消启动'
 
+  const runningCount = (state.runningGames || []).length
   dom.launchStateLabel.textContent = cancelling
     ? '取消中'
-    : status === 'running'
-      ? '运行中'
-      : status === 'launching'
-        ? '启动中'
+    : status === 'launching'
+      ? '启动中'
+      : runningCount > 0
+        ? `运行中 ${runningCount}`
         : '待命'
   dom.launchButtonLabel.textContent = cancelling
     ? '正在取消…'
-    : status === 'running'
-      ? '游戏运行中'
-      : status === 'launching'
-        ? '正在启动…'
-        : '开始游戏'
+    : status === 'launching'
+      ? '正在启动…'
+      : '开始游戏'
 
-  if (status === 'running') {
-    dom.launchHint.textContent = '游戏进程运行中，关闭启动器不会结束游戏。'
-  } else if (status === 'launching') {
+  if (status === 'launching') {
     dom.launchHint.textContent = '正在准备游戏文件，可以点击下方按钮取消启动。'
   } else if (cancelling) {
     dom.launchHint.textContent = '正在停止下载和启动流程，请稍候。'
+  } else if (runningCount > 0) {
+    dom.launchHint.textContent = `已有 ${runningCount} 个游戏在运行，可以再启动一个；下面的列表里能直接关掉它们。`
   } else if (!state.account) {
     dom.launchHint.textContent = '登录账户后即可开始游戏。'
   } else {
@@ -3329,11 +3335,8 @@ async function handleCancelLaunch() {
 }
 
 async function handleLaunch() {
-  if (
-    state.launch.status === 'launching' ||
-    state.launch.status === 'running' ||
-    state.launch.status === 'cancelling'
-  ) {
+  // 已经跑着的游戏不再挡住启动按钮：可以同时开多个
+  if (state.launch.status === 'launching' || state.launch.status === 'cancelling') {
     return
   }
   if (!state.account) {
@@ -3354,6 +3357,7 @@ async function handleLaunch() {
   state.launch.step = 0
   state.launch.percent = 0
   state.launch.indeterminate = true
+  state.launch.sessionId = null
   updateLaunchAvailability()
   setSideState('busy', '正在启动', `${state.settings.version} · ${loaderDisplay(state.settings.loader)}`, 3)
   resetHud()
@@ -3361,7 +3365,8 @@ async function handleLaunch() {
   setHudPhase(0, '正在准备启动', `${state.settings.version} · ${loaderDisplay(state.settings.loader)}`, true)
 
   try {
-    await invoke(api.launch())
+    const result = await invoke(api.launch())
+    if (result?.sessionId) state.launch.sessionId = result.sessionId
   } catch (error) {
     state.launch.status = 'idle'
     updateLaunchAvailability()
@@ -3688,9 +3693,11 @@ function renderAccount() {
 }
 
 function updateTitlebarStatus() {
-  if (state.launch.status === 'running') {
+  const runningCount = (state.runningGames || []).length
+  if (runningCount > 0 && state.launch.status !== 'launching') {
     dom.tbStatusDot.className = 'status-dot busy'
-    dom.tbStatusText.textContent = '游戏运行中'
+    dom.tbStatusText.textContent =
+      runningCount > 1 ? `游戏运行中（${runningCount}）` : '游戏运行中'
     return
   }
   if (state.launch.status === 'launching') {
@@ -4216,19 +4223,34 @@ function hashString(value) {
 
 function handleGameState(data) {
   if (!data) return
-  if (state.launch.status !== 'idle' && data.status === 'idle') {
-    // The terminal events carry richer information; just sync the state machine here.
+  const sessions = Array.isArray(data.sessions) ? data.sessions : []
+  state.runningGames = sessions
+  renderRunningGames()
+
+  // 只跟踪自己发起的那一个会话；其它会话在前端只体现为"列表里有几个游戏在跑"
+  let mine = state.launch.sessionId
+    ? sessions.find((item) => item.sessionId === state.launch.sessionId)
+    : null
+  // 事件可能比 game_launch 的返回值先到：这时认领一个刚进入 launching 的会话
+  if (!mine && state.launch.status === 'launching') {
+    mine = sessions.find((item) => item.status === 'launching')
+    if (mine) state.launch.sessionId = mine.sessionId
   }
-  state.launch.status = data.status || 'idle'
-  state.launch.cancelReady = state.launch.status === 'launching' || state.launch.status === 'cancelling'
+  const wasRunning = state.launch.status === 'running'
+  state.launch.status = mine ? mine.status || 'launching' : 'idle'
+  state.launch.cancelReady =
+    state.launch.status === 'launching' || state.launch.status === 'cancelling'
   updateLaunchAvailability()
   updateTitlebarStatus()
 
-  if (state.launch.status === 'running') {
+  if (mine && state.launch.status === 'running' && !wasRunning) {
     state.launch.step = 4
-    setSideState('success', '游戏运行中', state.settings.version, 100)
     markHudRunning()
     finishDownloadTask('launch', 'done')
+  }
+  if (sessions.length > 0) {
+    const names = sessions.map((item) => item.name || item.id).join('、')
+    setSideState('success', '游戏运行中', names, 100)
   } else if (state.launch.status === 'launching') {
     setSideState('busy', '正在启动', state.settings.version, 5)
   } else if (state.launch.status === 'cancelling') {
@@ -4238,8 +4260,62 @@ function handleGameState(data) {
   }
 }
 
+/* 正在运行的游戏列表（可以同时开多个） */
+function renderRunningGames() {
+  const box = dom.runningGames
+  if (!box) return
+  const list = state.runningGames || []
+  box.replaceChildren()
+  box.hidden = list.length === 0
+  if (!list.length) return
+
+  for (const game of list) {
+    const row = document.createElement('div')
+    row.className = 'running-game'
+
+    const info = document.createElement('div')
+    info.className = 'running-game-info'
+    const name = document.createElement('span')
+    name.className = 'running-game-name'
+    name.textContent = game.name || game.id || '游戏'
+    const meta = document.createElement('span')
+    meta.className = 'running-game-meta'
+    const parts = [
+      game.status === 'launching' ? '启动中' : '运行中',
+      loaderDisplay(game.loader || 'vanilla')
+    ]
+    if (game.pid) parts.push(`PID ${game.pid}`)
+    meta.textContent = parts.filter(Boolean).join(' · ')
+    info.append(name, meta)
+
+    const close = document.createElement('button')
+    close.className = 'ghost-btn small running-game-close'
+    close.type = 'button'
+    close.textContent = game.status === 'launching' ? '取消' : '关闭'
+    close.onclick = () => closeRunningGame(game)
+
+    row.append(info, close)
+    box.append(row)
+  }
+}
+
+async function closeRunningGame(game) {
+  if (!game || !game.sessionId) return
+  try {
+    const result = await invoke(api.closeGame(game.sessionId))
+    if (!result?.ok) toast('这个游戏已经不在运行了', 'info')
+    if (game.sessionId === state.launch.sessionId && game.status === 'launching') {
+      state.launch.status = 'cancelling'
+      updateLaunchAvailability()
+    }
+  } catch (error) {
+    toast(`关闭失败：${error.message}`, 'error')
+  }
+}
+
 function handleGamePhase(data) {
   if (!data || state.launch.status === 'cancelling') return
+  if (data.sessionId && state.launch.sessionId && data.sessionId !== state.launch.sessionId) return
   state.launch.step = Number(data.step) || 0
   const indeterminate = !data.done && data.key !== 'download'
   setHudPhase(data.step, data.label || '正在处理', data.detail || '', indeterminate)
@@ -4259,6 +4335,7 @@ function handleGamePhase(data) {
 
 function handleGameProgress(data) {
   if (!data || state.launch.status === 'cancelling') return
+  if (data.sessionId && state.launch.sessionId && data.sessionId !== state.launch.sessionId) return
   if (data.stage === 'download') {
     if (data.finished) {
       setHudProgress(100, false, '游戏文件下载完成', '', '')
@@ -4299,9 +4376,15 @@ function handleGameCancelled(data) {
 }
 
 function handleGameError(data) {
+  if (data?.sessionId && state.launch.sessionId && data.sessionId !== state.launch.sessionId) {
+    // 其它会话的启动失败不该把界面切到失败态，列表会自己更新
+    if (data?.message) toast(data.message, 'error')
+    return
+  }
   state.launch.status = 'idle'
   state.launch.error = data?.message || '启动失败'
   state.launch.indeterminate = false
+  state.launch.sessionId = null
   updateLaunchAvailability()
   showHudError(state.launch.error)
   setSideState('error', '启动失败', state.launch.error, 0)
@@ -4320,14 +4403,34 @@ function handleGameCrash(data) {
 
 function handleGameClosed(data) {
   const code = data?.code
+  const sid = data?.sessionId
+  if (sid) {
+    state.runningGames = (state.runningGames || []).filter((item) => item.sessionId !== sid)
+    renderRunningGames()
+  }
+  const isMine = !sid || !state.launch.sessionId || sid === state.launch.sessionId
+  if (!isMine) {
+    // 只是别的游戏退出了：不动当前会话的界面
+    if (!state.runningGames.length && state.launch.status === 'idle') {
+      setSideState('idle', '准备就绪', '等待开始新的冒险', 0)
+    }
+    loadVersions(false).catch(() => {})
+    return
+  }
   const wasCrashed = state.launch.crashed
   state.launch.status = 'idle'
+  state.launch.sessionId = null
   state.launch.percent = 100
   state.launch.indeterminate = false
   updateLaunchAvailability()
   updateTitlebarStatus()
-  setSideState('idle', '准备就绪', '等待开始新的冒险', 0)
   finishDownloadTask('launch', 'done')
+  if (state.runningGames.length) {
+    setSideState('success', '游戏运行中',
+      state.runningGames.map((item) => item.name || item.id).join('、'), 100)
+  } else {
+    setSideState('idle', '准备就绪', '等待开始新的冒险', 0)
+  }
 
   if (!wasCrashed) {
     if (code === 0 || code === null) {

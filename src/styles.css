@@ -9632,3 +9632,52 @@ html[data-theme="light"] .directory-row .text-btn:hover {
 .version-item.not-installed:hover {
   opacity: 1;
 }
+
+/* 正在运行的游戏列表：可以同时开多个，每行单独关掉 */
+.running-games {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.running-game {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.running-game-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.running-game-name {
+  font-weight: 600;
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.running-game-meta {
+  font-family: var(--mono);
+  font-size: 0.5625rem;
+  color: var(--muted-2);
+}
+
+.running-game-close {
+  flex: none;
+}
+
+html[data-theme="light"] .running-game {
+  border-color: #c8ccc4;
+  background: #f1f2ed;
+}

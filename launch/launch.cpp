@@ -250,6 +250,14 @@ std::wstring LogFile() {
     return fs::Join(dir, L"latest.log");
 }
 
+// 每个会话一份日志：同时开两个游戏时各自写各自的文件，不会互相覆盖
+std::wstring SessionLogFile(int sessionId) {
+    const std::wstring dir = fs::Join(UserDataDir(), L"logs");
+    fs::EnsureDir(dir);
+    if (sessionId <= 1) return fs::Join(dir, L"latest.log");
+    return fs::Join(dir, L"latest-" + std::to_wstring(sessionId) + L".log");
+}
+
 struct BuiltArguments {
     std::vector<std::wstring> commandLine;
     std::vector<std::wstring> classpath;
@@ -516,16 +524,32 @@ std::wstring MaskedCommand(const std::wstring& javaPath, const std::vector<std::
 }
 
 }  // namespace
-
 Launcher& Launcher::Instance() {
     static Launcher launcher;
     return launcher;
 }
 
-void Launcher::SetStatus(const std::string& status, const nlohmann::json& current) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    status_ = status;
-    current_ = current;
+nlohmann::json Launcher::SnapshotLocked() {
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto& entry : sessions_) {
+        const auto& session = entry.second;
+        if (session->status == "idle") continue;
+        list.push_back(nlohmann::json{{"sessionId", session->id},
+                                      {"id", session->version},
+                                      {"name", session->name},
+                                      {"loader", session->loader},
+                                      {"status", session->status},
+                                      {"pid", session->pid},
+                                      {"startedAt", session->startedAt}});
+    }
+    const std::string aggregate = list.empty() ? "idle" : "running";
+    bool launching = false;
+    for (const auto& item : list) {
+        if (item.value("status", std::string()) == "launching") launching = true;
+    }
+    return nlohmann::json{{"status", launching ? "launching" : aggregate},
+                          {"sessions", list},
+                          {"account", accountJson_}};
 }
 
 void Launcher::EmitGame(const EmitFn& emit, const std::string& type, const nlohmann::json& data) {
@@ -538,19 +562,22 @@ void Launcher::EmitState(const EmitFn& emit) {
     nlohmann::json state;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        state = nlohmann::json{{"status", status_}, {"current", current_}, {"account", accountJson_}};
+        state = SnapshotLocked();
     }
     EmitGame(emit, "state", state);
 }
 
 bool Launcher::Busy() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return status_ != "idle";
+    for (const auto& entry : sessions_) {
+        if (entry.second->status == "launching" || entry.second->status == "cancelling") return true;
+    }
+    return false;
 }
 
 nlohmann::json Launcher::State() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return nlohmann::json{{"status", status_}, {"current", current_}, {"account", accountJson_}};
+    return SnapshotLocked();
 }
 
 nlohmann::json Launcher::Start(const nlohmann::json& settings, const Account& account,
@@ -559,81 +586,142 @@ nlohmann::json Launcher::Start(const nlohmann::json& settings, const Account& ac
     const std::string versionId = settings.value("version", std::string());
     if (versionId.empty()) throw std::runtime_error("请先选择一个 Minecraft 版本");
 
-    // 整个 Start 串行化：检查状态、回收上一次线程、置位 launching 三者必须原子完成，
-    // 否则两个并发调用都能看到 idle 而各自拉起一个 JVM。
-    std::lock_guard<std::mutex> startLock(startMutex_);
-
+    // 先把已经结束的会话回收掉：它们的 worker 线程退出后没人 join 会一直占着句柄
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (status_ != "idle") throw std::runtime_error("游戏已在启动或运行中");
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            if (it->second->status == "idle" && !it->second->worker.joinable()) {
+                it = sessions_.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 
-    if (worker_.joinable()) worker_.join();  // 上一次已经结束，回收线程
-
-    cancel_ = false;
+    auto session = std::make_shared<Session>();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        status_ = "launching";
-        current_ = nlohmann::json{{"id", versionId},
-                                  {"loader", settings.value("loader", std::string("vanilla"))}};
+        session->id = nextId_++;
+        session->version = versionId;
+        session->loader = settings.value("loader", std::string("vanilla"));
+        session->name = versionId;
+        session->startedAt = std::chrono::duration_cast<std::chrono::seconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count();
         accountJson_ = account.ToJson();
+        sessions_[session->id] = session;
     }
-    worker_ = std::thread(&Launcher::Run, this, settings, account, gameDir, emit);
-    return State();
+    session->worker = std::thread(&Launcher::Run, this, session, settings, account, gameDir, emit);
+    return nlohmann::json{{"ok", true}, {"sessionId", session->id}, {"status", "launching"}};
 }
 
 void Launcher::Cancel() {
-    cancel_ = true;
+    std::vector<std::shared_ptr<Session>> targets;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (status_ == "launching" || status_ == "running") status_ = "cancelling";
+        for (auto& entry : sessions_) {
+            if (entry.second->status == "launching" || entry.second->status == "cancelling") {
+                targets.push_back(entry.second);
+            }
+        }
     }
-    // 已经拉起 java 时直接结束进程；还没拉起就靠 Run 里的 cancel_ 检查退出
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (process_) {
-        platform::TerminateProcessHandle(process_);
+    for (const auto& session : targets) {
+        session->cancel = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (session->status == "launching") session->status = "cancelling";
+        }
     }
+}
+
+bool Launcher::CancelSession(int sessionId) {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) return false;
+        session = it->second;
+    }
+    session->cancel = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (session->status == "launching") session->status = "cancelling";
+    }
+    // 进程已经拉起来就直接结束它；还在启动阶段的话，Run 里的 cancel 检查会让流程退出
+    if (session->process) {
+        platform::TerminateProcessHandle(session->process);
+    }
+    return true;
 }
 
 void Launcher::Shutdown() {
-    Cancel();
-    if (worker_.joinable()) worker_.join();
+    std::vector<std::shared_ptr<Session>> all;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& entry : sessions_) all.push_back(entry.second);
+    }
+    for (const auto& session : all) {
+        session->cancel = true;
+        if (session->process) platform::TerminateProcessHandle(session->process);
+        if (session->worker.joinable()) session->worker.join();
+    }
 }
 
-void Launcher::Run(nlohmann::json settings, Account account, std::wstring gameDir, EmitFn emit) {
+void Launcher::SetRunning(const std::shared_ptr<Session>& session, uint32_t pid) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    session->status = "running";
+    session->pid = pid;
+}
+
+void Launcher::FinishSession(const std::shared_ptr<Session>& session) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    session->status = "idle";
+    session->pid = 0;
+    session->process = platform::kInvalidProcess;
+}
+
+void Launcher::Run(std::shared_ptr<Session> session, nlohmann::json settings, Account account,
+                   std::wstring gameDir, EmitFn emit) {
     // 启动链路里全是外部输入（配置、版本 JSON、清单、Java 探测），任何一处抛异常
-    // 都不能把整个启动器带崩：捕获后统一报错并回到 idle。
+    // 都不能把整个启动器带崩：捕获后统一报错，并且只结束这一个会话。
     try {
-        RunImpl(std::move(settings), std::move(account), std::move(gameDir), std::move(emit));
+        RunImpl(session, std::move(settings), std::move(account), std::move(gameDir), emit);
     } catch (const std::exception& error) {
-        SetStatus("idle", nullptr);
+        FinishSession(session);
         EmitGame(emit, "error",
-                 nlohmann::json{{"message", std::string("启动失败：") + error.what()}});
+                 nlohmann::json{{"sessionId", session->id},
+                                {"message", std::string("启动失败：") + error.what()}});
         EmitState(emit);
     } catch (...) {
-        SetStatus("idle", nullptr);
-        EmitGame(emit, "error", nlohmann::json{{"message", "启动失败：未知错误"}});
+        FinishSession(session);
+        EmitGame(emit, "error",
+                 nlohmann::json{{"sessionId", session->id}, {"message", "启动失败：未知错误"}});
         EmitState(emit);
     }
 }
 
-void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring gameDir,
-                       EmitFn emit) {
+void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json settings,
+                       Account account, std::wstring gameDir, EmitFn emit) {
+    const int sid = session->id;
+    auto emitSession = [&](const std::string& type, nlohmann::json data) {
+        data["sessionId"] = sid;
+        EmitGame(emit, type, data);
+    };
     auto finishIdle = [&]() {
-        SetStatus("idle", nullptr);
+        FinishSession(session);
         EmitState(emit);
     };
     auto fail = [&](const std::wstring& message) {
-        EmitGame(emit, "error", nlohmann::json{{"message", WideToUtf8(message)}});
+        emitSession("error", nlohmann::json{{"message", WideToUtf8(message)}});
         finishIdle();
     };
 
     EmitState(emit);
-    EmitGame(emit, "phase", nlohmann::json{{"key", "prepare"},
-                                           {"step", 0},
-                                           {"label", "正在准备启动"},
-                                           {"detail", settings.value("version", std::string())},
-                                           {"done", false}});
+    emitSession("phase", nlohmann::json{{"key", "prepare"},
+                                        {"step", 0},
+                                        {"label", "正在准备启动"},
+                                        {"detail", settings.value("version", std::string())},
+                                        {"done", false}});
 
     const std::string versionId = settings.value("version", std::string());
     std::wstring error;
@@ -642,8 +730,9 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
         fail(error.empty() ? L"版本解析失败" : error);
         return;
     }
-    if (cancel_.load()) {
-        EmitGame(emit, "cancelled", nlohmann::json::object());
+    session->name = version.id;
+    if (session->cancel.load()) {
+        emitSession("cancelled", nlohmann::json::object());
         finishIdle();
         return;
     }
@@ -657,46 +746,48 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
     // 启动前写入中文界面与跳过无障碍引导（可在设置里关闭）
     if (settings.value("gameChinese", true)) ApplyChineseDefaults(runtimeDir);
 
-    EmitGame(emit, "phase", nlohmann::json{{"key", "download"},
-                                           {"step", 1},
-                                           {"label", "正在检查游戏文件"},
-                                           {"detail", version.id},
-                                           {"done", false}});
+    emitSession("phase", nlohmann::json{{"key", "download"},
+                                        {"step", 1},
+                                        {"label", "正在检查游戏文件"},
+                                        {"detail", version.id},
+                                        {"done", false}});
 
     VersionPlan plan;
+    const std::string launchTaskId = "launch:" + std::to_string(sid);
     const bool installed =
-        EnsureVersion(version, settings, gameDir, &cancel_,
+        EnsureVersion(version, settings, gameDir, &session->cancel,
                       [&](const nlohmann::json& data) {
                           nlohmann::json tagged = data;
-                          tagged["taskId"] = "launch";
+                          tagged["taskId"] = launchTaskId;
+                          tagged["sessionId"] = sid;
                           EmitGame(emit, "progress", tagged);
                       },
                       &error, &plan);
     for (const auto& note : plan.notes) {
-        EmitGame(emit, "log", nlohmann::json{{"level", "WARN"},
-                                             {"message", WideToUtf8(note)},
-                                             {"time", NowIso()}});
+        emitSession("log", nlohmann::json{{"level", "WARN"},
+                                          {"message", WideToUtf8(note)},
+                                          {"time", NowIso()}});
     }
     if (!installed) {
-        if (cancel_.load()) {
-            EmitGame(emit, "cancelled", nlohmann::json::object());
+        if (session->cancel.load()) {
+            emitSession("cancelled", nlohmann::json::object());
             finishIdle();
         } else {
             fail(error.empty() ? L"游戏文件不完整" : error);
         }
         return;
     }
-    if (cancel_.load()) {
-        EmitGame(emit, "cancelled", nlohmann::json::object());
+    if (session->cancel.load()) {
+        emitSession("cancelled", nlohmann::json::object());
         finishIdle();
         return;
     }
 
-    EmitGame(emit, "phase", nlohmann::json{{"key", "install"},
-                                           {"step", 2},
-                                           {"label", "正在准备运行环境"},
-                                           {"detail", "匹配 Java 运行时"},
-                                           {"done", false}});
+    emitSession("phase", nlohmann::json{{"key", "install"},
+                                        {"step", 2},
+                                        {"label", "正在准备运行环境"},
+                                        {"detail", "匹配 Java 运行时"},
+                                        {"done", false}});
 
     std::wstring javaError;
     JavaInfo java = SelectJava(settings, gameDir, version.javaMajor, &javaError);
@@ -704,17 +795,17 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
         fail(javaError.empty() ? L"未找到可用的 Java" : javaError);
         return;
     }
-    EmitGame(emit, "log", nlohmann::json{
-                              {"level", "INFO"},
-                              {"message", "使用 Java：" + WideToUtf8(java.path) +
-                                              (java.version.empty() ? "" : "（" + WideToUtf8(java.version) + "）")},
-                              {"time", NowIso()}});
+    emitSession("log", nlohmann::json{
+                           {"level", "INFO"},
+                           {"message", "使用 Java：" + WideToUtf8(java.path) +
+                                           (java.version.empty() ? "" : "（" + WideToUtf8(java.version) + "）")},
+                           {"time", NowIso()}});
 
     BuiltArguments built = BuildArguments(version, settings, account, gameDir, runtimeDir);
     for (const auto& note : built.notes) {
-        EmitGame(emit, "log", nlohmann::json{{"level", "WARN"},
-                                             {"message", WideToUtf8(note)},
-                                             {"time", NowIso()}});
+        emitSession("log", nlohmann::json{{"level", "WARN"},
+                                          {"message", WideToUtf8(note)},
+                                          {"time", NowIso()}});
     }
     if (!built.error.empty()) {
         fail(built.error);
@@ -731,8 +822,9 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
             fail(L"启动命令过长，请减少模组数量或改用 Java 9 以上版本");
             return;
         }
-        argFile = fs::Join(fs::TempDir(),
-                           L"voxel-args-" + std::to_wstring(platform::CurrentProcessId()) + L".txt");
+        argFile = fs::Join(fs::TempDir(), L"voxel-args-" +
+                                              std::to_wstring(platform::CurrentProcessId()) + L"-" +
+                                              std::to_wstring(sid) + L".txt");
         std::ostringstream content;
         for (const auto& arg : built.commandLine) {
 #ifdef _WIN32
@@ -758,18 +850,18 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
         commandLine = proc::Quote(java.path) + L" @" + proc::Quote(argFile);
     }
 
-    EmitGame(emit, "log", nlohmann::json{{"level", "INFO"},
-                                         {"message", WideToUtf8(MaskedCommand(java.path, built.commandLine))},
-                                         {"time", NowIso()}});
+    emitSession("log", nlohmann::json{{"level", "INFO"},
+                                      {"message", WideToUtf8(MaskedCommand(java.path, built.commandLine))},
+                                      {"time", NowIso()}});
 
-    EmitGame(emit, "phase", nlohmann::json{{"key", "launch"},
-                                           {"step", 3},
-                                           {"label", "正在启动游戏"},
-                                           {"detail", version.id},
-                                           {"done", false}});
+    emitSession("phase", nlohmann::json{{"key", "launch"},
+                                        {"step", 3},
+                                        {"label", "正在启动游戏"},
+                                        {"detail", version.id},
+                                        {"done", false}});
 
-    if (cancel_.load()) {
-        EmitGame(emit, "cancelled", nlohmann::json::object());
+    if (session->cancel.load()) {
+        emitSession("cancelled", nlohmann::json::object());
         finishIdle();
         return;
     }
@@ -786,26 +878,23 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        process_ = child.process;
-        status_ = "running";
-        current_ = nlohmann::json{{"id", version.id},
-                                  {"loader", settings.value("loader", std::string("vanilla"))},
-                                  {"pid", child.pid}};
+        session->process = child.process;
     }
+    SetRunning(session, child.pid);
     EmitState(emit);
-    EmitGame(emit, "phase", nlohmann::json{{"key", "launch"},
-                                           {"step", 3},
-                                           {"label", "游戏已启动"},
-                                           {"detail", version.id},
-                                           {"done", true}});
+    emitSession("phase", nlohmann::json{{"key", "launch"},
+                                        {"step", 3},
+                                        {"label", "游戏已启动"},
+                                        {"detail", version.id},
+                                        {"done", true}});
 
-    std::ofstream logStream(fs::ToPath(LogFile()), std::ios::binary | std::ios::trunc);
+    std::ofstream logStream(fs::ToPath(SessionLogFile(sid)), std::ios::binary | std::ios::trunc);
     // unitbuf：日志及时落盘。默认全缓冲时游戏输出几十行才 flush 一次，
     // 一旦游戏崩溃，最后一段日志会丢在缓冲区里。
     logStream << std::unitbuf;
     auto writeLog = [&](const std::string& line, const std::string& level) {
         const std::string iso = NowIso();
-        EmitGame(emit, "log", nlohmann::json{{"level", level}, {"message", line}, {"time", iso}});
+        emitSession("log", nlohmann::json{{"level", level}, {"message", line}, {"time", iso}});
         if (logStream) logStream << "[" << iso << "] [" << level << "] " << line << "\r\n";
     };
 
@@ -850,13 +939,13 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        process_ = platform::kInvalidProcess;
+        session->process = platform::kInvalidProcess;
     }
     platform::CloseProcess(child);
     if (!argFile.empty()) fs::DeleteTree(argFile);
 
-    if (cancel_.load()) {
-        EmitGame(emit, "cancelled", nlohmann::json::object());
+    if (session->cancel.load()) {
+        emitSession("cancelled", nlohmann::json::object());
         finishIdle();
         return;
     }
@@ -865,19 +954,19 @@ void Launcher::RunImpl(nlohmann::json settings, Account account, std::wstring ga
     const int code = waitTimedOut ? 259 : exitCode;
     if (code == 259) {
         // 等了 5 秒还没退：进程多半还挂着（用户在游戏里），如实说明而不是报崩溃
-        EmitGame(emit, "log", nlohmann::json{{"level", "INFO"},
-                                             {"message", "游戏仍在运行，启动器不再等待其退出"},
-                                             {"time", NowIso()}});
-        EmitGame(emit, "closed", nlohmann::json{{"code", code}});
+        emitSession("log", nlohmann::json{{"level", "INFO"},
+                                          {"message", "游戏仍在运行，启动器不再等待其退出"},
+                                          {"time", NowIso()}});
+        emitSession("closed", nlohmann::json{{"code", code}});
         finishIdle();
         return;
     }
     if (code != 0) {
-        EmitGame(emit, "crash", nlohmann::json{{"code", code},
-                                               {"message", "游戏进程异常退出（代码 " +
-                                                               std::to_string(code) + "）"}});
+        emitSession("crash", nlohmann::json{{"code", code},
+                                            {"message", "游戏进程异常退出（代码 " +
+                                                            std::to_string(code) + "）"}});
     }
-    EmitGame(emit, "closed", nlohmann::json{{"code", code}});
+    emitSession("closed", nlohmann::json{{"code", code}});
     finishIdle();
 }
 
