@@ -22,20 +22,13 @@ std::string OnlineFaceDataUrl(const nlohmann::json& settings, const Account& acc
 // 取得整张皮肤 PNG（data URL），用于将来做换肤预览；取不到返回空串。
 std::string OnlineSkinDataUrl(const nlohmann::json& settings, const Account& account);
 
-// 把账户上传的本地皮肤铺进实例，让游戏里真的能看见。
+// 零依赖方案：把皮肤做成一资源包，直接替换游戏内置的那几套默认皮肤贴图，
+// 再把它写进 options.txt 的资源包列表。原版版本也能看见，不需要任何模组。
 //
-// 游戏本身不会读启动器的 skins 目录，这里落到通用皮肤补丁（CustomSkinLoader）
-// 约定的位置：<runtimeDir>/CustomSkinLoader/LocalSkin/skins/<玩家名>.png。
-// 补丁模组由调用方负责安装；没装补丁时这一步只是写文件，不会报错。
-// 返回 true 表示账户有自定义皮肤并且已铺好；false 表示没有自定义皮肤
-// （同时会把上一次留下的文件清掉，免得换账户后还显示别人的皮肤）。
-bool PrepareGameSkin(const std::wstring& runtimeDir, const Account& account);
-
-// 版本实例对应的原版版本号（loader 版本取 json 里的 inheritsFrom）。
-// 用于给补丁模组挑一个适配当前版本的构建；取不到时返回 versionId 本身。
-std::string BaseGameVersion(const std::wstring& gameDir, const std::string& versionId);
-
-// 本地皮肤模组在 Modrinth 上的项目 ID（CustomSkinLoader）。
-inline constexpr const char* kSkinModProjectId = "idMHQ4n2";
+// 代价（与 PCL 那套换贴图一样）：只在本机屏幕生效，联机时别人看你还是默认皮肤，
+// 而且同一套贴图会被所有"没设皮肤"的玩家共用。
+// 返回 true 表示资源包已铺好；false 表示当前账户没有自定义皮肤（同时会撤掉旧包）。
+bool WriteLocalSkinPack(const std::wstring& runtimeDir, const std::wstring& gameDir,
+                        const std::string& versionId, const Account& account);
 
 }  // namespace voxel::skin

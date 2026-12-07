@@ -8,6 +8,9 @@
 
 #include "../net/http.h"
 
+#include <utility>
+#include <vector>
+
 namespace voxel::skin {
 namespace {
 
@@ -148,38 +151,145 @@ std::wstring LocalSkinPath(const Account& account) {
 
 }  // namespace
 
-bool PrepareGameSkin(const std::wstring& runtimeDir, const Account& account) {
-    if (runtimeDir.empty() || account.name.empty()) return false;
+namespace {
 
-    // 玩家名会变成文件名：只留字母数字下划线，和游戏里的合法名一致
-    std::string safeName;
-    for (char ch : account.name) {
-        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '_';
-        safeName.push_back(ok ? ch : '_');
+// ---- 极简 ZIP 打包（只用存储，不压缩）----
+// 资源包里有几张图完全一样，压不压缩无所谓；自己写几十行比引一个库省事。
+uint32_t Crc32(const std::string& data) {
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
+            table[i] = c;
+        }
+        ready = true;
     }
-    if (safeName.empty()) return false;
-
-    const std::wstring target =
-        fs::Join(fs::Join(fs::Join(fs::Join(runtimeDir, L"CustomSkinLoader"), L"LocalSkin"),
-                          L"skins"),
-                 Utf8ToWide(safeName) + L".png");
-
-    std::string bytes;
-    const std::wstring source = LocalSkinPath(account);
-    if (!source.empty() && fs::Exists(source)) bytes = fs::ReadText(source);
-    if (bytes.size() < 8) {
-        // 没有自定义皮肤：把上次留下的文件删掉，换账户后不会顶着别人的皮肤
-        if (fs::Exists(target)) fs::DeleteTree(target);
-        return false;
-    }
-
-    fs::EnsureDir(fs::ParentDir(target));
-    if (!fs::WriteText(target, bytes)) return false;
-    return true;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char ch : data) crc = table[(crc ^ ch) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
 }
 
-std::string BaseGameVersion(const std::wstring& gameDir, const std::string& versionId) {
+void PutLe16(std::string& out, uint32_t value) {
+    out.push_back(static_cast<char>(value & 0xFF));
+    out.push_back(static_cast<char>((value >> 8) & 0xFF));
+}
+
+void PutLe32(std::string& out, uint32_t value) {
+    PutLe16(out, value & 0xFFFF);
+    PutLe16(out, (value >> 16) & 0xFFFF);
+}
+
+std::string BuildStoredZip(const std::vector<std::pair<std::string, std::string>>& entries) {
+    std::string body;
+    std::string central;
+
+    for (const auto& entry : entries) {
+        const uint32_t crc = Crc32(entry.second);
+        const uint32_t size = static_cast<uint32_t>(entry.second.size());
+        const uint32_t offset = static_cast<uint32_t>(body.size());
+
+        body += "PK\x03\x04";
+        PutLe16(body, 20);        // version needed
+        PutLe16(body, 0x0800);    // UTF-8 文件名
+        PutLe16(body, 0);         // 存储
+        PutLe16(body, 0);         // time
+        PutLe16(body, 0);         // date
+        PutLe32(body, crc);
+        PutLe32(body, size);
+        PutLe32(body, size);
+        PutLe16(body, static_cast<uint32_t>(entry.first.size()));
+        PutLe16(body, 0);         // extra
+        body += entry.first;
+        body += entry.second;
+
+        central += "PK\x01\x02";
+        PutLe16(central, 20);
+        PutLe16(central, 20);
+        PutLe16(central, 0x0800);
+        PutLe16(central, 0);
+        PutLe16(central, 0);
+        PutLe16(central, 0);
+        PutLe32(central, crc);
+        PutLe32(central, size);
+        PutLe32(central, size);
+        PutLe16(central, static_cast<uint32_t>(entry.first.size()));
+        PutLe16(central, 0);
+        PutLe16(central, 0);
+        PutLe16(central, 0);
+        PutLe16(central, 0);
+        PutLe32(central, 0);
+        PutLe32(central, offset);
+        central += entry.first;
+    }
+
+    const uint32_t centralOffset = static_cast<uint32_t>(body.size());
+    std::string out = body + central;
+    out += "PK\x05\x06";
+    PutLe16(out, 0);
+    PutLe16(out, 0);
+    PutLe16(out, static_cast<uint32_t>(entries.size()));
+    PutLe16(out, static_cast<uint32_t>(entries.size()));
+    PutLe32(out, static_cast<uint32_t>(central.size()));
+    PutLe32(out, centralOffset);
+    PutLe16(out, 0);
+    return out;
+}
+
+constexpr char kSkinPackName[] = "voxel-local-skin.zip";
+constexpr char kSkinPackEntry[] = "file/voxel-local-skin.zip";
+
+// 在 options.txt 里加/删我们这一条资源包，其它行原样保留
+std::string ToggleSkinPack(const std::string& raw, bool enable) {
+    std::vector<std::string> lines;
+    size_t begin = 0;
+    while (begin < raw.size()) {
+        const size_t end = raw.find('\n', begin);
+        std::string line = end == std::string::npos ? raw.substr(begin) : raw.substr(begin, end - begin);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+
+    bool found = false;
+    for (auto& line : lines) {
+        if (line.rfind("resourcePacks:", 0) != 0) continue;
+        found = true;
+        const nlohmann::json list =
+            nlohmann::json::parse(line.substr(std::string("resourcePacks:").size()), nullptr, false);
+        nlohmann::json next = nlohmann::json::array();
+        if (list.is_array()) {
+            for (const auto& item : list) {
+                if (item.is_string() && item.get<std::string>() != kSkinPackEntry) {
+                    next.push_back(item);
+                }
+            }
+        }
+        if (enable) {
+            nlohmann::json head = nlohmann::json::array({kSkinPackEntry});
+            for (const auto& item : next) head.push_back(item);
+            next = head;
+        }
+        line = "resourcePacks:" + next.dump();
+    }
+
+    if (!found && enable) {
+        lines.push_back(std::string("resourcePacks:") +
+                        nlohmann::json::array({kSkinPackEntry}).dump());
+    }
+
+    std::string out;
+    for (const auto& line : lines) {
+        out += line;
+        out.push_back('\n');
+    }
+    return out;
+}
+
+// 版本实例对应的原版版本号（loader 版本取 json 里的 inheritsFrom）
+std::string BaseVersionOf(const std::wstring& gameDir, const std::string& versionId) {
     if (gameDir.empty() || versionId.empty()) return versionId;
     const std::wstring path = fs::Join(
         fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(versionId)),
@@ -193,6 +303,85 @@ std::string BaseGameVersion(const std::wstring& gameDir, const std::string& vers
         }
     }
     return versionId;
+}
+
+bool StartsWith(const std::string& text, const char* prefix) {
+    return text.rfind(prefix, 0) == 0;
+}
+
+// 老格式（pack_format）只对 1.20.2 以前的版本有意义；新格式用 min_format/max_format。
+// 26.x 起只认新格式，实测 pack_format 会被完全忽略。
+int PackFormatFor(const std::string& version) {
+    if (StartsWith(version, "26.")) return 97;
+    if (StartsWith(version, "1.21")) return 34;
+    if (StartsWith(version, "1.20")) return 15;
+    if (StartsWith(version, "1.19")) return 9;
+    if (StartsWith(version, "1.18")) return 8;
+    if (StartsWith(version, "1.17")) return 7;
+    if (StartsWith(version, "1.16")) return 6;
+    if (StartsWith(version, "1.15")) return 5;
+    if (StartsWith(version, "1.14") || StartsWith(version, "1.13")) return 4;
+    return 3;
+}
+
+}  // namespace
+
+bool WriteLocalSkinPack(const std::wstring& runtimeDir, const std::wstring& gameDir,
+                        const std::string& versionId, const Account& account) {
+    if (runtimeDir.empty()) return false;
+
+    const std::wstring packDir = fs::Join(runtimeDir, L"resourcepacks");
+    const std::wstring packPath = fs::Join(packDir, Utf8ToWide(kSkinPackName));
+    const std::wstring optionsPath = fs::Join(runtimeDir, L"options.txt");
+    const std::string rawOptions = fs::ReadText(optionsPath);
+
+    std::string bytes;
+    const std::wstring source = LocalSkinPath(account);
+    if (!source.empty() && fs::Exists(source)) bytes = fs::ReadText(source);
+
+    // 一张图要复制成 20 份，皮肤本身不该有几百 KB；超了就是用户塞了别的东西
+    const bool usable = bytes.size() >= 8 && bytes.size() <= 512 * 1024;
+    if (!usable) {
+        if (fs::Exists(packPath)) fs::DeleteTree(packPath);
+        if (!rawOptions.empty()) fs::WriteTextAtomic(optionsPath, ToggleSkinPack(rawOptions, false));
+        return false;
+    }
+
+    // 1.20.2 之后默认皮肤改成「按 UUID 从多套里挑」，所以九套 × 两种手臂模型都要换，
+    // 老版本则是 entity/steve.png、entity/alex.png 两个路径
+    static const char* kModels[] = {"wide", "slim"};
+    static const char* kDefaults[] = {"steve", "alex", "ari", "efe", "kai",
+                                      "makena", "noor", "sunny", "zuri"};
+    std::vector<std::pair<std::string, std::string>> entries;
+
+    // mcmeta 有两代写法：老版本读 pack_format / supported_formats，
+    // 26.x 起只认 min_format / max_format（数组形式：[主版本, 次版本]）。
+    // 两代字段混在同一个文件里没实测过，所以按版本各写一套，不赌兼容。
+    const std::string baseVersion = BaseVersionOf(gameDir, versionId);
+    nlohmann::json pack;
+    pack["description"] = "Voxel 本地皮肤";
+    if (StartsWith(baseVersion, "26.")) {
+        pack["min_format"] = nlohmann::json::array({1, 0});
+        pack["max_format"] = nlohmann::json::array({999, 0});
+    } else {
+        pack["pack_format"] = PackFormatFor(baseVersion);
+        pack["supported_formats"] = {{"min_inclusive", 1}, {"max_inclusive", 999}};
+    }
+    entries.emplace_back("pack.mcmeta", nlohmann::json{{"pack", pack}}.dump());
+    for (const char* model : kModels) {
+        for (const char* name : kDefaults) {
+            entries.emplace_back(std::string("assets/minecraft/textures/entity/player/") + model +
+                                     "/" + name + ".png",
+                                 bytes);
+        }
+    }
+    entries.emplace_back("assets/minecraft/textures/entity/steve.png", bytes);
+    entries.emplace_back("assets/minecraft/textures/entity/alex.png", bytes);
+
+    if (!fs::EnsureDir(packDir)) return false;
+    if (!fs::WriteTextAtomic(packPath, BuildStoredZip(entries))) return false;
+    fs::WriteTextAtomic(optionsPath, ToggleSkinPack(rawOptions, true));
+    return true;
 }
 
 }  // namespace voxel::skin
