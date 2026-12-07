@@ -347,25 +347,41 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
 
     bool ok = false;
     do {
-        // 1) universal jar：安装包内路径是 maven/net/neoforged/neoforge/<ver>/...
-        const std::wstring universalRel = L"net/neoforged/neoforge/" +
-                                          Utf8ToWide(loaderVersion) + L"/neoforge-" +
-                                          Utf8ToWide(loaderVersion) + L"-universal.jar";
-        if (!fs::Exists(fs::Join(libraries, universalRel))) {
-            const std::wstring unpack = fs::Join(temp, L"universal");
-            if (!ExtractMember(installerJar, L"maven/" + universalRel, unpack)) break;
-            const std::wstring src = fs::Join(unpack, L"maven/" + universalRel);
-            const std::wstring dest = fs::Join(libraries, universalRel);
-            if (!fs::Exists(src) || !fs::EnsureDir(fs::ParentDir(dest))) break;
-            if (!fs::CopyFile(src, dest, false)) break;
+        // 1) universal jar。
+        //    老安装器把它塞在安装包内的 maven/ 目录里；26.x 起安装包里根本没有这个文件，
+        //    必须从 maven 仓库下（镜像会按设置自动改写域名），否则 FML 启动时直接报
+        //    "The NeoForge jar is missing"。
+        const MavenPart universalPart{"net.neoforged", "neoforge", loaderVersion, "universal"};
+        const std::wstring universalRel = MavenRelPath(universalPart);
+        const std::wstring universalDest = fs::Join(libraries, universalRel);
+        if (!fs::Exists(universalDest)) {
+            std::wstring mavenError;
+            const std::wstring fetched = EnsureMaven(settings, libraries, universalPart, &mavenError);
+            if (fetched.empty()) {
+                // 再试一次安装包内自带的老布局，兼容 21.x 及更早的安装器
+                const std::wstring unpack = fs::Join(temp, L"universal");
+                if (ExtractMember(installerJar, L"maven/" + universalRel, unpack)) {
+                    const std::wstring src = fs::Join(unpack, L"maven/" + universalRel);
+                    if (fs::Exists(src) && fs::EnsureDir(fs::ParentDir(universalDest))) {
+                        fs::CopyFile(src, universalDest, false);
+                    }
+                }
+            }
+            if (!fs::Exists(universalDest)) {
+                if (error) {
+                    *error = L"NeoForge universal jar 获取失败" +
+                             (mavenError.empty() ? std::wstring() : L"：" + mavenError);
+                }
+                break;
+            }
         }
 
         // 2) install_profile.json：拿 installertools 坐标与 NeoForm 版本号
         const std::wstring profileDir = fs::Join(temp, L"profile");
-        if (!ExtractMember(installerJar, L"install_profile.json", profileDir)) break;
+        if (!ExtractMember(installerJar, L"install_profile.json", profileDir)) { if (error) *error = L"安装包缺少 install_profile.json"; break; }
         const std::string rawProfile = fs::ReadText(fs::Join(profileDir, L"install_profile.json"));
         const nlohmann::json profile = nlohmann::json::parse(rawProfile, nullptr, false);
-        if (profile.is_discarded() || !profile.is_object()) break;
+        if (profile.is_discarded() || !profile.is_object()) { if (error) *error = L"install_profile.json 无法解析"; break; }
 
         std::string mcpVersion;
         if (profile.contains("data") && profile["data"].is_object() &&
@@ -377,7 +393,7 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
                 mcpVersion = StripQuotes(mcp.get<std::string>());
             }
         }
-        if (mcpVersion.empty()) break;
+        if (mcpVersion.empty()) { if (error) *error = L"install_profile 缺少 MCP_VERSION"; break; }
 
         // 找到客户端要跑的 processor（PROCESS_MINECRAFT_JAR）
         MavenPart tool;
@@ -400,7 +416,7 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
                 break;
             }
         }
-        if (tool.artifact.empty()) break;
+        if (tool.artifact.empty()) { if (error) *error = L"安装清单里找不到 PROCESS_MINECRAFT_JAR 处理器"; break; }
 
         std::wstring detail;
         const std::wstring toolJar = EnsureMaven(settings, libraries, tool, &detail);
@@ -416,7 +432,7 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
 
         // 4) binpatch
         const std::wstring binpatchDir = fs::Join(temp, L"binpatch");
-        if (!ExtractMember(installerJar, L"data/client.lzma", binpatchDir)) break;
+        if (!ExtractMember(installerJar, L"data/client.lzma", binpatchDir)) { if (error) *error = L"安装包缺少 binpatch（data/client.lzma）"; break; }
         const std::wstring binpatch = fs::Join(binpatchDir, L"data/client.lzma");
 
         // 5) 跑 processor：生成 patched 客户端，同时落到 FML 期望的 srg 路径
@@ -428,7 +444,7 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
                                     L"/client-" + Utf8ToWide(mcpVersion) + L"-srg.jar";
         const std::wstring patched = fs::Join(libraries, patchedRel);
         const std::wstring srg = fs::Join(libraries, srgRel);
-        if (!fs::EnsureDir(fs::ParentDir(patched)) || !fs::EnsureDir(fs::ParentDir(srg))) break;
+        if (!fs::EnsureDir(fs::ParentDir(patched)) || !fs::EnsureDir(fs::ParentDir(srg))) { if (error) *error = L"无法创建 libraries 子目录"; break; }
 
         std::wstring javaError;
         const JavaInfo java = SelectJava(settings, gameDir, javaMajor, &javaError);
@@ -454,7 +470,10 @@ bool EnsureNeoForgeRuntime(const nlohmann::json& settings, const std::wstring& g
             break;
         }
         fs::CopyFile(patched, srg, false);
-        if (!fs::Exists(srg)) break;
+        if (!fs::Exists(srg)) {
+            if (error) *error = L"生成的客户端 jar 复制失败";
+            break;
+        }
         ok = true;
     } while (false);
 
