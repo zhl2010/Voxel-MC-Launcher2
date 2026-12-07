@@ -5,6 +5,7 @@
 #include "fs.h"
 #include "util.h"
 
+#include <chrono>
 #include <fstream>
 
 namespace voxel {
@@ -54,8 +55,23 @@ nlohmann::json Account::ToJson() const {
         {"meta", {{"online", type == "msa" || type == "yggdrasil"},
                   {"type", type.empty() ? "crack" : type}}},
     };
+    // 只在有值时才写：离线账户的会话文件保持和旧 Electron 版一样的形状
+    if (!refreshToken.empty()) account["refreshToken"] = refreshToken;
+    if (expiresAt > 0) account["expiresAt"] = expiresAt;
     if (!server.empty()) account["server"] = server;
     return account;
+}
+
+long long NowSeconds() {
+    using namespace std::chrono;
+    return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+}
+
+bool Account::NeedsRefresh() const {
+    if (type != "msa") return false;
+    if (refreshToken.empty()) return false;  // 老版本登录写下的会话没有凭据，等用户重登
+    if (expiresAt <= 0) return true;         // 不知道什么时候过期，干脆换一次
+    return NowSeconds() + 600 >= expiresAt;  // 留 10 分钟余量
 }
 
 Account MakeOfflineAccount(const std::string& name) {
@@ -109,6 +125,8 @@ bool LoadAccount(Account& out) {
     out.accessToken = payload.value("accessToken", std::string("0"));
     out.type = type.empty() ? "crack" : type;
     out.server = payload.value("server", std::string());
+    out.refreshToken = payload.value("refreshToken", std::string());
+    out.expiresAt = payload.value("expiresAt", 0LL);
     if (payload.contains("userProperties") && payload["userProperties"].is_object()) {
         out.userProperties = payload["userProperties"];
     }

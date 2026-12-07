@@ -16,11 +16,20 @@ struct Account {
     std::string accessToken;
     std::string type;  // crack / msa / yggdrasil
     std::string server;
+    // 自动续期用的两样东西：微软发的一次性刷新凭据，以及当前游戏令牌的到期时间
+    // （UTC 秒）。只有 msa 账户会填，离线账户两者都是空/0。
+    std::string refreshToken;
+    long long expiresAt = 0;
     nlohmann::json userProperties = nlohmann::json::object();
 
     nlohmann::json ToJson() const;
     bool IsEmpty() const { return name.empty(); }
+    // 还有不到 10 分钟就过期、或者已经过期时返回 true。离线账户永远 false。
+    bool NeedsRefresh() const;
 };
+
+// 现在的 UTC 秒（续期时算到期时间用）
+long long NowSeconds();
 
 Account MakeOfflineAccount(const std::string& name);
 

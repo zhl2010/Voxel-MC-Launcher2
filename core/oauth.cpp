@@ -104,6 +104,71 @@ bool PostForm(const nlohmann::json& settings, const std::wstring& url, const std
     return out.is_object();
 }
 
+// 微软访问令牌 → Xbox Live → XSTS → Minecraft 访问令牌。
+// 首次登录和自动续期走同一条链，抽出来避免两份逻辑各改一半。
+bool ExchangeMinecraftToken(const nlohmann::json& settings, const std::string& msAccess,
+                            const std::function<void(const std::string&)>& onStatus,
+                            std::string* mcToken, long long* expiresIn, std::string* error) {
+    if (mcToken) mcToken->clear();
+    if (expiresIn) *expiresIn = 0;
+
+    if (onStatus) onStatus("正在验证 Xbox Live…");
+    nlohmann::json xblDoc;
+    nlohmann::json xblBody = {
+        {"Properties", {{"AuthMethod", "RPS"}, {"SiteName", "user.auth.xboxlive.com"},
+                        {"RpsTicket", "d=" + msAccess}}},
+        {"RelyingParty", "http://auth.xboxlive.com"},
+        {"TokenType", "JWT"}};
+    std::string err;
+    if (!PostJson(settings, kXblUrl, xblBody, xblDoc, &err)) {
+        if (error) *error = "Xbox Live 验证失败：" + err;
+        return false;
+    }
+    const std::string xblToken = xblDoc.value("Token", std::string());
+    std::string uhs;
+    if (xblDoc.contains("DisplayClaims") && xblDoc["DisplayClaims"].contains("xui") &&
+        xblDoc["DisplayClaims"]["xui"].is_array() && !xblDoc["DisplayClaims"]["xui"].empty()) {
+        uhs = xblDoc["DisplayClaims"]["xui"][0].value("uhs", std::string());
+    }
+    if (xblToken.empty() || uhs.empty()) {
+        if (error) *error = "Xbox Live 响应缺少令牌";
+        return false;
+    }
+
+    if (onStatus) onStatus("正在换取 XSTS 令牌…");
+    nlohmann::json xstsDoc;
+    nlohmann::json xstsBody = {
+        {"Properties", {{"SandboxId", "RETAIL"}, {"UserTokens", nlohmann::json::array({xblToken})}}},
+        {"RelyingParty", "rp://api.minecraftservices.com/"},
+        {"TokenType", "JWT"}};
+    if (!PostJson(settings, kXstsUrl, xstsBody, xstsDoc, &err)) {
+        if (error) *error = "XSTS 验证失败：" + err;
+        return false;
+    }
+    const std::string xstsToken = xstsDoc.value("Token", std::string());
+    if (xstsToken.empty()) {
+        if (error) *error = "XSTS 响应缺少令牌";
+        return false;
+    }
+
+    if (onStatus) onStatus("正在登录 Minecraft…");
+    nlohmann::json mcDoc;
+    const std::string identity = "XBL3.0 x=" + uhs + ";" + xstsToken;
+    if (!PostJson(settings, kMcLoginUrl, {{"identityToken", identity}}, mcDoc, &err)) {
+        if (error) *error = "Minecraft 登录失败：" + err;
+        return false;
+    }
+    const std::string token = mcDoc.value("access_token", std::string());
+    if (token.empty()) {
+        if (error) *error = "未取到 Minecraft 访问令牌";
+        return false;
+    }
+    if (mcToken) *mcToken = token;
+    // 微软给的通常是 86400 秒，缺省按 12 小时保守处理
+    if (expiresIn) *expiresIn = mcDoc.value("expires_in", 43200LL);
+    return true;
+}
+
 }  // namespace
 
 DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings) {
@@ -169,59 +234,12 @@ Account CompleteMicrosoftLogin(const nlohmann::json& settings, const DeviceCode&
         if (error) *error = "未取到 Microsoft 访问令牌";
         return Account{};
     }
+    // 这两个是下次自动续期的本钱：offline_access 换来的刷新凭据，每次续期都会换新的
+    const std::string refreshToken = tokenDoc.value("refresh_token", std::string());
 
-    // 2) Xbox Live
-    if (onStatus) onStatus("正在验证 Xbox Live…");
-    nlohmann::json xblDoc;
-    nlohmann::json xblBody = {
-        {"Properties", {{"AuthMethod", "RPS"}, {"SiteName", "user.auth.xboxlive.com"},
-                        {"RpsTicket", "d=" + msAccess}}},
-        {"RelyingParty", "http://auth.xboxlive.com"},
-        {"TokenType", "JWT"}};
-    std::string err;
-    if (!PostJson(settings, kXblUrl, xblBody, xblDoc, &err)) {
-        if (error) *error = "Xbox Live 验证失败：" + err;
-        return Account{};
-    }
-    const std::string xblToken = xblDoc.value("Token", std::string());
-    std::string uhs;
-    if (xblDoc.contains("DisplayClaims") && xblDoc["DisplayClaims"].contains("xui") &&
-        xblDoc["DisplayClaims"]["xui"].is_array() && !xblDoc["DisplayClaims"]["xui"].empty()) {
-        uhs = xblDoc["DisplayClaims"]["xui"][0].value("uhs", std::string());
-    }
-    if (xblToken.empty() || uhs.empty()) {
-        if (error) *error = "Xbox Live 响应缺少令牌";
-        return Account{};
-    }
-
-    // 3) XSTS
-    if (onStatus) onStatus("正在换取 XSTS 令牌…");
-    nlohmann::json xstsDoc;
-    nlohmann::json xstsBody = {
-        {"Properties", {{"SandboxId", "RETAIL"}, {"UserTokens", nlohmann::json::array({xblToken})}}},
-        {"RelyingParty", "rp://api.minecraftservices.com/"},
-        {"TokenType", "JWT"}};
-    if (!PostJson(settings, kXstsUrl, xstsBody, xstsDoc, &err)) {
-        if (error) *error = "XSTS 验证失败：" + err;
-        return Account{};
-    }
-    const std::string xstsToken = xstsDoc.value("Token", std::string());
-    if (xstsToken.empty()) {
-        if (error) *error = "XSTS 响应缺少令牌";
-        return Account{};
-    }
-
-    // 4) Minecraft 令牌
-    if (onStatus) onStatus("正在登录 Minecraft…");
-    nlohmann::json mcDoc;
-    const std::string identity = "XBL3.0 x=" + uhs + ";" + xstsToken;
-    if (!PostJson(settings, kMcLoginUrl, {{"identityToken", identity}}, mcDoc, &err)) {
-        if (error) *error = "Minecraft 登录失败：" + err;
-        return Account{};
-    }
-    const std::string mcToken = mcDoc.value("access_token", std::string());
-    if (mcToken.empty()) {
-        if (error) *error = "未取到 Minecraft 访问令牌";
+    std::string mcToken;
+    long long mcExpiresIn = 0;
+    if (!ExchangeMinecraftToken(settings, msAccess, onStatus, &mcToken, &mcExpiresIn, error)) {
         return Account{};
     }
 
@@ -256,6 +274,8 @@ Account CompleteMicrosoftLogin(const nlohmann::json& settings, const DeviceCode&
     }
     account.accessToken = mcToken;
     account.type = "msa";
+    account.refreshToken = refreshToken;
+    account.expiresAt = NowSeconds() + (mcExpiresIn > 0 ? mcExpiresIn : 43200LL);
     account.userProperties = nlohmann::json::object();
 
     if (account.name.empty() || account.uuid.empty()) {
@@ -351,6 +371,56 @@ Account YggdrasilLogin(const nlohmann::json& settings, const std::string& server
         return Account{};
     }
     return account;
+}
+
+bool RefreshMicrosoftAccount(const nlohmann::json& settings, Account& account,
+                             std::string* error) {
+    if (account.type != "msa") {
+        if (error) *error = "只有微软账户需要续期";
+        return false;
+    }
+    if (account.refreshToken.empty()) {
+        if (error) {
+            *error = "这个账户没有保存续期凭据（由旧版启动器登录），请重新登录一次 Microsoft 账户";
+        }
+        return false;
+    }
+
+    // 1) 用刷新凭据换新的微软访问令牌
+    const std::string form = "grant_type=refresh_token&client_id=" + std::string(kClientId) +
+                             "&refresh_token=" + UrlEncode(account.refreshToken) +
+                             "&scope=" + UrlEncode(kScope);
+    nlohmann::json tokenDoc;
+    if (!PostForm(settings, kTokenUrl, form, tokenDoc, error)) {
+        if (error && error->find("invalid_grant") != std::string::npos) {
+            *error = "续期凭据已失效，请重新登录 Microsoft 账户";
+        }
+        return false;
+    }
+
+    const std::string msAccess = tokenDoc.value("access_token", std::string());
+    if (msAccess.empty()) {
+        if (error) *error = "续期没有拿到新的访问令牌";
+        return false;
+    }
+    // 微软每次续期都会换发新的刷新凭据，旧的随即作废，必须存新的
+    const std::string rotated = tokenDoc.value("refresh_token", std::string());
+
+    // 2) 重新走一遍 Xbox Live → XSTS → Minecraft
+    std::string mcToken;
+    long long expiresIn = 0;
+    if (!ExchangeMinecraftToken(settings, msAccess, nullptr, &mcToken, &expiresIn, error)) {
+        return false;
+    }
+
+    account.accessToken = mcToken;
+    account.expiresAt = NowSeconds() + (expiresIn > 0 ? expiresIn : 43200LL);
+    if (!rotated.empty()) account.refreshToken = rotated;
+    if (!SaveAccount(account)) {
+        if (error) *error = "续期后的账号信息保存失败";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace voxel::auth

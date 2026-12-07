@@ -47,4 +47,11 @@ Account YggdrasilLogin(const nlohmann::json& settings, const std::string& server
                        const std::string& username, const std::string& password,
                        std::string* error);
 
+// 用保存下来的刷新凭据把过期的登录续上：换新的微软令牌，再走一遍
+// Xbox Live → XSTS → Minecraft，最后把 accessToken / expiresAt / refreshToken
+// 更新回 account 并落盘。
+// 返回 false 表示续期没成功，error 里是原因（invalid_grant 之类说明用户得重新登录）。
+bool RefreshMicrosoftAccount(const nlohmann::json& settings, Account& account,
+                             std::string* error);
+
 }  // namespace voxel::auth

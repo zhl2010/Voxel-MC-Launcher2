@@ -604,6 +604,31 @@ void Commands::Register() {
             return;
         }
         const nlohmann::json current = Snapshot();
+
+        // 正版登录的令牌一般 24 小时后失效：临近过期就先在后台续一次，
+        // 免得用户隔一天点启动才被踢回来重登。
+        if (account.NeedsRefresh()) {
+            std::string refreshError;
+            if (voxel::auth::RefreshMicrosoftAccount(current, account, &refreshError)) {
+                emitGame("game:event",
+                         nlohmann::json{{"type", "log"},
+                                        {"data", nlohmann::json{{"level", "INFO"},
+                                                                {"message", "登录状态已自动续期"}}}});
+            } else if (refreshError.find("重新登录") != std::string::npos) {
+                // 凭据彻底失效，再拿旧令牌启动也只会进游戏被踢，不如直接说清楚
+                reply.Fail(refreshError);
+                return;
+            } else {
+                emitGame("game:event",
+                         nlohmann::json{
+                             {"type", "log"},
+                             {"data", nlohmann::json{
+                                          {"level", "WARN"},
+                                          {"message",
+                                           "自动续期失败，继续用当前登录启动：" + refreshError}}}});
+            }
+        }
+
         const std::wstring gameDir = voxel::ResolveGameDir(current);
         reply.Ok(voxel::Launcher::Instance().Start(current, account, gameDir, emitGame));
     });
