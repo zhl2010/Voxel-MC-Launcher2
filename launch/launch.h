@@ -41,6 +41,9 @@ class Launcher {
         std::atomic<bool> cancel{false};
         platform::ProcessHandle process = platform::kInvalidProcess;
         std::thread worker;
+        // 启动器退出后还要不要往界面推事件：关闭窗口时置 false，
+        // 这样残留的读日志线程不会往已经销毁的 WebView 投消息
+        std::shared_ptr<std::atomic<bool>> emitAlive;
     };
 
     static Launcher& Instance();

@@ -525,8 +525,10 @@ std::wstring MaskedCommand(const std::wstring& javaPath, const std::vector<std::
 
 }  // namespace
 Launcher& Launcher::Instance() {
-    static Launcher launcher;
-    return launcher;
+    // 故意不析构：关闭启动器时可能有已脱离的会话线程还活着，
+    // 静态析构掉互斥量和会话表会让它踩空。
+    static Launcher* launcher = new Launcher();
+    return *launcher;
 }
 
 nlohmann::json Launcher::SnapshotLocked() {
@@ -601,6 +603,13 @@ nlohmann::json Launcher::Start(const nlohmann::json& settings, const Account& ac
     auto session = std::make_shared<Session>();
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // 同一个实例只允许开一个：两个进程共用一个版本目录会互相覆盖 options/存档/日志
+        for (const auto& entry : sessions_) {
+            if (entry.second->status == "idle") continue;
+            if (entry.second->version == versionId) {
+                throw std::runtime_error("实例 " + versionId + " 已经在运行中，请先关闭它再启动");
+            }
+        }
         session->id = nextId_++;
         session->version = versionId;
         session->loader = settings.value("loader", std::string("vanilla"));
@@ -611,7 +620,14 @@ nlohmann::json Launcher::Start(const nlohmann::json& settings, const Account& ac
         accountJson_ = account.ToJson();
         sessions_[session->id] = session;
     }
-    session->worker = std::thread(&Launcher::Run, this, session, settings, account, gameDir, emit);
+    // 打包一层 emit：启动器关闭后把 emitAlive 置 false，残留线程就不会再往界面投消息
+    session->emitAlive = std::make_shared<std::atomic<bool>>(true);
+    const auto alive = session->emitAlive;
+    EmitFn guarded = [emit, alive](const std::string& event, const nlohmann::json& payload) {
+        if (!emit || !alive->load()) return;
+        emit(event, payload);
+    };
+    session->worker = std::thread(&Launcher::Run, this, session, settings, account, gameDir, guarded);
     return nlohmann::json{{"ok", true}, {"sessionId", session->id}, {"status", "launching"}};
 }
 
@@ -661,9 +677,26 @@ void Launcher::Shutdown() {
         for (auto& entry : sessions_) all.push_back(entry.second);
     }
     for (const auto& session : all) {
+        const bool running = session->status == "running";
+        if (running) {
+            // 已经跑起来的游戏脱离启动器：关窗口不杀进程，线程交给系统回收。
+            // 先把 emit 关掉，避免它继续往已销毁的 WebView 推事件。
+            if (session->emitAlive) session->emitAlive->store(false);
+            if (session->worker.joinable()) session->worker.detach();
+            continue;
+        }
+        // 还在启动/取消阶段的才需要收尾
         session->cancel = true;
         if (session->process) platform::TerminateProcessHandle(session->process);
         if (session->worker.joinable()) session->worker.join();
+    }
+    if (all.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& session : all) {
+            // 运行中的会话保留在表里没必要：进程已经不归启动器管了
+            if (session->status == "running") sessions_.erase(session->id);
+        }
     }
 }
 

@@ -3306,7 +3306,10 @@ function updateLaunchAvailability() {
   } else if (cancelling) {
     dom.launchHint.textContent = '正在停止下载和启动流程，请稍候。'
   } else if (runningCount > 0) {
-    dom.launchHint.textContent = `已有 ${runningCount} 个游戏在运行，可以再启动一个；下面的列表里能直接关掉它们。`
+    const sameRunning = (state.runningGames || []).some((game) => game.id === state.settings.version)
+    dom.launchHint.textContent = sameRunning
+      ? '当前实例已在运行，先在下面的列表里关掉它才能再启动；换一个版本可以同时开。'
+      : `已有 ${runningCount} 个游戏在运行，可以再启动一个别的实例；下面的列表里能直接关掉它们。`
   } else if (!state.account) {
     dom.launchHint.textContent = '登录账户后即可开始游戏。'
   } else {
@@ -3347,6 +3350,14 @@ async function handleLaunch() {
   if (!state.settings.version) {
     toast('请先选择一个 Minecraft 版本。', 'error')
     navigate('versions')
+    return
+  }
+  // 一个实例只允许开一个：两个进程共用一个版本目录会互相覆盖设置和存档
+  const sameInstance = (state.runningGames || []).find(
+    (game) => game.id === state.settings.version && game.status !== 'idle'
+  )
+  if (sameInstance) {
+    toast(`实例 ${state.settings.version} 已经在运行，请先在下面把它关掉`, 'error')
     return
   }
 

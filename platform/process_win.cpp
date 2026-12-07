@@ -44,9 +44,17 @@ bool SpawnCaptured(const std::wstring& exe, const std::vector<std::wstring>& arg
     startup.hStdInput = nullptr;
 
     PROCESS_INFORMATION process{};
-    const BOOL created = CreateProcessW(exe.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW, nullptr,
-                                        cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
+    // 游戏要脱离启动器：加 CREATE_NEW_PROCESS_GROUP，并尽量从作业对象里 breakaway，
+    // 这样关掉启动器（或被作业对象回收）时游戏进程不会被一起带走。
+    // 有些环境不允许 breakaway，失败时退回不带该标志的普通创建。
+    DWORD flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    BOOL created = CreateProcessW(exe.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
+                                  flags | CREATE_BREAKAWAY_FROM_JOB, nullptr,
+                                  cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
+    if (!created) {
+        created = CreateProcessW(exe.c_str(), commandLine.data(), nullptr, nullptr, TRUE, flags,
+                                 nullptr, cwd.empty() ? nullptr : cwd.c_str(), &startup, &process);
+    }
     CloseHandle(writePipe);
     if (!created) {
         CloseHandle(readPipe);
