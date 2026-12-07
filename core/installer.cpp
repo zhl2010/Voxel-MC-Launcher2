@@ -667,11 +667,20 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
     if (includeAssets) {
         nlohmann::json index;
         if (ReadAssetIndex(version, gameDir, index)) {
-            if (index.value("map_to_resources", false)) {
-                plan.notes.push_back(L"该版本使用旧版资源目录（pre-1.6），仅按 objects 安装");
+            // 1.6 之前的索引带 map_to_resources：游戏读的是 resources/<原文件名>，
+            // 只往 objects 里塞 hash 文件等于没有资源（没声音、没语言文件）。
+            const bool legacyResources = index.value("map_to_resources", false);
+            if (legacyResources) {
+                plan.notes.push_back(L"该版本使用旧版资源目录（pre-1.6），按 resources/<文件名> 安装");
             }
             if (index.contains("objects") && index["objects"].is_object()) {
                 const std::wstring objectsRoot = fs::Join(fs::Join(gameDir, L"assets"), L"objects");
+                // 旧版游戏的资源目录跟着运行目录走：版本隔离时在 versions/<id>/resources
+                const bool isolation = settings.value("versionIsolation", false);
+                const std::wstring legacyRoot = fs::Join(
+                    isolation ? fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(version.id))
+                              : gameDir,
+                    L"resources");
                 for (auto it = index["objects"].begin(); it != index["objects"].end(); ++it) {
                     const nlohmann::json& object = it.value();
                     const std::string hash = object.value("hash", std::string());
@@ -689,12 +698,24 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
                     }
                     if (!hexOk) continue;
                     const std::string prefix = hash.substr(0, 2);
+                    const std::string url =
+                        "https://resources.download.minecraft.net/" + prefix + "/" + hash;
+                    if (legacyResources) {
+                        // 键就是原始相对路径，例如 sound/step/grass1.ogg
+                        const std::string name = it.key();
+                        if (name.empty() || name.find("..") != std::string::npos) continue;
+                        std::wstring relative = Utf8ToWide(name);
+                        std::replace(relative.begin(), relative.end(), L'/', L'\\');
+                        const std::wstring dest = fs::Join(legacyRoot, relative);
+                        builder.AddFile("资源文件", dest, url, std::string(),
+                                        object.value("size", uint64_t{0}), false);
+                        continue;
+                    }
                     const std::wstring dest = fs::Join(fs::Join(objectsRoot, Utf8ToWide(prefix)),
                                                        Utf8ToWide(hash));
                     // 资源文件以 hash 命名，尺寸命中就够了；再对 5000+ 文件做 SHA1 会让每次启动多花几秒
-                    builder.AddFile("资源文件", dest,
-                                    "https://resources.download.minecraft.net/" + prefix + "/" + hash,
-                                    std::string(), object.value("size", uint64_t{0}), false);
+                    builder.AddFile("资源文件", dest, url, std::string(),
+                                    object.value("size", uint64_t{0}), false);
                 }
             }
         } else {
