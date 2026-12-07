@@ -794,10 +794,9 @@ void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json s
         return;
     }
 
-    // 版本隔离时游戏目录落在 instances/<id>，库与资源仍在公共根目录
-    const bool isolation = settings.value("versionIsolation", false);
-    const std::wstring runtimeDir =
-        isolation ? fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(version.id)) : gameDir;
+    // 版本隔离时游戏目录落在 versions/<id>，库与资源仍在公共根目录。
+    // 是否隔离由 PCL 风格策略 + 单版本覆盖决定，见 config.h
+    const std::wstring runtimeDir = RuntimeDirFor(settings, gameDir, version.id);
     fs::EnsureDir(runtimeDir);
 
     // 启动前写入中文界面与跳过无障碍引导（可在设置里关闭）

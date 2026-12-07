@@ -44,6 +44,7 @@ Meta Load(const std::string& versionId) {
     if (doc.is_discarded() || !doc.is_object()) return meta;
     meta.displayName = doc.value("displayName", std::string());
     meta.icon = doc.value("icon", std::string());
+    meta.isolation = doc.value("isolation", std::string());
     return meta;
 }
 
@@ -55,6 +56,7 @@ bool Save(const std::string& versionId, const Meta& meta) {
         {"versionId", versionId},
         {"displayName", meta.displayName},
         {"icon", meta.icon},
+        {"isolation", meta.isolation},
     };
     return fs::WriteTextAtomic(JsonPath(versionId), doc.dump(2));
 }
@@ -71,7 +73,8 @@ nlohmann::json All() {
         const std::string id = doc.value("versionId", std::string());
         if (id.empty()) continue;
         out[id] = {{"displayName", doc.value("displayName", std::string())},
-                   {"icon", doc.value("icon", std::string())}};
+                   {"icon", doc.value("icon", std::string())},
+                   {"isolation", doc.value("isolation", std::string())}};
     }
     return out;
 }

@@ -70,6 +70,16 @@ function versionIdentity(version) {
   return `Minecraft ${id}`
 }
 
+/** 已安装列表里补一句这个版本的数据放哪儿（隔离 / 共用）。 */
+function isolationSuffix(version) {
+  if (!version || !version.installed) return ''
+  if (version.isolated) {
+    const mode = version.isolation === 'on' ? '单独指定' : '全局策略'
+    return ` · 已隔离（${mode}）`
+  }
+  return ' · 共用 .minecraft'
+}
+
 /**
  * 版本图标。
  * MC 里的"方块"图标用统一的等距立方体绘制，按方块名取不同配色，
@@ -222,6 +232,34 @@ async function uploadVersionIcon() {
     toast('图标已更新', 'success')
   } catch (error) {
     toast(error.message, 'error')
+  }
+}
+
+/** 单版本隔离覆盖：default 跟随全局，on / off 单独指定。 */
+async function setVersionIsolation(mode) {
+  const id = state.pendingVersion
+  if (!id) return
+  try {
+    const result = await invoke(api.setVersionIsolation(id, mode))
+    const item = state.versions.find((v) => v.id === id)
+    if (item) {
+      item.isolation = result?.isolation || ''
+      item.isolated = Boolean(result?.isolated)
+    }
+    updateVersionDetail()
+    renderInstalledVersions().catch(() => {})
+    toast(
+      result?.isolated
+        ? `${id} 改为隔离：mods 与存档在 versions\\${id}\\`
+        : `${id} 改为共用：mods 与存档在 .minecraft 根目录`,
+      'success'
+    )
+    // 目录换了，内容页的"已安装"列表要重新扫
+    state.mods.loadedKey = ''
+    loadModsPage().catch(() => {})
+  } catch (error) {
+    toast(error.message, 'error')
+    updateVersionDetail()
   }
 }
 
@@ -458,7 +496,7 @@ function cacheDom() {
     'minMemoryLimit', 'systemMemory', 'windowWidth', 'windowHeight', 'fullscreen', 'collapseDelay',
     'gameChinese',
     'javaModeControl', 'javaManualField', 'javaPath', 'browseJava', 'jvmArgs',
-    'versionIsolation',
+    'isolationMode',
     'downloadSource',
     'uiScale', 'uiScaleValue', 'fontScale', 'fontScaleValue', 'accentColor',
     'accentColorValue', 'themeSwatches',
@@ -477,7 +515,7 @@ function cacheDom() {
     'hudPill', 'hudPillText', 'hudPillPercent', 'toastStack',
     'installedList', 'installedSummary', 'installedRefresh',
     'contentGameVersion', 'contentLoader', 'contentInstallTarget',
-    'detailIcon', 'detailDisplayName', 'detailIconPicker', 'detailUploadIcon',
+    'detailIcon', 'detailDisplayName', 'detailIconPicker', 'detailUploadIcon', 'detailIsolation',
     'downloadProgress', 'downloadProgressText', 'downloadBarFill'
   ]
 
@@ -586,6 +624,10 @@ function bindHome() {
   }
   if (dom.detailUploadIcon) {
     dom.detailUploadIcon.addEventListener('click', () => uploadVersionIcon())
+  }
+
+  if (dom.detailIsolation) {
+    dom.detailIsolation.addEventListener('change', () => setVersionIsolation(dom.detailIsolation.value))
   }
 
   // 内容类型（模组 / 资源包 / 光影包）
@@ -993,15 +1035,14 @@ function bindSettings() {
     queueSave({ downloadSource: state.settings.downloadSource })
   })
 
-  for (const id of ['versionIsolation']) {
+  for (const id of ['isolationMode']) {
     dom[id].addEventListener('change', () => {
-      state.settings[id] = dom[id].checked
-      queueSave({ [id]: dom[id].checked })
-      // Isolation changes where mods are installed, so refresh the mods target immediately.
-      if (id === 'versionIsolation') {
-        state.mods.loadedKey = ''
-        loadModsPage().catch(() => {})
-      }
+      state.settings[id] = dom[id].value
+      queueSave({ [id]: dom[id].value })
+      // 隔离策略决定 mods 装到哪儿，立刻重算内容页
+      state.mods.loadedKey = ''
+      loadModsPage().catch(() => {})
+      renderInstalledVersions().catch(() => {})
     })
   }
 }
@@ -1420,9 +1461,10 @@ function populateContentTargets() {
     const frag = document.createDocumentFragment()
     const auto = document.createElement('option')
     auto.value = ''
-    auto.textContent = state.settings?.versionIsolation
-      ? '自动：按所选版本与加载器'
-      : '自动：共用 mods（未开启版本隔离）'
+    auto.textContent =
+      state.settings?.isolationMode === 'off'
+        ? '自动：共用 mods（当前不隔离）'
+        : '自动：按所选版本与加载器'
     frag.append(auto)
     for (const item of installed) {
       const option = document.createElement('option')
@@ -1483,7 +1525,7 @@ function populateContentTargets() {
     const title = document.createElement('strong')
     title.textContent = item.id
     const meta = document.createElement('span')
-    meta.textContent = versionIdentity(item)
+    meta.textContent = versionIdentity(item) + isolationSuffix(item)
     copy.append(title, meta)
     main.append(icon, copy)
 
@@ -1970,6 +2012,18 @@ function updateVersionDetail() {
   // 标题下方永远显示"真身"：自定义名遮不住它实际是什么版本 + 什么加载器
   dom.detailDate.textContent = versionIdentity(version)
 
+  // 单版本隔离：只对装在本机的版本有意义
+  if (dom.detailIsolation) {
+    const mode = version.isolation === 'on' || version.isolation === 'off'
+      ? version.isolation
+      : 'default'
+    dom.detailIsolation.value = mode
+    dom.detailIsolation.disabled = !version.installed
+    dom.detailIsolation.title = version.installed
+      ? (version.isolated ? '当前实际隔离：mods 与存档在 versions\\<版本名>\\' : '当前实际共用：mods 与存档在 .minecraft 根目录')
+      : '装好后才能设置'
+  }
+
   // 下载按钮常驻。已安装的版本再点一次是「以它为模板新建一个同配置实例」，
   // 而不是变成校验修补——想修补请到「已安装」视图里操作。
   if (dom.downloadVersion) {
@@ -2388,10 +2442,10 @@ function getModTarget() {
     state.mods.loader || loaderOfId(activeId) || state.settings?.loader || 'vanilla'
   // 「自动」安装目标：用上面选的游戏版本 + 加载器去找对应实例（1.21.11 + fabric →
   // 1.21.11-fabric-x），把文件装进它自己的 mods。
-  // 注意只有开启版本隔离时游戏才读 versions/<id>/mods；隔离关着时游戏读公共 mods，
-  // 这时候硬装进实例目录等于白装，所以退回公共目录并在界面上说明。
-  const isolationOn = Boolean(state.settings?.versionIsolation)
+  // 目录位置以后端判定为准（全局策略 + 单版本覆盖），这里只做展示与默认选中：
+  // 只有该实例真的隔离时才默认选中它，否则退回公共目录。
   const matched = findContentInstance(version, loader)
+  const isolationOn = state.settings?.isolationMode !== 'off' && Boolean(matched?.isolated)
   const autoTarget = isolationOn ? (matched?.id || activeId) : ''
   const projectType = state.mods.projectType || 'mod'
   return {
@@ -3429,10 +3483,9 @@ function applySettingsToUI() {
   dom.javaPath.value = settings.javaPath || ''
   dom.jvmArgs.value = settings.jvmArgs || ''
   dom.downloadSource.value = settings.downloadSource || ''
-  for (const id of ['versionIsolation']) {
-    dom[id].checked = settings[id] !== false
+  for (const id of ['isolationMode']) {
+    dom[id].value = settings[id] === 'off' || settings[id] === 'all' ? settings[id] : 'modded'
   }
-  dom.versionIsolation.checked = Boolean(settings.versionIsolation)
   dom.javaManualField.hidden = settings.javaMode !== 'manual'
   dom.javaSegments.forEach((button) => {
     button.classList.toggle('active', button.dataset.javaMode === settings.javaMode)

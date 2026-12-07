@@ -18,6 +18,7 @@ namespace voxel::vmeta {
 struct Meta {
     std::string displayName;  // 空 = 用版本 id
     std::string icon;         // "blocks/<name>" 方块图标，或 "custom" 表示用上传的 png
+    std::string isolation;    // "" = 跟随全局；"on" / "off" = 单版本覆盖（PCL 的单独版本隔离）
 };
 
 // 读取某版本的显示元数据

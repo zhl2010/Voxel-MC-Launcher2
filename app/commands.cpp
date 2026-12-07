@@ -263,10 +263,9 @@ void Commands::Register() {
 
     bridge_->RegisterAsync("mods_installed", [this](const nlohmann::json& args, Reply reply) {
         const std::string target = args.value("versionId", std::string());
-        const bool isolated = !target.empty();
         try {
             const nlohmann::json current = Snapshot();
-            reply.Ok(voxel::mods::Installed(voxel::ResolveGameDir(current), target, isolated));
+            reply.Ok(voxel::mods::Installed(current, voxel::ResolveGameDir(current), target));
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -348,7 +347,7 @@ void Commands::Register() {
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         try {
             const nlohmann::json current = Snapshot();
-            reply.Ok(voxel::mods::LocalList(voxel::ResolveGameDir(current), payload));
+            reply.Ok(voxel::mods::LocalList(current, voxel::ResolveGameDir(current), payload));
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -359,7 +358,7 @@ void Commands::Register() {
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         try {
             const nlohmann::json current = Snapshot();
-            reply.Ok(voxel::mods::SetEnabled(voxel::ResolveGameDir(current), payload));
+            reply.Ok(voxel::mods::SetEnabled(current, voxel::ResolveGameDir(current), payload));
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -370,7 +369,7 @@ void Commands::Register() {
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         try {
             const nlohmann::json current = Snapshot();
-            reply.Ok(voxel::mods::Remove(voxel::ResolveGameDir(current), payload));
+            reply.Ok(voxel::mods::Remove(current, voxel::ResolveGameDir(current), payload));
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -782,6 +781,25 @@ void Commands::Register() {
                               {"icon", meta.icon}};
     });
 
+    // 单版本隔离覆盖（PCL 的「单独版本隔离」）：mode = default / on / off
+    bridge_->Register("versions_set_isolation", [this](const nlohmann::json& args) {
+        const std::string id = args.value("versionId", std::string());
+        if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
+        const std::string mode = args.value("mode", std::string("default"));
+        if (mode != "default" && mode != "on" && mode != "off") {
+            throw std::runtime_error("隔离模式非法");
+        }
+        voxel::vmeta::Meta meta = voxel::vmeta::Load(id);
+        meta.isolation = mode == "default" ? std::string() : mode;
+        if (!voxel::vmeta::Save(id, meta)) throw std::runtime_error("保存失败");
+        const nlohmann::json current = Snapshot();
+        return nlohmann::json{
+            {"versionId", id},
+            {"isolation", meta.isolation},
+            {"isolated", voxel::InstanceIsolated(current, voxel::ResolveGameDir(current), id)},
+        };
+    });
+
     bridge_->Register("versions_set_icon", [this](const nlohmann::json& args) {
         const std::string id = args.value("versionId", std::string());
         if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
@@ -845,11 +863,8 @@ void Commands::Register() {
 // 不额外装任何东西。代价是只在自己屏幕上生效。
         const std::string launchVersion = current.value("version", std::string());
         if (!launchVersion.empty()) {
-            const bool isolated = current.value("versionIsolation", false);
             const std::wstring runtimeDir =
-                isolated ? voxel::fs::Join(voxel::fs::Join(gameDir, L"versions"),
-                                           voxel::Utf8ToWide(launchVersion))
-                         : gameDir;
+                voxel::RuntimeDirFor(current, gameDir, launchVersion);
             if (voxel::skin::WriteLocalSkinPack(runtimeDir, gameDir, launchVersion, account)) {
                 emitGame("game:event",
                          nlohmann::json{

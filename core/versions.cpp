@@ -4,11 +4,13 @@
 #include "fs.h"
 #include "manifest.h"
 #include "util.h"
+#include "vmeta.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <cwchar>
 #include <fstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace voxel {
@@ -59,7 +61,7 @@ std::string InferBaseVersion(const std::wstring& id) {
     return text;
 }
 
-nlohmann::json ScanLocalVersions(const std::wstring& gameDir) {
+nlohmann::json ScanLocalVersions(const std::wstring& gameDir, const nlohmann::json& settings) {
     nlohmann::json list = nlohmann::json::array();
     const std::wstring dir = fs::Join(gameDir, L"versions");
 
@@ -91,6 +93,8 @@ nlohmann::json ScanLocalVersions(const std::wstring& gameDir) {
             {"local", true},
             {"baseVersion", InferBaseVersion(name)},
             {"loader", InferLoader(name)},
+            {"isolated", InstanceIsolated(settings, gameDir, WideToUtf8(name))},
+            {"isolation", vmeta::Load(WideToUtf8(name)).isolation},
         };
 
         // inheritsFrom 存在时，官方父版本号就是最可靠的依据；
@@ -146,10 +150,15 @@ std::wstring ResolveGameDir(const nlohmann::json& settings) {
 
 nlohmann::json ListVersions(const nlohmann::json& settings, bool force) {
     const std::wstring gameDir = ResolveGameDir(settings);
-    nlohmann::json local = ScanLocalVersions(gameDir);
+    nlohmann::json local = ScanLocalVersions(gameDir, settings);
 
     std::unordered_set<std::string> installedIds;
-    for (const auto& entry : local) installedIds.insert(entry.value("id", std::string()));
+    std::unordered_map<std::string, nlohmann::json> localById;
+    for (const auto& entry : local) {
+        const std::string id = entry.value("id", std::string());
+        installedIds.insert(id);
+        localById[id] = entry;
+    }
 
     const GameManifest manifest = FetchGameManifest(settings, force);
 
@@ -158,14 +167,22 @@ nlohmann::json ListVersions(const nlohmann::json& settings, bool force) {
     for (const auto& version : manifest.versions) {
         if (version.id.empty()) continue;
         officialIds.insert(version.id);
-        official.push_back(nlohmann::json{
+        nlohmann::json entry = {
             {"id", version.id},
             {"type", version.type.empty() ? "release" : version.type},
             {"releaseTime", version.releaseTime.empty() ? nlohmann::json(nullptr)
                                                         : nlohmann::json(version.releaseTime)},
             {"installed", installedIds.count(version.id) > 0},
             {"local", false},
-        });
+        };
+        // 已装的同名官方版本：隔离状态与自定义覆盖要从本地那份带过来，
+        // 否则「已安装」列表会把它当成未隔离
+        const auto hit = localById.find(version.id);
+        if (hit != localById.end()) {
+            entry["isolated"] = hit->second.value("isolated", false);
+            entry["isolation"] = hit->second.value("isolation", std::string());
+        }
+        official.push_back(entry);
     }
 
     // 加载器实例（1.21.1-fabric-…）不会出现在官方清单里，单独排在前面；

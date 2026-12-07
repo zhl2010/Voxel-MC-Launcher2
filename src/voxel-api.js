@@ -165,7 +165,7 @@
     mirrorForge: true,
     mirrorNeoForge: true,
     forceLocal: false,
-    versionIsolation: true,
+    isolationMode: 'modded',
     downloadSource: '',
     lastPlayed: ''
   }
@@ -326,6 +326,9 @@
     },
     setVersionIcon: function (versionId) {
       return call('versions_set_icon', { versionId: versionId })
+    },
+    setVersionIsolation: function (versionId, mode) {
+      return call('versions_set_isolation', { versionId: versionId, mode: mode })
     },
     getVersionIcon: function (versionId) {
       return call('versions_icon', { versionId: versionId })

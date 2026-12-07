@@ -9707,3 +9707,37 @@ html[data-theme="light"] .running-game {
   border-color: #c8ccc4;
   background: #f1f2ed;
 }
+
+/* 版本隔离下拉：设置页与版本详情共用同一套外观 */
+.field > select,
+.customize-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: 0;
+  background: rgba(255, 255, 255, 0.03);
+  font: inherit;
+  font-size: 0.6563rem;
+}
+
+.field > select {
+  height: 38px;
+}
+
+.field > select:focus,
+.customize-field select:focus {
+  border-color: rgba(167, 243, 108, 0.27);
+}
+
+.customize-field.isolation-field {
+  flex: 1 1 100%;
+}
+
+html[data-theme="light"] .field > select,
+html[data-theme="light"] .customize-field select {
+  background: #f8f9f4;
+  border-color: #b6bab3;
+}

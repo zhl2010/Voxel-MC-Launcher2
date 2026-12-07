@@ -41,9 +41,9 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
                        const nlohmann::json& payload, std::atomic<bool>* cancel = nullptr,
                        const InstallProgressFn& progress = {});
 
-// 列出某个目标目录下已安装的内容文件名。
-nlohmann::json Installed(const std::wstring& gameDir, const std::string& targetVersionId,
-                         bool isolated);
+// 列出某个目标目录下已安装的内容文件名。目录位置按 PCL 风格的隔离策略决定。
+nlohmann::json Installed(const nlohmann::json& settings, const std::wstring& gameDir,
+                         const std::string& targetVersionId);
 
 // ---- 本地内容管理（模组 / 资源包 / 光影包）----
 // payload: { projectType, targetVersionId }，targetVersionId 非空表示只读该实例自己的目录。
@@ -51,14 +51,17 @@ nlohmann::json Installed(const std::wstring& gameDir, const std::string& targetV
 //   mods         → disabled 看 .disabled 后缀（与 PCL 一致）
 //   resourcepack → enabled 看 options.txt 的 resourcePacks
 //   shader       → selected 看 config/iris.properties 的 shaderPack
-nlohmann::json LocalList(const std::wstring& gameDir, const nlohmann::json& payload);
+nlohmann::json LocalList(const nlohmann::json& settings, const std::wstring& gameDir,
+                         const nlohmann::json& payload);
 
 // payload: { projectType, targetVersionId, name, enabled }
 // mods 走改名，资源包走 options.txt，光影走 iris.properties（启用=选中为当前光影）。
-nlohmann::json SetEnabled(const std::wstring& gameDir, const nlohmann::json& payload);
+nlohmann::json SetEnabled(const nlohmann::json& settings, const std::wstring& gameDir,
+                          const nlohmann::json& payload);
 
 // payload: { projectType, targetVersionId, names:[...] }
-nlohmann::json Remove(const std::wstring& gameDir, const nlohmann::json& payload);
+nlohmann::json Remove(const nlohmann::json& settings, const std::wstring& gameDir,
+                      const nlohmann::json& payload);
 
 // 取项目图标（返回 data URL，避免页面跨域）。payload: { iconUrl }
 nlohmann::json Icon(const nlohmann::json& settings, const nlohmann::json& payload);

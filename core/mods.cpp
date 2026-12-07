@@ -1,6 +1,7 @@
 #include "mods.h"
 
 #include "crypto.h"
+#include "config.h"
 #include "fs.h"
 #include "installer.h"
 #include "util.h"
@@ -158,10 +159,14 @@ void BaseInfoOf(const std::wstring& gameDir, const std::string& id, std::string*
     }
 }
 
-std::wstring TargetDir(const std::wstring& gameDir, const std::string& projectType,
-                       const std::string& targetVersionId, bool* isolatedOut) {
+std::wstring TargetDir(const nlohmann::json& settings, const std::wstring& gameDir,
+                       const std::string& projectType, const std::string& targetVersionId,
+                       bool* isolatedOut) {
     const std::string folder = DirNameFor(projectType);
-    if (!targetVersionId.empty() && SafeVersionId(targetVersionId)) {
+    // 目录位置只看这个版本实际隔不隔离：隔离才进 versions/<id>/mods，
+    // 否则就是公共 mods（PCL 不隔离时也是这么放的）
+    if (!targetVersionId.empty() && SafeVersionId(targetVersionId) &&
+        InstanceIsolated(settings, gameDir, targetVersionId)) {
         if (isolatedOut) *isolatedOut = true;
         return fs::Join(fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(targetVersionId)),
                         Utf8ToWide(folder));
@@ -452,7 +457,7 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
     if (fileName == "." || fileName == "..") fileName = "download.bin";
 
     bool isolated = false;
-    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
+    const std::wstring dir = TargetDir(settings, gameDir, projectType, targetVersionId, &isolated);
     if (!fs::EnsureDir(dir)) {
         throw std::runtime_error("无法创建目录：" + WideToUtf8(dir));
     }
@@ -530,12 +535,14 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
                           {"isolated", isolated}};
 }
 
-nlohmann::json Installed(const std::wstring& gameDir, const std::string& targetVersionId,
-                         bool isolated) {
+nlohmann::json Installed(const nlohmann::json& settings, const std::wstring& gameDir,
+                         const std::string& targetVersionId) {
+    const bool isolated =
+        !targetVersionId.empty() && InstanceIsolated(settings, gameDir, targetVersionId);
     nlohmann::json out = nlohmann::json::object();
     for (const char* type : {"mod", "resourcepack", "shader"}) {
         const std::wstring dir =
-            TargetDir(gameDir, type, isolated ? targetVersionId : std::string(), nullptr);
+            TargetDir(settings, gameDir, type, isolated ? targetVersionId : std::string(), nullptr);
         nlohmann::json files = nlohmann::json::array();
         for (const auto& path : fs::ListFiles(dir, false)) {
             const std::wstring name = fs::BaseName(path);
@@ -770,15 +777,16 @@ bool WriteIrisShader(const std::wstring& runtimeDir, const std::string& pack) {
 
 }  // namespace
 
-nlohmann::json LocalList(const std::wstring& gameDir, const nlohmann::json& payload) {
+nlohmann::json LocalList(const nlohmann::json& settings, const std::wstring& gameDir,
+                         const nlohmann::json& payload) {
     const std::string projectType = payload.value("projectType", std::string("mod"));
     const std::string targetVersionId = payload.value("targetVersionId", std::string());
 
     bool isolated = false;
-    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
+    const std::wstring dir = TargetDir(settings, gameDir, projectType, targetVersionId, &isolated);
     // 隔离目录和公共目录都要看：游戏实际会读两处，用户也想知道两边各有什么
     std::vector<std::wstring> dirs{dir};
-    if (isolated) dirs.push_back(TargetDir(gameDir, projectType, std::string(), nullptr));
+    if (isolated) dirs.push_back(TargetDir(settings, gameDir, projectType, std::string(), nullptr));
 
     const std::wstring runtimeDir = isolated
                                         ? fs::Join(fs::Join(gameDir, L"versions"),
@@ -832,7 +840,8 @@ nlohmann::json LocalList(const std::wstring& gameDir, const nlohmann::json& payl
     return nlohmann::json{{"dir", WideToUtf8(dir)}, {"isolated", isolated}, {"items", items}};
 }
 
-nlohmann::json SetEnabled(const std::wstring& gameDir, const nlohmann::json& payload) {
+nlohmann::json SetEnabled(const nlohmann::json& settings, const std::wstring& gameDir,
+                          const nlohmann::json& payload) {
     const std::string projectType = payload.value("projectType", std::string("mod"));
     const std::string targetVersionId = payload.value("targetVersionId", std::string());
     const std::string name = payload.value("name", std::string());
@@ -840,11 +849,8 @@ nlohmann::json SetEnabled(const std::wstring& gameDir, const nlohmann::json& pay
     if (!SafeContentName(name)) throw std::runtime_error("文件名非法");
 
     bool isolated = false;
-    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
-    const std::wstring runtimeDir = isolated
-                                        ? fs::Join(fs::Join(gameDir, L"versions"),
-                                                   Utf8ToWide(targetVersionId))
-                                        : gameDir;
+    const std::wstring dir = TargetDir(settings, gameDir, projectType, targetVersionId, &isolated);
+    const std::wstring runtimeDir = RuntimeDirFor(settings, gameDir, targetVersionId);
 
     if (projectType == "mod") {
         const std::wstring plain = fs::Join(dir, Utf8ToWide(name));
@@ -880,7 +886,8 @@ nlohmann::json SetEnabled(const std::wstring& gameDir, const nlohmann::json& pay
     return nlohmann::json{{"ok", true}, {"enabled", want}};
 }
 
-nlohmann::json Remove(const std::wstring& gameDir, const nlohmann::json& payload) {
+nlohmann::json Remove(const nlohmann::json& settings, const std::wstring& gameDir,
+                      const nlohmann::json& payload) {
     const std::string projectType = payload.value("projectType", std::string("mod"));
     const std::string targetVersionId = payload.value("targetVersionId", std::string());
     if (!payload.contains("names") || !payload["names"].is_array()) {
@@ -888,11 +895,8 @@ nlohmann::json Remove(const std::wstring& gameDir, const nlohmann::json& payload
     }
 
     bool isolated = false;
-    const std::wstring dir = TargetDir(gameDir, projectType, targetVersionId, &isolated);
-    const std::wstring runtimeDir = isolated
-                                        ? fs::Join(fs::Join(gameDir, L"versions"),
-                                                   Utf8ToWide(targetVersionId))
-                                        : gameDir;
+    const std::wstring dir = TargetDir(settings, gameDir, projectType, targetVersionId, &isolated);
+    const std::wstring runtimeDir = RuntimeDirFor(settings, gameDir, targetVersionId);
 
     nlohmann::json removed = nlohmann::json::array();
     nlohmann::json missing = nlohmann::json::array();

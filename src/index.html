@@ -415,6 +415,14 @@
                 </label>
                 <div class="customize-icons" id="detailIconPicker" role="group" aria-label="选择版本图标"></div>
                 <button id="detailUploadIcon" class="ghost-btn small">上传自定义图标</button>
+                <label class="customize-field isolation-field">
+                  <span>版本隔离</span>
+                  <select id="detailIsolation">
+                    <option value="default">跟随全局设置</option>
+                    <option value="on">隔离：本版本独享 mods、存档</option>
+                    <option value="off">不隔离：与其它版本共用</option>
+                  </select>
+                </label>
               </div>
               <p id="detailDate" class="detail-date">从左侧列表中选择版本，查看安装信息。</p>
 
@@ -802,15 +810,15 @@
                 </div>
                 <span class="mini-badge">NETWORK</span>
               </div>
-              <label class="toggle-row">
-                <span>
-                  <strong>版本隔离</strong>
-                  <small>每个版本使用独立的 mods、存档与配置（PCL 风格：versions\&lt;版本名&gt;\）</small>
-                </span>
-                <input id="versionIsolation" type="checkbox" data-setting="versionIsolation" />
-                <i class="toggle"></i>
+              <label class="field">
+                <span>版本隔离</span>
+                <select id="isolationMode" data-setting="isolationMode">
+                  <option value="off">不隔离：所有版本共用 mods 与存档</option>
+                  <option value="modded">只隔离装得下模组的版本（推荐，PCL 风格）</option>
+                  <option value="all">全部隔离：每个版本都有自己的 mods 与存档</option>
+                </select>
               </label>
-              <p class="field-hint">开启后，模组会安装到当前版本的 mods 文件夹，游戏也只读取该版本的存档与配置；关闭时所有版本共用游戏目录。</p>
+              <p class="field-hint">隔离后，该版本的模组、存档、资源包与配置都放在 <code>versions\&lt;版本名&gt;\</code> 里；不隔离时统一放在 <code>.minecraft</code> 根目录，和 PCL 的「版本隔离」含义一致。单个版本可以在版本详情里单独覆盖。</p>
               <label class="field">
                 <span>自定义资源下载源</span>
                 <input id="downloadSource" type="text" placeholder="例如 https://mirror.example.com（留空则自动测速选择最快源）" spellcheck="false" />

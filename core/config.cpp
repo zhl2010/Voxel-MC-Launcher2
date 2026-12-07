@@ -1,8 +1,12 @@
 #include "config.h"
 
 #include "fs.h"
+#include "installer.h"
 #include "platform/os.h"
+#include "vmeta.h"
 
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <vector>
 
@@ -193,7 +197,8 @@ nlohmann::json DefaultSettings() {
         {"mirrorForge", true},
         {"mirrorNeoForge", true},
         {"forceLocal", false},
-        {"versionIsolation", true},
+        // PCL 风格：默认只隔离装得下模组的版本，原版共用存档与 mods
+        {"isolationMode", "modded"},
         {"downloadSource", ""},
         {"lastPlayed", ""}};
 }
@@ -234,6 +239,17 @@ nlohmann::json LoadSettings() {
     if (parsed.is_discarded() || !parsed.is_object()) return defaults;
 
     if (!parsed.contains("settings") || !parsed["settings"].is_object()) return defaults;
+
+    // 老配置只有布尔 versionIsolation：开过就继续全隔离，没开过就不隔离。
+    // 直接丢弃会让人"升级完存档换位置"，所以先映射再合并。
+    if (parsed["settings"].contains("versionIsolation") &&
+        !parsed["settings"].contains("isolationMode")) {
+        const bool legacy = parsed["settings"]["versionIsolation"].is_boolean()
+                                ? parsed["settings"]["versionIsolation"].get<bool>()
+                                : true;
+        parsed["settings"]["isolationMode"] = legacy ? "all" : "off";
+    }
+
     nlohmann::json merged = MergeAllowed(parsed["settings"], defaults);
     CoerceTypes(merged);
 
@@ -243,6 +259,65 @@ nlohmann::json LoadSettings() {
         merged["minMemory"] = std::max(512, maxMem - 512);
     }
     return merged;
+}
+
+// ---- PCL 风格版本隔离 ----
+
+bool VersionLooksModded(const std::wstring& gameDir, const std::string& versionId) {
+    if (versionId.empty() || !SafeVersionId(versionId)) return false;
+
+    // 1) id 里带加载器关键字，够快也够准（PCL 也是先看名字）
+    std::string lower = versionId;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    for (const char* marker : {"fabric", "forge", "neoforge", "quilt", "optifine", "liteloader"}) {
+        if (lower.find(marker) != std::string::npos) return true;
+    }
+
+    // 2) 看版本 json：带 inheritsFrom 的一定是加载器/派生实例，原版不会继承
+    const std::wstring path = fs::Join(
+        fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(versionId)),
+        Utf8ToWide(versionId) + L".json");
+    const nlohmann::json doc = nlohmann::json::parse(fs::ReadText(path), nullptr, false);
+    if (!doc.is_object()) return false;
+    if (!doc.value("inheritsFrom", std::string()).empty()) return true;
+
+    // 3) mainClass / 库名里的加载器痕迹（独立化过的实例没有 inheritsFrom）
+    const std::string mainClass = doc.value("mainClass", std::string());
+    for (const char* marker : {"launchwrapper", "fabric", "forge", "knot", "bootstraplauncher",
+                               "optifine", "quilt"}) {
+        if (mainClass.find(marker) != std::string::npos) return true;
+    }
+    if (doc.contains("libraries") && doc["libraries"].is_array()) {
+        for (const auto& library : doc["libraries"]) {
+            if (!library.is_object()) continue;
+            const std::string name = library.value("name", std::string());
+            for (const char* marker : {"fabric-loader", "quilt-loader", "forge", "neoforge",
+                                       "optifine", "liteloader"}) {
+                if (name.find(marker) != std::string::npos) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool InstanceIsolated(const nlohmann::json& settings, const std::wstring& gameDir,
+                      const std::string& versionId) {
+    // 单版本覆盖优先（PCL 的「单独版本隔离」）
+    const std::string override = vmeta::Load(versionId).isolation;
+    if (override == "on") return true;
+    if (override == "off") return false;
+
+    const std::string mode = settings.value("isolationMode", std::string("modded"));
+    if (mode == "off") return false;
+    if (mode == "all") return true;
+    return VersionLooksModded(gameDir, versionId);
+}
+
+std::wstring RuntimeDirFor(const nlohmann::json& settings, const std::wstring& gameDir,
+                           const std::string& versionId) {
+    if (versionId.empty() || !InstanceIsolated(settings, gameDir, versionId)) return gameDir;
+    return fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(versionId));
 }
 
 bool SaveSettings(const nlohmann::json& settings) {

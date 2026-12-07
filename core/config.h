@@ -40,4 +40,21 @@ bool SaveSettings(const nlohmann::json& settings);
 // 只保留合法键，并把读到的值覆盖到 base 上
 nlohmann::json MergeAllowed(const nlohmann::json& patch, const nlohmann::json& base);
 
+// ---- PCL 风格版本隔离 ----
+//
+// 全局三档（isolationMode）：
+//   "off"    不隔离：所有版本共用 .minecraft 根下的 mods / saves / resourcepacks
+//   "modded" 只隔离装得下模组的版本（带 Fabric/Forge/NeoForge/Quilt/OptiFine 的实例）
+//   "all"    全部隔离
+// 单版本可以在 version-meta 里覆盖（isolation = "on" / "off"），对应 PCL 的「单独版本隔离」。
+bool VersionLooksModded(const std::wstring& gameDir, const std::string& versionId);
+
+// 这个版本实际要不要用独立运行目录（versions/<id>\）
+bool InstanceIsolated(const nlohmann::json& settings, const std::wstring& gameDir,
+                      const std::string& versionId);
+
+// 隔离时是 versions/<id>，否则是游戏根目录
+std::wstring RuntimeDirFor(const nlohmann::json& settings, const std::wstring& gameDir,
+                           const std::string& versionId);
+
 }  // namespace voxel

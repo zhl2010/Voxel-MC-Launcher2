@@ -6,6 +6,7 @@
 #include "loader.h"
 #include "proc.h"
 #include "util.h"
+#include "vmeta.h"
 
 #include "../net/http.h"
 #include "platform/os.h"
@@ -253,6 +254,14 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
     {
         std::wstring flattenError;
         FlattenInstance(gameDir, settings, id, &flattenError);
+    }
+
+    // PCL 的整合包也强制开版本隔离：包里的 mods / 存档 / 配置都放实例目录，
+    // 不然会和公共 mods 混在一起，换个整合包就互相打架
+    {
+        vmeta::Meta meta = vmeta::Load(id);
+        meta.isolation = "on";
+        vmeta::Save(id, meta);
     }
 
     // 安装期一次性把游戏本体装完（库、资源对象、natives），

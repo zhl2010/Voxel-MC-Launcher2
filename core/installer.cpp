@@ -675,8 +675,8 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
             }
             if (index.contains("objects") && index["objects"].is_object()) {
                 const std::wstring objectsRoot = fs::Join(fs::Join(gameDir, L"assets"), L"objects");
-                // 旧版游戏的资源目录跟着运行目录走：版本隔离时在 versions/<id>/resources
-                const bool isolation = settings.value("versionIsolation", false);
+                // 旧版游戏的资源目录跟着运行目录走：隔离时在 versions/<id>/resources
+                const bool isolation = InstanceIsolated(settings, gameDir, version.id);
                 const std::wstring legacyRoot = fs::Join(
                     isolation ? fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(version.id))
                               : gameDir,
