@@ -1509,6 +1509,9 @@ function populateContentTargets() {
   dom.installedSummary.textContent = `共 ${list.length} 个已安装版本`
   const fragment = document.createDocumentFragment()
   for (const item of list) {
+    // 每行套一层容器：改图标展开的选择器挂在行下面，别挤进按钮组
+    const block = document.createElement('div')
+    block.className = 'installed-block'
     const row = document.createElement('article')
     row.className = 'installed-row'
 
@@ -1537,10 +1540,19 @@ function populateContentTargets() {
     const actions = document.createElement('div')
     actions.className = 'installed-actions'
 
+    const isActiveVersion = item.id === getActiveVersion()
+
     const useBtn = document.createElement('button')
     useBtn.className = 'ghost-btn small'
-    useBtn.textContent = item.id === getActiveVersion() ? '当前使用' : '使用'
-    useBtn.disabled = item.id === getActiveVersion()
+    if (isActiveVersion) {
+      // 选中的那个版本反色填满，比灰按钮上的"当前使用"一眼就能看出来
+      useBtn.classList.add('in-use')
+      useBtn.textContent = '当前使用'
+      useBtn.disabled = true
+      useBtn.title = '启动器和「开始游戏」按钮默认启动这个版本'
+    } else {
+      useBtn.textContent = '使用'
+    }
     useBtn.addEventListener('click', async () => {
       try {
         await invoke(api.saveSettings({ version: item.id }))
@@ -1553,6 +1565,114 @@ function populateContentTargets() {
       } catch (error) {
         toast(error.message, 'error')
       }
+    })
+
+    // 改名：标题就地变成输入框，回车保存、Esc 取消，不弹窗
+    const renameBtn = document.createElement('button')
+    renameBtn.className = 'ghost-btn small'
+    renameBtn.textContent = '改名'
+    renameBtn.title = '给这个版本起个自己的名字（只影响显示，不动文件夹）'
+    renameBtn.addEventListener('click', () => {
+      if (copy.querySelector('.installed-rename')) return
+      const input = document.createElement('input')
+      input.className = 'installed-rename'
+      input.maxLength = 48
+      input.placeholder = item.id
+      input.value = item.displayName || ''
+      copy.replaceChildren(input)
+      input.focus()
+      input.select()
+      let settled = false
+      const finish = async (save) => {
+        if (settled) return
+        settled = true
+        const name = save ? input.value.trim() : (item.displayName || '')
+        if (!save || name === (item.displayName || '')) {
+          renderInstalledVersions().catch(() => {})
+          return
+        }
+        try {
+          await invoke(api.renameVersion(item.id, name))
+          const target = state.versions.find((v) => v.id === item.id)
+          if (target) target.displayName = name
+          renderVersionList()
+          await renderInstalledVersions()
+          updateHomeVersion()
+          toast(name ? `已改名为 ${name}` : `已恢复显示 ${item.id}`, 'success')
+        } catch (error) {
+          toast(error.message, 'error')
+          renderInstalledVersions().catch(() => {})
+        }
+      }
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          input.blur()
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          finish(false)
+        }
+      })
+      input.addEventListener('blur', () => finish(true))
+    })
+
+    // 改图标：行下面展开内置方块 + 上传 PNG
+    const iconBtn = document.createElement('button')
+    iconBtn.className = 'ghost-btn small'
+    iconBtn.textContent = '改图标'
+    iconBtn.title = '换这个版本在列表里显示的图标'
+    iconBtn.addEventListener('click', () => {
+      const opened = block.querySelector('.installed-icon-picker')
+      if (opened) {
+        opened.remove()
+        iconBtn.classList.remove('in-use')
+        return
+      }
+      const picker = document.createElement('div')
+      picker.className = 'installed-icon-picker'
+      const applyKey = async (key) => {
+        try {
+          await invoke(api.renameVersion(item.id, undefined, key))
+          const target = state.versions.find((v) => v.id === item.id)
+          if (target) target.icon = key
+          renderVersionList()
+          await renderInstalledVersions()
+          toast('图标已更新', 'success')
+        } catch (error) {
+          toast(error.message, 'error')
+        }
+      }
+      const currentKey = item.icon || DEFAULT_VERSION_ICON
+      for (const key of IMAGE_ICON_ORDER) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'icon-choice'
+        if (key === currentKey) button.classList.add('active')
+        button.title = IMAGE_ICONS[key].label
+        button.innerHTML = imageIconTag(key)
+        button.addEventListener('click', () => applyKey(key))
+        picker.append(button)
+      }
+      const upload = document.createElement('button')
+      upload.type = 'button'
+      upload.className = 'ghost-btn small'
+      upload.textContent = '上传 PNG'
+      upload.addEventListener('click', async () => {
+        try {
+          const result = await invoke(api.setVersionIcon(item.id))
+          if (result?.cancelled) return
+          const target = state.versions.find((v) => v.id === item.id)
+          if (target) target.icon = 'custom'
+          renderVersionList()
+          await renderInstalledVersions()
+          toast('图标已更新', 'success')
+        } catch (error) {
+          toast(error.message, 'error')
+        }
+      })
+      picker.append(upload)
+      block.append(picker)
+      iconBtn.classList.add('in-use')
     })
 
     const folderBtn = document.createElement('button')
@@ -1608,9 +1728,10 @@ function populateContentTargets() {
       }
     })
 
-    actions.append(useBtn, folderBtn, repairBtn, delBtn)
+    actions.append(useBtn, renameBtn, iconBtn, folderBtn, repairBtn, delBtn)
     row.append(main, actions)
-    fragment.append(row)
+    block.append(row)
+    fragment.append(block)
   }
   dom.installedList.replaceChildren(fragment)
 }

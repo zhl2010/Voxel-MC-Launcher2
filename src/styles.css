@@ -9335,6 +9335,60 @@ html[data-theme="light"] .directory-row .text-btn:hover {
   flex-shrink: 0;
 }
 
+/* 当前选中的那个版本：按钮反色填满，一眼能认出来 */
+.installed-actions .ghost-btn.in-use,
+.installed-actions .ghost-btn.in-use:disabled {
+  color: var(--bg);
+  border-color: var(--text);
+  background: var(--text);
+  font-weight: 600;
+  cursor: default;
+}
+
+.installed-actions .ghost-btn.in-use:hover:disabled {
+  color: var(--bg);
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.installed-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.installed-icon-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="light"] .installed-icon-picker {
+  background: #eef0e9;
+  border-color: #b6bab3;
+}
+
+.installed-rename {
+  width: 100%;
+  max-width: 220px;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 600;
+}
+
+.installed-rename:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
 .installed-empty {
   padding: 32px 16px;
   text-align: center;
