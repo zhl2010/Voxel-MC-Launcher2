@@ -1,7 +1,7 @@
 name: build-cli
 
-# 云端产出 Linux / macOS 的命令行版二进制。
-# Windows 版走本地 build-cli.cmd（需要 WebView2 / MSVC），不在这里跑。
+# 云端产出各架构的命令行版二进制。
+# 覆盖：Windows x64/x86、Linux x64/x86/arm64、macOS arm64/x64。
 on:
   push:
     branches: [main]
@@ -9,19 +9,68 @@ on:
   workflow_dispatch:
 
 jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 配置
+        # Windows 侧用 winhttp / bcrypt，不需要 curl 与 openssl
+        run: cmake -S . -B build/win -DVOXEL_GUI=OFF -A ${{ matrix.arch == 'x64' && 'x64' || 'Win32' }}
+
+      - name: 构建
+        run: cmake --build build/win --config Release --target voxel-cli
+
+      - name: 冒烟
+        run: |
+          .\build\win\Release\voxel-cli.exe --version
+          .\build\win\Release\voxel-cli.exe --lang en --help > $null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxel-cli-windows-${{ matrix.arch }}
+          path: build/win/Release/voxel-cli.exe
+          if-no-files-found: error
+
   linux:
-    name: Linux x64
-    runs-on: ubuntu-22.04
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+            extra: ''
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            extra: ''
+          # 32 位 Linux 需要 multilib 的 curl/openssl 头文件与库
+          - arch: x86
+            runner: ubuntu-22.04
+            extra: '-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32 -DCMAKE_LIBRARY_PATH=/usr/lib/i386-linux-gnu -DCURL_LIBRARY=/usr/lib/i386-linux-gnu/libcurl.so -DOPENSSL_SSL_LIBRARY=/usr/lib/i386-linux-gnu/libssl.so -DOPENSSL_CRYPTO_LIBRARY=/usr/lib/i386-linux-gnu/libcrypto.so'
     steps:
       - uses: actions/checkout@v4
 
       - name: 安装依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ libcurl4-openssl-dev libssl-dev
+          if [ "${{ matrix.arch }}" = "x86" ]; then
+            sudo dpkg --add-architecture i386
+            sudo apt-get update
+            sudo apt-get install -y cmake gcc-multilib g++-multilib pkg-config \
+              libcurl4-openssl-dev:i386 libssl-dev:i386 zlib1g-dev:i386
+          else
+            sudo apt-get install -y cmake g++ libcurl4-openssl-dev libssl-dev
+          fi
 
       - name: 配置
-        run: cmake -S . -B build/linux -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build/linux -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release ${{ matrix.extra }}
 
       - name: 构建
         run: cmake --build build/linux --target voxel-cli --parallel
@@ -30,16 +79,25 @@ jobs:
         run: |
           ./build/linux/voxel-cli --version
           ./build/linux/voxel-cli --lang en --help > /dev/null
+          file ./build/linux/voxel-cli
 
       - uses: actions/upload-artifact@v4
         with:
-          name: voxel-cli-linux-x64
+          name: voxel-cli-linux-${{ matrix.arch }}
           path: build/linux/voxel-cli
           if-no-files-found: error
 
   macos:
-    name: macOS arm64
-    runs-on: macos-latest
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -60,26 +118,10 @@ jobs:
         run: |
           ./build/macos/voxel-cli --version
           ./build/macos/voxel-cli --lang en --help > /dev/null
+          file ./build/macos/voxel-cli
 
       - uses: actions/upload-artifact@v4
         with:
-          name: voxel-cli-macos-arm64
+          name: voxel-cli-macos-${{ matrix.arch }}
           path: build/macos/voxel-cli
           if-no-files-found: error
-
-  # 需要 Intel Mac 的二进制时，把下面这段的注释去掉（GitHub 的 x64 标签是 macos-15-intel）：
-  # macos-intel:
-  #   name: macOS x64
-  #   runs-on: macos-15-intel
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - run: brew install cmake curl openssl@3
-  #     - run: |
-  #         PREFIX="$(brew --prefix curl);$(brew --prefix openssl@3)"
-  #         cmake -S . -B build/macos -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release \
-  #               -DCMAKE_PREFIX_PATH="$PREFIX"
-  #     - run: cmake --build build/macos --target voxel-cli --parallel
-  #     - uses: actions/upload-artifact@v4
-  #       with:
-  #         name: voxel-cli-macos-x64
-  #         path: build/macos/voxel-cli
