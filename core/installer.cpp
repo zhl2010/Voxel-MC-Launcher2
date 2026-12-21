@@ -922,7 +922,10 @@ bool ExtractNatives(const VersionPlan& plan, const std::wstring& gameDir, const 
             std::error_code stampEc;
             const auto stamp = std::filesystem::last_write_time(fs::ToPath(jar), stampEc);
             if (!stampEc) {
-                fingerprint += ":" + std::to_string(stamp.time_since_epoch().count());
+                // 计时单位的底层类型在不同标准库下不一致（libc++ 上会撞上
+                // to_string 重载歧义），先转成 long long 再拼接
+                fingerprint +=
+                    ":" + std::to_string(static_cast<long long>(stamp.time_since_epoch().count()));
             }
         }
         if (fs::Exists(marker) && fs::ReadText(marker) == fingerprint) continue;
