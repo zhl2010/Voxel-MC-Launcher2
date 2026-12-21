@@ -1,0 +1,85 @@
+name: build-cli
+
+# 云端产出 Linux / macOS 的命令行版二进制。
+# Windows 版走本地 build-cli.cmd（需要 WebView2 / MSVC），不在这里跑。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libcurl4-openssl-dev libssl-dev
+
+      - name: 配置
+        run: cmake -S . -B build/linux -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release
+
+      - name: 构建
+        run: cmake --build build/linux --target voxel-cli --parallel
+
+      - name: 冒烟
+        run: |
+          ./build/linux/voxel-cli --version
+          ./build/linux/voxel-cli --lang en --help > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxel-cli-linux-x64
+          path: build/linux/voxel-cli
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        # macOS 自带的 LibreSSL 不能用于 OpenSSL 3 接口，单独装 brew 版本
+        run: brew install cmake curl openssl@3
+
+      - name: 配置
+        run: |
+          PREFIX="$(brew --prefix curl);$(brew --prefix openssl@3)"
+          cmake -S . -B build/macos -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH="$PREFIX"
+
+      - name: 构建
+        run: cmake --build build/macos --target voxel-cli --parallel
+
+      - name: 冒烟
+        run: |
+          ./build/macos/voxel-cli --version
+          ./build/macos/voxel-cli --lang en --help > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxel-cli-macos-arm64
+          path: build/macos/voxel-cli
+          if-no-files-found: error
+
+  # 需要 Intel Mac 的二进制时，把下面这段的注释去掉（GitHub 的 x64 标签是 macos-15-intel）：
+  # macos-intel:
+  #   name: macOS x64
+  #   runs-on: macos-15-intel
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - run: brew install cmake curl openssl@3
+  #     - run: |
+  #         PREFIX="$(brew --prefix curl);$(brew --prefix openssl@3)"
+  #         cmake -S . -B build/macos -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release \
+  #               -DCMAKE_PREFIX_PATH="$PREFIX"
+  #     - run: cmake --build build/macos --target voxel-cli --parallel
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: voxel-cli-macos-x64
+  #         path: build/macos/voxel-cli
