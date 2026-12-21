@@ -26,6 +26,7 @@ set(VOXEL_CORE_SOURCES
     core/installer.cpp
     core/loader.cpp
     core/mods.cpp
+    core/modpack.cpp
     core/vmeta.cpp
     core/oauth.cpp
     core/skin.cpp
@@ -58,6 +59,18 @@ endif()
 # ---------------------------------------------------------------- 自检 CLI
 add_executable(voxel-selftest tools/selftest.cpp)
 target_link_libraries(voxel-selftest PRIVATE voxel-core)
+
+# ---------------------------------------------------------------- 命令行启动器
+# 与 GUI 版共用 core/launch，仅终端呈现不同；Windows/macOS/Linux 同源。
+add_executable(voxel-cli
+    cli/main.cpp
+    cli/ui.cpp
+    cli/term.cpp
+)
+target_link_libraries(voxel-cli PRIVATE voxel-core)
+if(MSVC)
+    target_compile_options(voxel-cli PRIVATE /utf-8 /EHsc)
+endif()
 
 # ---------------------------------------------------------------- GUI
 if(VOXEL_GUI AND WIN32)
@@ -146,5 +159,5 @@ elseif(VOXEL_GUI AND UNIX AND NOT APPLE)
         ${WEBKIT_41_CFLAGS_OTHER}
         ${WEBKIT_40_CFLAGS_OTHER})
 elseif(VOXEL_GUI AND APPLE)
-    message(STATUS "macOS GUI shell 尚未实现；当前只构建 voxel-core 与 voxel-selftest")
+    message(STATUS "macOS GUI shell 尚未实现；当前构建 voxel-core、voxel-selftest 与 voxel-cli")
 endif()

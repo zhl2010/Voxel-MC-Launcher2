@@ -58,6 +58,15 @@ std::string Facets(const std::vector<std::vector<std::string>>& groups) {
     return UrlEncode(json);
 }
 
+// Modrinth 的字段可能是 null（依赖对象里的 version_id 就是典型），
+// nlohmann 的 value() 读到 null 会抛 type_error，这里统一按空串处理
+std::string StrOf(const nlohmann::json& node, const char* key) {
+    if (!node.is_object()) return std::string();
+    const auto it = node.find(key);
+    if (it == node.end() || !it->is_string()) return std::string();
+    return it->get<std::string>();
+}
+
 nlohmann::json FetchJson(const nlohmann::json& settings, const std::wstring& url,
                          const char* what) {
     std::string body;
@@ -77,15 +86,15 @@ nlohmann::json FetchJson(const nlohmann::json& settings, const std::wstring& url
 nlohmann::json TrimHit(const nlohmann::json& hit) {
     if (!hit.is_object()) return nlohmann::json::object();
     return nlohmann::json{
-        {"projectId", hit.value("project_id", std::string())},
-        {"slug", hit.value("slug", std::string())},
-        {"title", hit.value("title", std::string())},
-        {"description", hit.value("description", std::string())},
-        {"iconUrl", hit.value("icon_url", std::string())},
+        {"projectId", StrOf(hit, "project_id")},
+        {"slug", StrOf(hit, "slug")},
+        {"title", StrOf(hit, "title")},
+        {"description", StrOf(hit, "description")},
+        {"iconUrl", StrOf(hit, "icon_url")},
         {"downloads", hit.value("downloads", 0)},
-        {"author", hit.value("author", std::string())},
+        {"author", StrOf(hit, "author")},
         {"categories", hit.contains("categories") ? hit["categories"] : nlohmann::json::array()},
-        {"projectType", hit.value("project_type", std::string())},
+        {"projectType", StrOf(hit, "project_type")},
     };
 }
 
@@ -148,12 +157,12 @@ void BaseInfoOf(const std::wstring& gameDir, const std::string& id, std::string*
         fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(id)), Utf8ToWide(id) + L".json");
     const nlohmann::json doc = nlohmann::json::parse(fs::ReadText(json), nullptr, false);
     if (doc.is_object()) {
-        const std::string parent = doc.value("inheritsFrom", std::string());
+        const std::string parent = StrOf(doc, "inheritsFrom");
         if (!parent.empty()) {
             *gameVersion = parent;
         } else {
             // 独立化后的实例：来源版本在 voxelBase
-            const std::string base = doc.value("voxelBase", std::string());
+            const std::string base = StrOf(doc, "voxelBase");
             if (!base.empty()) *gameVersion = base;
         }
     }
@@ -240,15 +249,15 @@ nlohmann::json Versions(const nlohmann::json& settings, const nlohmann::json& pa
             const nlohmann::json* file = PrimaryFile(v);
             if (!file) continue;
             out.push_back(nlohmann::json{
-                {"id", v.value("id", std::string())},
-                {"name", v.value("name", std::string())},
-                {"versionNumber", v.value("version_number", std::string())},
+                {"id", StrOf(v, "id")},
+                {"name", StrOf(v, "name")},
+                {"versionNumber", StrOf(v, "version_number")},
                 {"gameVersions", v.contains("game_versions") ? v["game_versions"]
                                                              : nlohmann::json::array()},
                 {"loaders", v.contains("loaders") ? v["loaders"] : nlohmann::json::array()},
-                {"datePublished", v.value("date_published", std::string())},
-                {"downloadUrl", (*file).value("url", std::string())},
-                {"fileName", (*file).value("filename", std::string())},
+                {"datePublished", StrOf(v, "date_published")},
+                {"downloadUrl", StrOf(*file, "url")},
+                {"fileName", StrOf(*file, "filename")},
                 {"fileSize", (*file).value("size", 0)},
             });
         }
@@ -263,12 +272,12 @@ bool FileInfo(const nlohmann::json& version, std::string* url, std::string* name
               uint64_t* size, std::string* sha1) {
     const nlohmann::json* file = PrimaryFile(version);
     if (!file) return false;
-    *url = (*file).value("url", std::string());
-    *name = (*file).value("filename", std::string());
+    *url = StrOf(*file, "url");
+    *name = StrOf(*file, "filename");
     *size = (*file).value("size", 0ull);
     sha1->clear();
     if ((*file).contains("hashes") && (*file)["hashes"].is_object()) {
-        *sha1 = (*file)["hashes"].value("sha1", std::string());
+        *sha1 = StrOf((*file)["hashes"], "sha1");
     }
     return !url->empty();
 }
@@ -304,10 +313,10 @@ void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir
     for (const auto& dep : version["dependencies"]) {
         if (cancel && cancel->load()) throw std::runtime_error("下载已取消");
         if (!dep.is_object()) continue;
-        if (dep.value("dependency_type", std::string()) != "required") continue;
+        if (StrOf(dep, "dependency_type") != "required") continue;
 
-        const std::string depProject = dep.value("project_id", std::string());
-        const std::string depVersion = dep.value("version_id", std::string());
+        const std::string depProject = StrOf(dep, "project_id");
+        const std::string depVersion = StrOf(dep, "version_id");
         if (depVersion.empty() && depProject.empty()) continue;
 
         nlohmann::json depDoc;
@@ -416,12 +425,12 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
         const nlohmann::json* file = PrimaryFile(list.front());
         if (!file) throw std::runtime_error("该项目的最新版本没有可下载文件");
         mainVersion = list.front();
-        chosenVersionId = list.front().value("id", std::string());
-        downloadUrl = (*file).value("url", std::string());
-        fileName = (*file).value("filename", std::string());
+        chosenVersionId = StrOf(list.front(), "id");
+        downloadUrl = StrOf(*file, "url");
+        fileName = StrOf(*file, "filename");
         expectedSize = (*file).value("size", 0ull);
         if ((*file).contains("hashes") && (*file)["hashes"].is_object()) {
-            expectedSha1 = (*file)["hashes"].value("sha1", std::string());
+            expectedSha1 = StrOf((*file)["hashes"], "sha1");
         }
     }
 
@@ -432,11 +441,11 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
         mainVersion = v;
         const nlohmann::json* file = PrimaryFile(v);
         if (!file) throw std::runtime_error("该版本没有可下载文件");
-        downloadUrl = (*file).value("url", std::string());
-        fileName = (*file).value("filename", std::string());
+        downloadUrl = StrOf(*file, "url");
+        fileName = StrOf(*file, "filename");
         expectedSize = (*file).value("size", 0ull);
         if ((*file).contains("hashes") && (*file)["hashes"].is_object()) {
-            expectedSha1 = (*file)["hashes"].value("sha1", std::string());
+            expectedSha1 = StrOf((*file)["hashes"], "sha1");
         }
     }
 
