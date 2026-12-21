@@ -7,6 +7,12 @@ cd "$(dirname "$0")"
 build_dir="build/posix"
 args=(-DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release)
 
+# Termux（安卓）：依赖用 pkg install clang cmake libcurl openssl 装，
+# 前缀是 $PREFIX，直接告诉 CMake，省得它去 /usr 找不到 curl 与 openssl。
+if [ -n "${TERMUX_VERSION:-}" ] || printf '%s' "${PREFIX:-}" | grep -q com.termux; then
+  args+=(-DCMAKE_PREFIX_PATH="${PREFIX}")
+fi
+
 # macOS 自带的是 LibreSSL 和旧版 curl 头文件，优先用 Homebrew 的 openssl@3 / curl
 if [ "$(uname)" = "Darwin" ]; then
   if command -v brew >/dev/null 2>&1; then

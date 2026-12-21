@@ -9795,3 +9795,81 @@ html[data-theme="light"] .customize-field select {
   background: #f8f9f4;
   border-color: #b6bab3;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 已安装页：列表占满剩余高度 + 行内内容管理                                     */
+/* -------------------------------------------------------------------------- */
+
+/* 版本页外层改成纵向 flex：header 与 tab 之后的空间全部让给「已安装」列表 */
+.page[data-page-panel="versions"].active {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.download-pane[data-download-pane="installed"].active {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#installedList.installed-list {
+  flex: 1 1 auto;
+  min-height: 240px;
+  overflow-y: auto;
+}
+
+/* 行内展开的模组 / 资源包 / 光影包管理 */
+.installed-content {
+  margin-top: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid #303430;
+  background: #0d0f0e;
+}
+
+.installed-content-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 9px;
+}
+
+.installed-content-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.installed-content-tabs .ghost-btn.active {
+  border-color: var(--accent, #8fd694);
+  color: var(--accent, #8fd694);
+}
+
+/* 展开着内容面板的那个「内容」按钮 */
+.installed-actions .ghost-btn.is-open {
+  border-color: var(--accent, #8fd694);
+  color: var(--accent, #8fd694);
+}
+
+.installed-content-hint {
+  overflow: hidden;
+  color: var(--muted, #9da19c);
+  font-family: var(--mono, monospace);
+  font-size: 0.5rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.installed-content-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+html[data-theme="light"] .installed-content {
+  border-color: #d3d6cf;
+  background: #f4f6f0;
+}

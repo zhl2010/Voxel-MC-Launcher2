@@ -1728,12 +1728,205 @@ function populateContentTargets() {
       }
     })
 
-    actions.append(useBtn, renameBtn, iconBtn, folderBtn, repairBtn, delBtn)
+    // 内容管理：在这个版本下面就地展开它自己的模组 / 资源包 / 光影包
+    const contentBtn = document.createElement('button')
+    contentBtn.className = 'ghost-btn small'
+    contentBtn.textContent = '内容'
+    contentBtn.title = '管理这个版本的模组、资源包与光影包'
+    const contentPanel = document.createElement('div')
+    contentPanel.className = 'installed-content'
+    contentPanel.hidden = true
+    contentBtn.addEventListener('click', () =>
+      toggleInlineContent(contentBtn, item, contentPanel)
+    )
+
+    actions.append(useBtn, contentBtn, renameBtn, iconBtn, folderBtn, repairBtn, delBtn)
     row.append(main, actions)
-    block.append(row)
+    block.append(row, contentPanel)
     fragment.append(block)
   }
   dom.installedList.replaceChildren(fragment)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 已安装页内嵌的内容管理                                                       */
+/* -------------------------------------------------------------------------- */
+
+const INLINE_CONTENT_TYPES = [
+  { type: 'mod', label: '模组' },
+  { type: 'resourcepack', label: '资源包' },
+  { type: 'shader', label: '光影包' }
+]
+
+/** 点「内容」按钮：就地展开/收起，第一次展开时才去读目录。 */
+async function toggleInlineContent(button, version, panel) {
+  const willOpen = panel.hidden
+  panel.hidden = !willOpen
+  button.classList.toggle('is-open', willOpen)
+  if (!willOpen) return
+  if (!panel.dataset.ready) {
+    panel.dataset.ready = '1'
+    panel.dataset.type = 'mod'
+    buildInlineContentShell(panel, version)
+  }
+  await refreshInlineContent(panel, version)
+}
+
+function buildInlineContentShell(panel, version) {
+  const head = document.createElement('div')
+  head.className = 'installed-content-head'
+
+  const tabs = document.createElement('div')
+  tabs.className = 'installed-content-tabs'
+  for (const entry of INLINE_CONTENT_TYPES) {
+    const tab = document.createElement('button')
+    tab.type = 'button'
+    tab.className = 'ghost-btn tiny'
+    tab.dataset.contentType = entry.type
+    tab.textContent = entry.label
+    tab.addEventListener('click', () => {
+      if (panel.dataset.type === entry.type) return
+      panel.dataset.type = entry.type
+      syncInlineContentTabs(panel)
+      refreshInlineContent(panel, version)
+    })
+    tabs.append(tab)
+  }
+
+  const hint = document.createElement('span')
+  hint.className = 'installed-content-hint'
+  hint.textContent = version.id
+  hint.title = '内容目录：versions/' + version.id
+
+  const body = document.createElement('div')
+  body.className = 'installed-content-body'
+
+  head.append(tabs, hint)
+  panel.append(head, body)
+  syncInlineContentTabs(panel)
+}
+
+function syncInlineContentTabs(panel) {
+  for (const tab of panel.querySelectorAll('[data-content-type]')) {
+    tab.classList.toggle('active', tab.dataset.contentType === panel.dataset.type)
+  }
+}
+
+/** 读这个版本对应目录里的内容，渲染成「状态 + 启用/禁用 + 删除」。 */
+async function refreshInlineContent(panel, version) {
+  const body = panel.querySelector('.installed-content-body')
+  if (!body) return
+  const projectType = panel.dataset.type || 'mod'
+  const frag = document.createDocumentFragment()
+  for (let i = 0; i < 2; i++) {
+    const skeleton = document.createElement('div')
+    skeleton.className = 'installed-skeleton'
+    frag.append(skeleton)
+  }
+  body.replaceChildren(frag)
+
+  let data = null
+  try {
+    data = await invoke(api.listLocalContent({ projectType, targetVersionId: version.id }))
+  } catch (error) {
+    body.replaceChildren(createModsEmpty('无法读取内容目录', error.message))
+    return
+  }
+
+  // 用户可能已经切到别的类型了：拿回来的结果对不上就丢弃
+  if ((panel.dataset.type || 'mod') !== projectType) return
+
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (!items.length) {
+    const label = INLINE_CONTENT_TYPES.find((entry) => entry.type === projectType)?.label || '内容'
+    const empty = createModsEmpty(
+      `这个版本还没有${label}`,
+      `去「内容」标签页搜索安装，装好会出现在这里。`
+    )
+    empty.classList.add('small')
+    body.replaceChildren(empty)
+    return
+  }
+
+  const list = document.createDocumentFragment()
+  for (const item of items) {
+    list.append(buildInlineContentRow(panel, version, projectType, item))
+  }
+  body.replaceChildren(list)
+}
+
+function buildInlineContentRow(panel, version, projectType, item) {
+  const row = document.createElement('div')
+  row.className = 'installed-item content-row'
+  if (item.disabled) row.classList.add('is-disabled')
+
+  const mark = document.createElement('span')
+  mark.className = 'installed-mark'
+  mark.innerHTML = '<svg><use href="#i-package"></use></svg>'
+
+  const copy = document.createElement('div')
+  copy.className = 'installed-copy'
+  const name = document.createElement('strong')
+  name.textContent = item.name
+  name.title = item.fileName || item.name
+  const meta = document.createElement('span')
+  const bits = [formatBytes(item.size)]
+  if (item.loader) bits.push(loaderDisplay(item.loader))
+  if (item.scope === 'shared') bits.push('公共目录')
+  if (projectType === 'shader' ? !item.selected : item.disabled) bits.push('未启用')
+  meta.textContent = bits.filter(Boolean).join(' · ')
+  copy.append(name, meta)
+
+  const actions = document.createElement('div')
+  actions.className = 'content-actions'
+
+  const toggle = document.createElement('button')
+  toggle.type = 'button'
+  toggle.className = 'ghost-btn tiny'
+  toggle.textContent =
+    projectType === 'shader' ? (item.selected ? '取消' : '使用') : item.enabled ? '禁用' : '启用'
+  toggle.addEventListener('click', async () => {
+    toggle.disabled = true
+    try {
+      await invoke(
+        api.setContentEnabled({
+          projectType,
+          targetVersionId: version.id,
+          name: item.name,
+          enabled: !item.enabled
+        })
+      )
+      await refreshInlineContent(panel, version)
+    } catch (error) {
+      toggle.disabled = false
+      toast(`操作失败：${error.message}`, 'error')
+    }
+  })
+
+  const remove = document.createElement('button')
+  remove.type = 'button'
+  remove.className = 'ghost-btn tiny danger'
+  remove.textContent = '删除'
+  remove.addEventListener('click', async () => {
+    const label = INLINE_CONTENT_TYPES.find((entry) => entry.type === projectType)?.label || '内容'
+    if (!window.confirm(`确定删除这个${label}吗？\n${item.name}\n\n文件会直接从磁盘删除，不能恢复。`)) {
+      return
+    }
+    remove.disabled = true
+    try {
+      await invoke(
+        api.removeContent({ projectType, targetVersionId: version.id, names: [item.name] })
+      )
+      await refreshInlineContent(panel, version)
+    } catch (error) {
+      remove.disabled = false
+      toast(`删除失败：${error.message}`, 'error')
+    }
+  })
+
+  actions.append(toggle, remove)
+  row.append(mark, copy, actions)
+  return row
 }
 
 function navigate(page) {

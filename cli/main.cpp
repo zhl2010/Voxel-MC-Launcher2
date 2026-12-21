@@ -137,7 +137,13 @@ std::string PlatformName() {
 #else
     const char* os = "Linux";
 #endif
-    return std::string(os) + (sizeof(void*) == 8 ? " x64" : " x86");
+    // 安卓（Termux / proot）上 sizeof(void*) 也是 8，按 x64 打印会误导排查
+#if defined(__aarch64__)
+    const char* arch = "arm64";
+#else
+    const char* arch = sizeof(void*) == 8 ? "x64" : "x86";
+#endif
+    return std::string(os) + " " + arch;
 }
 
 std::vector<std::string> InstalledVersions(const std::wstring& gameDir) {

@@ -23,6 +23,24 @@ namespace {
 
 int FdOf(void* output) { return static_cast<int>(reinterpret_cast<std::intptr_t>(output)); }
 
+// posix_spawn 只有在支持的平台上才带 addchdir_np；bionic（Termux）、musl 与老 glibc 都没有，
+// 这时 fork 一份自己 chdir 再 exec。子进程里只调用 async-signal-safe 的函数。
+bool SpawnForked(const std::string& exe, char* const* argv, const std::string& cwd, int stdoutFd,
+                 pid_t* pidOut) {
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        setpgid(0, 0);
+        if (chdir(cwd.c_str()) != 0) _exit(127);
+        if (dup2(stdoutFd, STDOUT_FILENO) < 0 || dup2(stdoutFd, STDERR_FILENO) < 0) _exit(127);
+        if (stdoutFd > STDERR_FILENO) close(stdoutFd);
+        execvp(exe.c_str(), argv);
+        _exit(127);
+    }
+    *pidOut = pid;
+    return true;
+}
+
 }  // namespace
 
 bool SpawnCaptured(const std::wstring& exe, const std::vector<std::wstring>& args,
@@ -54,8 +72,34 @@ bool SpawnCaptured(const std::wstring& exe, const std::vector<std::wstring>& arg
 
     const std::string cwdText = WideToUtf8(cwd);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29))
+    constexpr bool kHaveAddChdir = true;
     if (!cwdText.empty()) posix_spawn_file_actions_addchdir_np(&actions, cwdText.c_str());
+#else
+    // bionic / musl / 老 glibc 上没有这个扩展，连符号都不存在，必须整段编译掉
+    constexpr bool kHaveAddChdir = false;
 #endif
+
+    pid_t pid = 0;
+
+    // 工作目录没法交给 posix_spawn 时走 fork：安卓 / Termux 会落到这条路径上，
+    // 少了 chdir，java 的工作目录会停在启动器自己的目录，相对路径的资源和存档全找错。
+    if (!cwdText.empty() && !kHaveAddChdir) {
+        posix_spawn_file_actions_destroy(&actions);
+        const bool forked = SpawnForked(exeText, argv.data(), cwdText, fds[1], &pid);
+        const int forkErrno = errno;
+        close(fds[1]);
+        if (!forked) {
+            close(fds[0]);
+            if (error) {
+                *error = L"无法启动 " + exe + L"（" + Utf8ToWide(std::strerror(forkErrno)) + L"）";
+            }
+            return false;
+        }
+        out->process = static_cast<ProcessHandle>(pid);
+        out->output = reinterpret_cast<void*>(static_cast<std::intptr_t>(fds[0]));
+        out->pid = static_cast<int>(pid);
+        return true;
+    }
 
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
@@ -63,7 +107,6 @@ bool SpawnCaptured(const std::wstring& exe, const std::vector<std::wstring>& arg
     posix_spawnattr_setpgroup(&attributes, 0);
     posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
 
-    pid_t pid = 0;
     const int rc = posix_spawnp(&pid, exeText.c_str(), &actions, &attributes, argv.data(), environ);
 
     posix_spawn_file_actions_destroy(&actions);

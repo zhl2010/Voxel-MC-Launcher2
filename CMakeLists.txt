@@ -51,9 +51,27 @@ if(WIN32)
     target_link_libraries(voxel-core PUBLIC
         winhttp bcrypt crypt32 shell32 shlwapi ole32 advapi32 user32)
 else()
-    find_package(CURL REQUIRED)
-    find_package(OpenSSL REQUIRED)
-    target_link_libraries(voxel-core PUBLIC CURL::libcurl OpenSSL::SSL OpenSSL::Crypto)
+    # Termux / 非标准前缀下 CMake 自带的 FindCURL 经常找不到（既没有 cmake config，
+    # 头和库也不在 /usr），退回 pkg-config；两条路都不通才报错。
+    find_package(CURL QUIET)
+    if(NOT CURL_FOUND)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(CURL_PC REQUIRED IMPORTED_TARGET libcurl)
+        set(VOXEL_CURL_TARGET PkgConfig::CURL_PC)
+    else()
+        set(VOXEL_CURL_TARGET CURL::libcurl)
+    endif()
+
+    find_package(OpenSSL QUIET)
+    if(NOT OPENSSL_FOUND)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(OPENSSL_PC REQUIRED IMPORTED_TARGET openssl)
+        set(VOXEL_SSL_TARGETS PkgConfig::OPENSSL_PC)
+    else()
+        set(VOXEL_SSL_TARGETS OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+
+    target_link_libraries(voxel-core PUBLIC ${VOXEL_CURL_TARGET} ${VOXEL_SSL_TARGETS})
 endif()
 
 # ---------------------------------------------------------------- 自检 CLI

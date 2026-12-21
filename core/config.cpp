@@ -2,6 +2,7 @@
 
 #include "fs.h"
 #include "installer.h"
+#include "platform/host.h"
 #include "platform/os.h"
 #include "vmeta.h"
 
@@ -120,6 +121,13 @@ static std::wstring LegacyUserDataDir() {
 }
 
 std::wstring UserDataDir() {
+    // Termux / 安卓：程序装在 $PREFIX/bin，便携目录会变成 bin/VOXEL。
+    // 那里虽然可写，但混在系统命令目录里既难找也会被 pkg upgrade 牵连，改用 XDG 数据目录。
+    if (platform::IsTermux()) {
+        const std::wstring xdg = LegacyUserDataDir();
+        if (!xdg.empty() && fs::EnsureDir(xdg)) return xdg;
+    }
+
     // 便携优先：数据跟着 exe 走，整个文件夹拷到别处就是完整的一套环境。
     //
     // 但如果 exe 目录不可写（装在 Program Files 之类），硬用会到处报错，
