@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
+  <defs>
+    <!-- 背景点阵 -->
+    <pattern id="dotGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1c1c1c"/>
+    </pattern>
+
+    <!-- 坐标轴箭头 -->
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#efefef"/>
+    </marker>
+  </defs>
+
+  <!-- 全黑背景与外框 -->
+  <rect x="0" y="0" width="500" height="500" fill="#000000"/>
+  <rect x="12" y="12" width="476" height="476" rx="16" fill="#0c0c0c" stroke="#222222" stroke-width="2"/>
+  <rect x="12" y="12" width="476" height="476" rx="16" fill="url(#dotGrid)"/>
+
+  <!-- 右上射线：穿出遮挡后的实线延伸段 + 箭头 + 标签（低层，外部可见） -->
+  <line x1="378" y1="164" x2="430" y2="133"
+        stroke="#efefef" stroke-width="3.5" stroke-linecap="round"
+        marker-end="url(#arrow)"/>
+  <text x="438" y="122" fill="#efefef"
+        font-family="Arial, Helvetica, sans-serif"
+        font-size="21" font-weight="bold">Z</text>
+
+  <!-- 立方体左面 -->
+  <polygon points="108,172 250,255 250,412 108,326" fill="#7b7b7b"/>
+
+  <!-- 立方体右面 -->
+  <polygon points="250,255 392,172 392,326 250,412" fill="#4c4c4c"/>
+
+  <!-- 立方体顶面 -->
+  <polygon points="108,172 250,89 392,172 250,255" fill="#e6e6e6"/>
+
+  <!-- 左面上沿像素条纹 -->
+  <g fill="#a6a6a6" opacity="0.7">
+    <rect x="114" y="176" width="6" height="22"/>
+    <rect x="125" y="182" width="6" height="24"/>
+    <rect x="136" y="189" width="6" height="20"/>
+    <rect x="148" y="196" width="6" height="26"/>
+    <rect x="159" y="202" width="6" height="22"/>
+    <rect x="171" y="209" width="6" height="28"/>
+    <rect x="183" y="216" width="6" height="18"/>
+    <rect x="194" y="222" width="6" height="26"/>
+    <rect x="206" y="229" width="6" height="24"/>
+    <rect x="217" y="236" width="6" height="22"/>
+    <rect x="229" y="243" width="6" height="26"/>
+  </g>
+
+  <!-- 右面上沿像素条纹 -->
+  <g fill="#6a6a6a" opacity="0.7">
+    <rect x="256" y="248" width="6" height="20"/>
+    <rect x="268" y="241" width="6" height="24"/>
+    <rect x="280" y="234" width="6" height="20"/>
+    <rect x="292" y="227" width="6" height="28"/>
+    <rect x="304" y="220" width="6" height="20"/>
+    <rect x="316" y="213" width="6" height="26"/>
+    <rect x="328" y="206" width="6" height="24"/>
+    <rect x="340" y="199" width="6" height="22"/>
+    <rect x="352" y="192" width="6" height="26"/>
+    <rect x="364" y="185" width="6" height="18"/>
+  </g>
+
+  <!-- 顶面散落小方块 -->
+  <g fill="#bcbcbc">
+    <rect x="238" y="138" width="9" height="7"/>
+    <rect x="280" y="158" width="9" height="7" fill="#c8c8c8"/>
+    <rect x="218" y="190" width="9" height="7"/>
+    <rect x="310" y="194" width="9" height="7" fill="#c8c8c8"/>
+  </g>
+
+  <!-- 侧面散落小方块 -->
+  <g fill="#d0d0d0">
+    <!-- 左面 -->
+    <rect x="148" y="286" width="9" height="9"/>
+    <rect x="215" y="250" width="9" height="9"/>
+    <rect x="218" y="220" width="9" height="9"/>
+    <!-- 右面 -->
+    <rect x="282" y="232" width="9" height="9"/>
+    <rect x="320" y="258" width="9" height="9"/>
+    <rect x="378" y="254" width="9" height="9"/>
+    <rect x="292" y="324" width="9" height="9"/>
+  </g>
+
+  <!-- 最高图层：坐标系元素 -->
+  <!-- 右上射线被遮挡段：虚线，绘制在立方体之上以可见 -->
+  <line x1="108" y1="326" x2="378" y2="164"
+        stroke="#efefef" stroke-width="3.5" stroke-linecap="round"
+        stroke-dasharray="8 7"/>
+
+  <!-- 竖轴、右下轴 -->
+  <g stroke="#efefef" stroke-width="3.5" stroke-linecap="round">
+    <line x1="108" y1="326" x2="108" y2="62" marker-end="url(#arrow)"/>
+    <line x1="108" y1="326" x2="342" y2="462" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- 原点 -->
+  <circle cx="108" cy="326" r="4.5" fill="#0c0c0c" stroke="#efefef" stroke-width="2.5"/>
+
+  <!-- 竖轴、右下轴标签 -->
+  <g fill="#efefef" font-family="Arial, Helvetica, sans-serif" font-size="21" font-weight="bold">
+    <text x="80" y="42">Y</text>
+    <text x="360" y="470">X</text>
+  </g>
+</svg>

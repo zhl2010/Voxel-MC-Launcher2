@@ -123,16 +123,8 @@ std::string NowClock() {
     return buffer;
 }
 
-// 诊断输出统一走 json_util.h 的 DebugLog：与 main_native.cpp 写在同一个 %TEMP%\voxel-native.log，
-// 诊断模式下同时镜像到控制台；这里只保留一个转发，避免两套日志格式。
-void DebugLog(const char* format, ...) {
-    char body[4096]{};
-    va_list args;
-    va_start(args, format);
-    vsnprintf(body, sizeof(body), format, args);
-    va_end(args);
-    voxel::native::DebugLog("%s", body);
-}
+// 诊断输出统一走 json_util.h 的 voxel::native::DebugLog（不再是本文件里的同名转发，
+// 否则匿名命名空间里的 DebugLog 会遮蔽 inline 版本造成无限递归/栈溢出）。
 
 // Windows 宿主：窗口操作 + 系统对话框外链
 class NativeHost final : public voxel::app::Host {
@@ -201,7 +193,7 @@ class NativeHost final : public voxel::app::Host {
 Shell::Shell(HWND hwnd, std::shared_ptr<Bridge> bridge, LocalTransport* transport)
     : hwnd_(hwnd), bridge_(std::move(bridge)), transport_(transport) {
     api_ = std::make_unique<Api>();
-    theme_ = nui::MakeTheme(true);
+    theme_ = nui::MakeTheme(true, JStr(settings_, "accentColor"));
     statusText_ = "未登录";
     gfx_.Init(hwnd_);
     selectedVersion_ = "";
@@ -250,7 +242,7 @@ void Shell::Bootstrap() {
         booted_ = true;
 
         const bool dark = JStr(settings_, "themeMode", "dark") != "light";
-        theme_ = nui::MakeTheme(dark);
+        theme_ = nui::MakeTheme(dark, JStr(settings_, "accentColor"));
         selectedVersion_ = JStr(settings_, "version");
         statusText_ = account_.is_object() && account_.contains("name")
                           ? JStr(account_, "name")
@@ -307,8 +299,14 @@ void Shell::RefreshVersions(bool force) {
             selectedVersion_ = wanted;
         }
 
+        // 已选中的已安装版本若已不在列表里（比如刚被删除），同步清掉，避免面板继续指向旧行
+        if (!installedSelected_.empty()) {
+            const VersionRow* picked = FindVersion(installedSelected_);
+            if (!picked || !picked->installed) installedSelected_.clear();
+        }
         RefreshLoaders();
         RefreshInstalled();
+        Invalidate();
     });
 }
 
@@ -347,7 +345,26 @@ void Shell::RefreshLoaders() {
                 loader.available = JBool(*it, "available", false);
                 loaders_.push_back(std::move(loader));
             }
+            // 保持选中项有效：换版本后若原加载器不可用，回退到第一个可用项（一般是原版）
+            const LoaderRow* chosen = nullptr;
+            for (const auto& item : loaders_) {
+                if (item.key == selectedLoader_) { chosen = &item; break; }
+            }
+            if (!chosen || !chosen->available) {
+                selectedLoader_ = "vanilla";
+                for (const auto& item : loaders_) {
+                    if (item.available) { selectedLoader_ = item.key; break; }
+                }
+            }
+            Invalidate();
         });
+}
+
+const LoaderRow* Shell::SelectedLoader() const {
+    for (const auto& item : loaders_) {
+        if (item.key == selectedLoader_) return &item;
+    }
+    return nullptr;
 }
 
 void Shell::RefreshInstalled() {
@@ -399,10 +416,49 @@ void Shell::RefreshModpacks() {
     });
 }
 
+ID2D1Bitmap* Shell::AvatarBitmap() {
+    // 优先级与 WebView 版 applyAvatar 一致：上传的本地皮肤 > 在线皮肤 > 内置默认
+    const std::string custom = JBool(skin_, "custom") ? JStr(skin_, "dataUrl") : std::string();
+    const std::string url = !custom.empty() ? custom : onlineFace_;
+    if (!url.empty()) {
+        if (auto* bmp = gfx_.DataUrlImage(url)) return bmp;
+    }
+    return gfx_.ResourceImage(JStr(skin_, "model") == "alex" ? 107 : 106);
+}
+
+void Shell::DrawAvatarHead(nui::Rect dst) {
+    // 与 WebView 版 headFromSkinUrl 一致：<=8px 的小图整张放大；标准皮肤取头 (8,8,8,8)
+    // 作底层，再把头盔层 (40,8,8,8) 带 alpha 叠上去（不能只画底层，否则看不到头盔/发型）
+    ID2D1Bitmap* bmp = AvatarBitmap();
+    if (!bmp) return;
+    const D2D1_SIZE_F size = bmp->GetSize();
+    if (size.width <= 0 || size.height <= 0) return;
+    if (size.width <= 8.0f && size.height <= 8.0f) {
+        gfx_.Image(bmp, dst);
+        return;
+    }
+    gfx_.ImagePart(bmp, nui::Rect{8, 8, 8, 8}, dst);
+    if (size.width >= 64.0f && size.height >= 32.0f) {
+        gfx_.ImagePart(bmp, nui::Rect{40, 8, 8, 8}, dst);
+    }
+}
+
 void Shell::RefreshSkin() {
-    api_->Call("skin_get", Json::object(), [this](bool ok, const Json& data,
-                                                  const std::string&) {
+    const unsigned request = ++skinRequest_;
+    const std::string requestedUuid = JStr(account_, "uuid");
+    api_->Call("skin_get", Json::object(), [this, request](bool ok, const Json& data,
+                                                           const std::string&) {
+        if (request != skinRequest_) return;
         if (ok && data.is_object()) skin_ = data;
+        Invalidate();
+    });
+    // 在线头像：Microsoft 走 Crafatar，Yggdrasil 走认证站签名纹理（skin_face 为异步命令）
+    api_->Call("skin_face", Json::object(), [this, request, requestedUuid](bool ok, const Json& data,
+                                                                           const std::string&) {
+        if (request != skinRequest_ || requestedUuid != JStr(account_, "uuid")) return;
+        onlineFace_ = ok && data.is_string() ? data.get<std::string>() : std::string();
+        if (onlineFace_.rfind("data:image/", 0) != 0) onlineFace_.clear();
+        Invalidate();
     });
 }
 
@@ -432,7 +488,7 @@ void Shell::SaveSettings(const Json& patch) {
         }
         if (data.is_object()) settings_ = data;
         const bool dark = JStr(settings_, "themeMode", "dark") != "light";
-        theme_ = nui::MakeTheme(dark);
+        theme_ = nui::MakeTheme(dark, JStr(settings_, "accentColor"));
         // 改完立刻重画，首页仪表盘、卡片里的数值都读同一份 settings_
         Invalidate();
     });
@@ -465,6 +521,7 @@ void Shell::Launch() {
         return;
     }
 
+    dismissedTaskIds_.erase("launch");
     launchPending_ = true;
     launchPhase_ = "准备启动…";
     // game_launch 只读磁盘上的配置，必须先落盘再启动
@@ -494,6 +551,7 @@ void Shell::Launch() {
 void Shell::InstallSelected() {
     const VersionRow* row = CurrentVersion();
     if (!row) return;
+    dismissedTaskIds_.erase("install:" + row->id);
     ShowToast("开始下载 " + row->id);
     api_->Call("versions_install", Json{{"versionId", row->id}},
                [this](bool ok, const Json&, const std::string& error) {
@@ -515,6 +573,8 @@ void Shell::VerifySelected() {
 
 void Shell::VerifyVersion(const std::string& id) {
     if (id.empty()) return;
+    dismissedTaskIds_.erase("verify:" + id);
+    dismissedTaskIds_.erase("install:" + id);
     ShowToast("开始校验 " + id);
     api_->Call("game_verify", Json{{"versionId", id}},
                [this](bool ok, const Json& data, const std::string& error) {
@@ -558,6 +618,7 @@ void Shell::InstallLoader(const std::string& loaderKey) {
                  {"loaderVersion", loader->version},
                  {"customName", row->id + "-" + loaderKey}};
 
+    dismissedTaskIds_.erase("loader:" + gameVersion);
     ShowToast("开始安装 " + loader->label + " 加载器");
     api_->Call("loader_install", Json{{"payload", payload}},
                [this](bool ok, const Json& data, const std::string& error) {
@@ -611,6 +672,7 @@ void Shell::InstallProject(const SearchRow& row) {
                      {"targetVersionId", target},
                      {"gameVersion", gameVersion},
                      {"loader", loader}};
+        dismissedTaskIds_.erase("mod:" + row.projectId);
         api_->Call("mods_install", Json{{"payload", payload}},
                    [this, row](bool installed, const Json&, const std::string& err) {
             searchLoading_ = false;
@@ -659,6 +721,7 @@ void Shell::ImportModpack(const std::string& path) {
     if (path.empty()) return;
     Json payload{{"path", path}};
     if (!importName_.empty()) payload["name"] = importName_;
+    dismissedTaskIds_.erase("modpack:" + path);
     ShowToast("开始导入整合包");
     api_->Call("modpack_import", Json{{"payload", payload}},
                [this](bool ok, const Json& data, const std::string& error) {
@@ -811,6 +874,8 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
 void Shell::UpdateTask(const Json& data) {
     const std::string taskId = JStr(data, "taskId");
     if (taskId.empty()) return;
+    // 用户已经清除/取消过的任务：忽略迟到与收尾的进度事件，避免方框又跳出来
+    if (dismissedTaskIds_.count(taskId)) return;
 
     auto it = std::find_if(tasks_.begin(), tasks_.end(),
                            [&](const TaskRow& row) { return row.taskId == taskId; });
@@ -864,9 +929,27 @@ void Shell::UpdateTask(const Json& data) {
 }
 
 void Shell::AddLog(const std::string& level, const std::string& message) {
+    if (message.empty()) return;
+    // 完整保留原始消息，不截断、不省略；界面折行由 PageLogs 按宽度动态排版决定
     std::string line = "[" + NowClock() + "] " + level + "  " + message;
     logs_.push_back(std::move(line));
-    if (logs_.size() > 400) logs_.erase(logs_.begin(), logs_.begin() + 100);
+    // 本次会话日志不再只留 400 条：上限放宽到 20000 行，仅防止极端刷屏拖垮内存
+    if (logs_.size() > 20000) logs_.erase(logs_.begin(), logs_.begin() + 2000);
+    // 同时镜像到原生诊断日志文件 %TEMP%\\voxel-native.log（带时间戳/线程号），便于事后排查
+    // （不 include json_util.h：本文件的 JStr/JBool 等同名兜底函数会与它冲突）
+    char temp[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathA(MAX_PATH, temp);
+    if (tempLen > 0 && tempLen + 20 < MAX_PATH) {
+        strcat_s(temp, "voxel-native.log");
+        if (FILE* file = nullptr; fopen_s(&file, temp, "a") == 0 && file) {
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            fprintf(file, "%02u:%02u:%02u.%03u [%lu] [session][%s] %s\n", now.wHour, now.wMinute,
+                    now.wSecond, now.wMilliseconds, static_cast<unsigned long>(GetCurrentThreadId()),
+                    level.c_str(), message.c_str());
+            fclose(file);
+        }
+    }
     Invalidate();
 }
 

@@ -87,7 +87,7 @@ struct Theme {
     Color dangerSoft;
 };
 
-Theme MakeTheme(bool dark);
+Theme MakeTheme(bool dark, const std::string& accentHex = std::string());
 
 class Gfx;
 
@@ -161,6 +161,8 @@ class Gfx {
                bool wrap = false, bool mono = false);
     float Measure(const std::wstring& s, float size, bool bold = false, bool mono = false);
     float Measure8(const std::string& s, float size, bool bold = false, bool mono = false);
+    // 多行折行文本在给定宽度下的总高度（用于日志/长消息不省略、不截断）
+    float MeasureWrapped8(const std::string& s, float width, float size, bool mono = false);
 
     void PushClip(Rect r);
     void PopClip();
@@ -206,6 +208,7 @@ class Gfx {
     ID2D1SolidColorBrush* brush_ = nullptr;
     float dpi_ = 96.0f;
     unsigned width_ = 0, height_ = 0;
+    bool resizePending_ = false;
     std::map<std::wstring, ID2D1Bitmap*> images_;
     std::map<long long, IDWriteTextFormat*> formats_;
 };

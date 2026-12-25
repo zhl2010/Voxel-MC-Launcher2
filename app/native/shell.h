@@ -141,6 +141,7 @@ class Shell {
     void VerifySelected();
     void VerifyVersion(const std::string& id);
     void InstallLoader(const std::string& loaderKey);
+    const LoaderRow* SelectedLoader() const;
     void InstallProject(const SearchRow& row);
     void ToggleLocalItem(const ContentRow& row, bool enabled);
     void RemoveLocalItem(const ContentRow& row);
@@ -182,6 +183,9 @@ class Shell {
     void SectionTitle(nui::Rect row, const std::string& title, const std::string& hint);
     const VersionRow* CurrentVersion() const;
     const VersionRow* FindVersion(const std::string& id) const;
+    // 头像位图：本地上传皮肤 / 在线账户皮肤（Microsoft、Yggdrasil）/ 内置默认皮肤
+    ID2D1Bitmap* AvatarBitmap();
+    void DrawAvatarHead(nui::Rect dst);
     std::string CurrentVersionId() const;
     std::string CurrentGameVersion() const;
     std::string CurrentLoader() const;
@@ -219,10 +223,13 @@ class Shell {
     Json account_ = Json::object();
     Json gameState_ = Json::object();
     Json skin_ = Json::object();
+    std::string onlineFace_;      // skin_face 返回的在线皮肤 data URL（Microsoft / Yggdrasil）
+    unsigned skinRequest_ = 0;    // 防止旧账户的慢请求覆盖新账户的头像
 
     std::vector<VersionRow> versions_;
     std::vector<LoaderRow> loaders_;
     std::vector<TaskRow> tasks_;
+    std::set<std::string> dismissedTaskIds_;  // 用户点过「清除」的任务：忽略后续进度事件，直到重新发起同类任务
     std::vector<ContentRow> content_;
     std::vector<SearchRow> search_;
     std::vector<PackRow> packs_;
@@ -247,6 +254,7 @@ class Shell {
     ULONGLONG pageChangedAt_ = 0;      // 切页时间，用于 120ms 淡入
     UINT timerMs_ = 1000;              // 当前重绘定时器间隔，避免每帧重启定时器
     std::string selectedVersion_;
+    std::string selectedLoader_ = "vanilla";  // 下载页当前选中的加载器（选项卡片，点主按钮才开始安装）
     std::string installedSelected_;    // 已安装页右侧面板正在编辑的版本
     std::string panelBufferId_;        // 面板上次同步过的版本，用于刷新名字输入框
     std::string versionFilter_;

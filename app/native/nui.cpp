@@ -60,7 +60,47 @@ Color WithAlpha(Color c, float alpha) {
     return c;
 }
 
-Theme MakeTheme(bool dark) {
+static float HexChannel(unsigned v) { return static_cast<float>(v) / 255.0f; }
+static Color HexColor(unsigned rgb, float alpha = 1.0f) {
+    return Color{HexChannel((rgb >> 16) & 0xFFu), HexChannel((rgb >> 8) & 0xFFu), HexChannel(rgb & 0xFFu), alpha};
+}
+static Color AccentFromHex(const std::string& hex, bool dark, bool bright, bool deep) {
+    unsigned rgb = dark ? 0xeef0eau : 0x4d514bu;
+    if (hex.size() == 7 && hex[0] == '#') {
+        unsigned v = 0;
+        bool ok = true;
+        for (size_t i = 1; i < hex.size(); ++i) {
+            char ch = hex[i];
+            int n = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+            if (n < 0) { ok = false; break; }
+            v = (v << 4) | static_cast<unsigned>(n);
+        }
+        if (ok) rgb = v;
+    }
+    // 浅色界面自动压暗到与白字/进度条对比安全的版本（与 WebView applyThemeColor 一致）
+    if (!dark) {
+        const unsigned sr = (rgb >> 16) & 0xFFu, sg = (rgb >> 8) & 0xFFu, sb = rgb & 0xFFu;
+        float amount = 0.0f;
+        unsigned out = rgb;
+        while (amount < 0.84f) {
+            const float r = (sr / 255.0f) * (1.0f - amount), g = (sg / 255.0f) * (1.0f - amount), b = (sb / 255.0f) * (1.0f - amount);
+            const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            out = (static_cast<unsigned>(r * 255.0f) << 16) | (static_cast<unsigned>(g * 255.0f) << 8) | static_cast<unsigned>(b * 255.0f);
+            if (lum <= 0.3f) break;
+            amount += 0.06f;
+        }
+        rgb = out;
+    }
+    Color c = HexColor(rgb);
+    if (bright) {
+        c.r += (1.0f - c.r) * 0.32f; c.g += (1.0f - c.g) * 0.32f; c.b += (1.0f - c.b) * 0.32f;
+    } else if (deep) {
+        c.r *= 0.65f; c.g *= 0.65f; c.b *= 0.65f;
+    }
+    return c;
+}
+
+Theme MakeTheme(bool dark, const std::string& accentHex) {
     Theme t;
     t.dark = dark;
     if (dark) {
@@ -107,6 +147,14 @@ Theme MakeTheme(bool dark) {
         t.accentBright = Rgb(0x747870);
         t.accentDeep = Rgb(0x30332e);
         t.dangerSoft = Color{0.651f, 0.310f, 0.263f, 0.10f};
+    }
+    // 强调色：设置页主题色块可选；缺省保持原来的深/浅色主题默认
+    if (!accentHex.empty()) {
+        t.accent = AccentFromHex(accentHex, dark, false, false);
+        t.accentBright = AccentFromHex(accentHex, dark, true, false);
+        t.accentDeep = AccentFromHex(accentHex, dark, false, true);
+        const float lum = 0.2126f * t.accent.r + 0.7152f * t.accent.g + 0.0722f * t.accent.b;
+        t.accentInk = lum > 0.55f ? Rgb(0x090a0a) : Rgb(0xf2f3ef);
     }
     return t;
 }
@@ -214,9 +262,13 @@ void Gfx::DiscardTarget() {
 }
 
 void Gfx::Resize(UINT width, UINT height) {
-    width_ = width;
-    height_ = height;
-    if (target_) target_->Resize(D2D1::SizeU(width, height));
+    // 只记下目标像素尺寸，真正的 Resize 放到下一帧 Begin 的最前面。
+    // 不能在这里直接 target_->Resize：WM_SIZE 可能在 Paint 期间（点击标题栏全屏按钮）同步到达，
+    // 此时渲染目标正处于 BeginDraw 与 EndDraw 之间，Resize 会失败并静默保留旧的后备缓冲，
+    // 窗口变大后旧画面就被 D2D 拉伸铺满，表现为全屏界面异常拉宽、显示不全。
+    width_ = std::max(1u, width);
+    height_ = std::max(1u, height);
+    resizePending_ = true;
 }
 
 void Gfx::Begin() {
@@ -224,8 +276,13 @@ void Gfx::Begin() {
     if (!target_) {
         RECT rc{};
         GetClientRect(hwnd_, &rc);
-        width_ = static_cast<unsigned>(std::max<LONG>(1, rc.right - rc.left));
-        height_ = static_cast<unsigned>(std::max<LONG>(1, rc.bottom - rc.top));
+        const unsigned clientW = static_cast<unsigned>(std::max<LONG>(1, rc.right - rc.left));
+        const unsigned clientH = static_cast<unsigned>(std::max<LONG>(1, rc.bottom - rc.top));
+        // 窗口刚创建时或 DPI 变化重建目标时，以真实客户区像素尺寸为准
+        if (!resizePending_) {
+            width_ = clientW;
+            height_ = clientH;
+        }
         const D2D1_RENDER_TARGET_PROPERTIES props =
             D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
                                          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -237,6 +294,19 @@ void Gfx::Begin() {
         if (target_) {
             target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            resizePending_ = false;
+        }
+    } else if (resizePending_) {
+        const D2D1_SIZE_U current = target_->GetPixelSize();
+        if (current.width == width_ && current.height == height_) {
+            resizePending_ = false;
+        } else if (SUCCEEDED(target_->Resize(D2D1::SizeU(width_, height_)))) {
+            resizePending_ = false;
+        } else {
+            // 极端情况下（设备刚丢失、尺寸尚未稳定）重建目标，绝不让旧缓冲被拉伸
+            DiscardTarget();
+            Begin();
+            return;
         }
     }
     if (target_) target_->BeginDraw();
@@ -306,7 +376,8 @@ IDWriteTextFormat* Gfx::Format(float size, int align, bool bold, bool mono, bool
                               L"zh-CN",
                               &format);
     if (!format) return nullptr;
-    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    // 折行模式按字符换行：长路径/URL 等无空格记号也能完整显示，不会被横向裁断
+    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_CHARACTER : DWRITE_WORD_WRAPPING_NO_WRAP);
     format->SetTextAlignment(align == 2   ? DWRITE_TEXT_ALIGNMENT_TRAILING
                               : align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER
                                            : DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -374,6 +445,22 @@ float Gfx::Measure(const std::wstring& s, float size, bool bold, bool mono) {
 
 float Gfx::Measure8(const std::string& s, float size, bool bold, bool mono) {
     return Measure(Widen(s), size, bold, mono);
+}
+
+float Gfx::MeasureWrapped8(const std::string& s, float width, float size, bool mono) {
+    if (!dwrite_ || s.empty() || width <= 1.0f) return 0;
+    IDWriteTextFormat* format = Format(size, 0, false, mono, true);
+    if (!format) return 0;
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(dwrite_->CreateTextLayout(Widen(s).c_str(), static_cast<UINT32>(s.size()), format,
+                                         width, 4096.0f, &layout)) ||
+        !layout) {
+        return 0;
+    }
+    DWRITE_TEXT_METRICS metrics{};
+    layout->GetMetrics(&metrics);
+    layout->Release();
+    return metrics.height;
 }
 
 void Gfx::PushClip(Rect r) {

@@ -129,7 +129,12 @@ LRESULT CALLBACK UiProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             const RECT* target = reinterpret_cast<const RECT*>(lparam);
             SetWindowPos(hwnd, nullptr, target->left, target->top, target->right - target->left,
                          target->bottom - target->top, SWP_NOZORDER | SWP_NOACTIVATE);
-            if (g_shell) g_shell->Resize(target->right - target->left, target->bottom - target->top);
+            // DPI 变化后按真实客户区大小同步尺寸（窗口矩形含边框，不要直接用 target 宽高）
+            if (g_shell) {
+                RECT client{0, 0, 0, 0};
+                GetClientRect(hwnd, &client);
+                g_shell->Resize(client.right - client.left, client.bottom - client.top);
+            }
             return 0;
         }
         case WM_MOUSEMOVE:

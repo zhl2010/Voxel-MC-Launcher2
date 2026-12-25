@@ -600,11 +600,25 @@ void Shell::PageModpacks(nui::Rect area) {
 void Shell::PageAccount(nui::Rect area) {
     // 遮罩 + 居中卡片，对应网页版的账户弹层
     gfx_.Fill(area, nui::Color{0.10f, 0.12f, 0.10f, theme_.dark ? 0.55f : 0.38f});
-    if (ui_.ClickArea("account-close-mask", area)) page_ = Page::Home;
 
     const float w = std::min(860.0f, area.w - 60);
     const float h = std::min(548.0f, area.h - 40);
     nui::Rect card{area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
+    // 只有点在卡片外的遮罩上才关闭弹层；对整块 area 做 ClickArea 会把卡片内的每次点击也抢走
+    bool maskClicked = false;
+    const nui::Rect strips[] = {
+        nui::Rect{area.x, area.y, area.w, card.y - area.y},
+        nui::Rect{area.x, card.Bottom(), area.w, area.Bottom() - card.Bottom()},
+        nui::Rect{area.x, card.y, card.x - area.x, card.h},
+        nui::Rect{card.Right(), card.y, area.Right() - card.Right(), card.h},
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("account-close-mask-" + std::to_string(i), strips[i])) {
+            maskClicked = true;
+        }
+    }
+    if (maskClicked) page_ = Page::Home;
+
     gfx_.Fill(card, theme_.panel);
     gfx_.Frame(card, theme_.lineStrong);
 
@@ -638,15 +652,7 @@ void Shell::PageAccount(nui::Rect area) {
     gfx_.Frame(current, theme_.line);
     nui::Rect avatar{current.x + 14, current.y + 14, 46, 46};
     gfx_.Fill(avatar, theme_.panel);
-    const int skinId = JStr(skin_, "model") == "alex" ? 107 : 106;
-    if (auto* skinBmp = gfx_.ResourceImage(skinId)) {
-        const D2D1_SIZE_F skinSize = skinBmp->GetSize();
-        if (skinSize.width >= 64 && skinSize.height >= 32) {
-            gfx_.ImagePart(skinBmp, nui::Rect{8, 8, 8, 8}, avatar);
-        } else {
-            gfx_.Image(skinBmp, avatar);
-        }
-    }
+    DrawAvatarHead(avatar);
     gfx_.Frame(avatar, theme_.sideLine);
     const std::string type = JStr(account_, "type");
     gfx_.Text8(logged ? JStr(account_, "name") : "未登录",
@@ -667,6 +673,7 @@ void Shell::PageAccount(nui::Rect area) {
             }
             account_ = Json();
             statusText_ = "未登录";
+            RefreshSkin();
             ShowToast("已登出");
         });
     }
@@ -744,6 +751,7 @@ void Shell::PageAccount(nui::Rect area) {
                 return;
             }
             if (data.is_object()) skin_ = data;
+            Invalidate();
         });
     }
     if (ui_.Tab("skin-alex", nui::Rect{skin.x + 98, skin.y + 52, 76, 30}, "Alex",
@@ -755,6 +763,7 @@ void Shell::PageAccount(nui::Rect area) {
                 return;
             }
             if (data.is_object()) skin_ = data;
+            Invalidate();
         });
     }
     if (ui_.GhostButton("skin-upload", nui::Rect{skin.x + 16, skin.y + 90, 96, 28}, "上传皮肤")) {
@@ -765,6 +774,7 @@ void Shell::PageAccount(nui::Rect area) {
                 return;
             }
             if (data.is_null()) return;
+            RefreshSkin();
             ShowToast("皮肤已更新");
         });
     }
@@ -775,6 +785,7 @@ void Shell::PageAccount(nui::Rect area) {
                 ShowToast(error, true);
                 return;
             }
+            RefreshSkin();
             ShowToast("已清除自定义皮肤");
         });
     }
@@ -886,15 +897,7 @@ void Shell::PageSettings(nui::Rect area) {
         nui::Rect r{body.x, body.y + 8, body.w, 56};
         nui::Rect avatar{r.x + 2, r.y, 44, 44};
         gfx_.Fill(avatar, theme_.panelSoft);
-        const int skinId = JStr(skin_, "model") == "alex" ? 107 : 106;
-        if (auto* skinBmp = gfx_.ResourceImage(skinId)) {
-            const D2D1_SIZE_F skinSize = skinBmp->GetSize();
-            if (skinSize.width >= 64 && skinSize.height >= 32) {
-                gfx_.ImagePart(skinBmp, nui::Rect{8, 8, 8, 8}, avatar);
-            } else {
-                gfx_.Image(skinBmp, avatar);
-            }
-        }
+        DrawAvatarHead(avatar);
         gfx_.Frame(avatar, theme_.sideLine);
         const bool logged = account_.is_object() && account_.contains("name");
         gfx_.Text8(logged ? JStr(account_, "name") : "未登录",
@@ -917,6 +920,7 @@ void Shell::PageSettings(nui::Rect area) {
                 }
                 account_ = Json();
                 statusText_ = "未登录";
+                RefreshSkin();
                 ShowToast("已登出");
             });
         }
@@ -937,11 +941,22 @@ void Shell::PageSettings(nui::Rect area) {
                                                                       376, r2.h},
                    theme_.muted, 9.0f, 2);
         nui::Rect r3 = row(body, 2, "主题强调色");
-        const unsigned swatches[5] = {0x4d514b, 0x8f8b04, 0x3c6e8f, 0x7a4b4b, 0x5a5f8f};
-        for (int i = 0; i < 5; ++i) {
-            nui::Rect sw{r3.Right() - 260 + i * 34.0f, r3.y + 10, 24, 20};
-            gfx_.Fill(sw, nui::Rgb(swatches[i]));
-            gfx_.Frame(sw, theme_.lineStrong);
+        // 主题强调色：六个可选色块（与 WebView 同一套配色），点击保存 accentColor 并即时生效
+        struct SwatchDef { const char* hex; const char* name; };
+        const SwatchDef swatches[] = {{"#eef0ea", "骨白"}, {"#d7b06a", "黄铜"}, {"#8fb8d4", "冰蓝"},
+                                      {"#d58b7c", "赤铜"}, {"#88b49b", "苔绿"}, {"#b3a6c9", "紫灰"}};
+        const std::string currentAccent = JStr(settings_, "accentColor", "#eef0ea");
+        for (int i = 0; i < 6; ++i) {
+            nui::Rect sw{r3.Right() - 300 + i * 42.0f, r3.y + 8, 28, 24};
+            const unsigned rgb = static_cast<unsigned>(std::stoul(swatches[i].hex + 1, nullptr, 16));
+            const bool active = (currentAccent == swatches[i].hex);
+            const bool swHover = sw.In(input_.mx, input_.my);
+            gfx_.Fill(sw, nui::Rgb(rgb));
+            gfx_.Frame(sw, active ? theme_.text : (swHover ? theme_.lineStrong : theme_.lineStrong));
+            if (active) gfx_.Frame(nui::Rect{sw.x - 3, sw.y - 3, sw.w + 6, sw.h + 6}, theme_.text);
+            if (ui_.ClickArea(std::string("set-accent-") + std::to_string(i), sw)) {
+                SaveSetting("accentColor", std::string(swatches[i].hex));
+            }
         }
     }
     y += heights[1] + gap;
@@ -1131,6 +1146,7 @@ void Shell::PageLogs(nui::Rect area) {
     if (ui_.GhostButton("logs-clear", nui::Rect{bx, area.y + 20, 84, 34}, "清空", false,
                         nui::Icon::Trash)) {
         logs_.clear();
+        Invalidate();
     }
     bx -= 94;
     if (ui_.GhostButton("logs-copy", nui::Rect{bx, area.y + 20, 84, 34}, "复制", false,
@@ -1184,40 +1200,103 @@ void Shell::PageLogs(nui::Rect area) {
     view.h = foot.y - view.y - 2;
 
     const float lineH = 22.0f;
-    const float top = ui_.BeginScroll("logs-scroll", view,
-                                      lineH * static_cast<float>(logs_.size()) + 10);
-    for (size_t i = 0; i < logs_.size(); ++i) {
-        const std::string& line = logs_[i];
-        nui::Rect r{view.x, top + 4 + lineH * static_cast<float>(i), view.w, lineH - 2};
+    // 每条日志完整折行显示（不省略、不截断）：先量出每条在可用宽度下的实际高度，再算总内容高度。
+    struct LogLayout { std::string clock, level, message; bool isError; float h; };
 
-        std::string clock;
-        std::string level;
-        std::string message = line;
-        if (!message.empty() && message.front() == '[') {
-            const size_t close = message.find(']');
+    std::vector<LogLayout> rows;
+
+    rows.reserve(logs_.size());
+
+    float totalH = 10.0f;
+
+    for (size_t i = 0; i < logs_.size(); ++i) {
+
+        const std::string& line = logs_[i];
+
+        LogLayout row{};
+
+        row.message = line;
+
+        if (!row.message.empty() && row.message.front() == '[') {
+
+            const size_t close = row.message.find(']');
+
             if (close != std::string::npos) {
-                clock = message.substr(1, close - 1);
-                message = message.substr(close + 1);
-                while (!message.empty() && message.front() == ' ') message.erase(0, 1);
-                const size_t space = message.find(' ');
+
+                row.clock = row.message.substr(1, close - 1);
+
+                row.message = row.message.substr(close + 1);
+
+                while (!row.message.empty() && row.message.front() == ' ') row.message.erase(0, 1);
+
+                const size_t space = row.message.find(' ');
+
                 if (space != std::string::npos) {
-                    level = message.substr(0, space);
-                    message = TrimRight(message.substr(space + 1));
+
+                    row.level = row.message.substr(0, space);
+
+                    row.message = TrimRight(row.message.substr(space + 1));
+
                 }
+
             }
+
         }
-        const bool isError = level == "ERROR" || level == "WARN";
-        if (!clock.empty()) {
-            gfx_.Text8(clock, nui::Rect{r.x, r.y, 60, r.h}, theme_.muted2, 8.5f, 0, false, false,
-                       true);
-        }
-        if (!level.empty()) {
-            gfx_.Text8(level, nui::Rect{r.x + 68, r.y, 44, r.h},
-                       isError ? theme_.danger : theme_.accent, 8.0f, 0, false, false, true);
-        }
-        gfx_.Text8(message, nui::Rect{r.x + 118, r.y, r.w - 120, r.h},
-                   isError ? theme_.danger : theme_.textSoft, 9.5f, 0, false, false, true);
+
+        row.isError = row.level == "ERROR" || row.level == "WARN";
+
+        const float textW = std::max(40.0f, view.w - 120);
+
+        const float measured = gfx_.MeasureWrapped8(row.message, textW, 9.5f, true);
+
+        row.h = std::max(lineH, measured + 6.0f);
+
+        totalH += row.h;
+
+        rows.push_back(std::move(row));
+
     }
+
+    const float top = ui_.BeginScroll("logs-scroll", view, totalH);
+
+    float ly = top + 4;
+
+    for (size_t i = 0; i < rows.size(); ++i) {
+
+        const LogLayout& row = rows[i];
+
+        // 只画视口内的行，长日志也能流畅滚动
+
+        if (ly + row.h >= view.y && ly <= view.Bottom()) {
+
+            nui::Rect r{view.x, ly, view.w, row.h};
+
+            if (!row.clock.empty()) {
+
+                gfx_.Text8(row.clock, nui::Rect{r.x, r.y + 2, 60, 16}, theme_.muted2, 8.5f, 0, false,
+
+                           false, true);
+
+            }
+
+            if (!row.level.empty()) {
+
+                gfx_.Text8(row.level, nui::Rect{r.x + 68, r.y + 2, 44, 16},
+
+                           row.isError ? theme_.danger : theme_.accent, 8.0f, 0, false, false, true);
+
+            }
+
+            gfx_.Text8(row.message, nui::Rect{r.x + 118, r.y + 2, r.w - 120, row.h - 2},
+
+                       row.isError ? theme_.danger : theme_.textSoft, 9.5f, 0, false, true, true);
+
+        }
+
+        ly += row.h;
+
+    }
+
     ui_.EndScroll();
     if (logs_.empty()) {
         gfx_.Text8("启动与下载事件会实时出现在这里",
@@ -1238,14 +1317,31 @@ void Shell::DrawTasks(nui::Rect content) {
     gfx_.Frame(panel, theme_.lineStrong);
     gfx_.Text8("下载任务", nui::Rect{panel.x + 14, panel.y + 8, 160, 18}, theme_.muted2, 8.5f, 0,
                false, false, true);
-    if (ui_.TextButton("tasks-clear", nui::Rect{panel.Right() - 62, panel.y + 8, 48, 18}, "清除")) {
-        for (size_t i = 0; i < tasks_.size();) {
-            if (tasks_[i].finished) {
-                tasks_.erase(tasks_.begin() + static_cast<long long>(i));
-            } else {
-                ++i;
+    // 右上角叉号：关掉任务面板（未完成的请求取消，已完成的直接移除）
+    const nui::Rect closeBtn{panel.Right() - 30, panel.y + 5, 22, 22};
+    const bool closeHover = closeBtn.In(input_.mx, input_.my);
+    if (closeHover) gfx_.Fill(closeBtn, theme_.hover);
+    nui::DrawIcon(gfx_, nui::Icon::Close, closeBtn.Deflate(5),
+                  closeHover ? theme_.text : theme_.muted, 1.6f);
+    if (ui_.ClickArea("tasks-clear", closeBtn)) {
+        // 先记下 id 再清空，避免上面已算好的 count 在循环里越界
+        std::vector<std::string> cancelIds;
+        for (const auto& task : tasks_) {
+            if (!task.finished) {
+                std::string id = task.taskId;
+                if (id.rfind("launch:", 0) == 0) id = "launch";
+                cancelIds.push_back(id);
             }
         }
+        for (const auto& task : tasks_) dismissedTaskIds_.insert(task.taskId);
+        tasks_.clear();
+        Invalidate();
+        for (const auto& id : cancelIds) {
+            api_->Call("download_cancel", Json{{"taskId", id}}, [this](bool, const Json&, const std::string&) {
+                ShowToast("已请求取消");
+            });
+        }
+        return;
     }
 
     int cancelIndex = -1;
