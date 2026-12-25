@@ -1,5 +1,8 @@
 # Voxel MC Launcher 2
 
+[![build-cli](https://github.com/zhl2010/Voxel-MC-Launcher2/actions/workflows/cli.yml/badge.svg)](https://github.com/zhl2010/Voxel-MC-Launcher2/actions/workflows/cli.yml)
+[![release](https://img.shields.io/github/v/release/zhl2010/Voxel-MC-Launcher2?label=release)](https://github.com/zhl2010/Voxel-MC-Launcher2/releases/latest)
+
 用 **C++20** 写的 Minecraft Java 版启动器，是旧 Electron 版 [Voxel-MC-Launcher](https://github.com/zhl2010/Voxel-MC-Launcher) 的原生重写。仓库里有两个可执行形态，共用同一套 `core/`、`net/`、`launch/`：
 
 | 形态 | 产物 | 界面 | 版本 |
@@ -13,6 +16,7 @@ GUI 只有 Windows 版；CLI 在 Windows / Linux / macOS 同源构建，覆盖 x
 
 ## 目录
 
+- [下载](#下载)
 - [项目简介](#项目简介)
 - [功能特性](#功能特性)
 - [系统要求](#系统要求)
@@ -27,6 +31,20 @@ GUI 只有 Windows 版；CLI 在 Windows / Linux / macOS 同源构建，覆盖 x
 - [已知问题与限制](#已知问题与限制)
 - [开发约定](#开发约定)
 - [第三方组件](#第三方组件)
+
+## 下载
+
+发行版都在 [Releases](https://github.com/zhl2010/Voxel-MC-Launcher2/releases/latest)，每个版本附 `SHA256SUMS.txt`（Windows 用 `certutil -hashfile <文件> SHA256`，Linux/macOS 用 `sha256sum -c SHA256SUMS.txt` 核对）。
+
+| 文件 | 平台 | 说明 |
+| --- | --- | --- |
+| `VoxelLauncher-2.6.1-x64.exe` | Windows x64 | GUI，单文件，推荐 |
+| `VoxelLauncher-2.6.1-x86.exe` | Windows x86 | GUI，32 位系统或旧环境 |
+| `voxel-cli-windows-x64.exe` / `voxel-cli-windows-x86.exe` | Windows | 命令行版 |
+| `voxel-cli-linux-x64` / `-x86` / `-arm64` | Linux | 命令行版，arm64 也用于 Termux |
+| `voxel-cli-macos-arm64` | macOS Apple Silicon | 命令行版；Intel 版可在本机 `bash build-cli.sh` 构建 |
+
+Windows 的两个 GUI exe 都是单文件，前端资源以 `RT_RCDATA` 编进 PE，不需要旁边放 `src`。
 
 ## 项目简介
 
@@ -49,7 +67,7 @@ GUI 只有 Windows 版；CLI 在 Windows / Linux / macOS 同源构建，覆盖 x
 | 安装 | 并行下载运行库与资源，哈希校验，失败重试；加载器安装走官方 / BMCLAPI 元数据 |
 | 版本隔离 | PCL 风格三档：不隔离 / 只隔离装得下模组的版本 / 全部隔离，单版本可覆盖 |
 | 内容 | 经 Modrinth 安装模组 / 资源包 / 光影包 / 整合包；启用、禁用、删除；公共目录与实例目录两种作用域 |
-| 账户 | 离线账户；GUI 另有 Microsoft 正版登录与 Yggdrasil 外置登录 |
+| 账户 | 离线账户、Microsoft 正版登录（设备码）、Yggdrasil 外置登录；GUI 与 CLI 都能用 |
 | Java | 扫描 PATH / 注册表 / 常见安装目录 / 游戏目录自带 runtime，按游戏版本选最低可用版本，也可手动指定 |
 | 网络 | WinHTTP / libcurl 封装；BMCLAPI 镜像（Mojang / Fabric / Forge / NeoForge），失败自动回退官方源；HTTP(S) 代理 |
 | 校验修补 | 按清单比对文件大小与哈希，缺失与损坏可修补，结果缓存到 `.voxel-hashcache.json` |
@@ -687,7 +705,8 @@ voxel-cli --verify 1.21.1 || true
 - **aarch64 只支持 1.19 及以上**：arm64 原生库是 LWJGL 3.3.0 才引入的；1.18.x 及更早（3.2.x / LWJGL 2）在 aarch64 上装得出文件但起不来，安装时会给出提示。
 - **Termux 原生环境不能启动游戏**：bionic 加载不了 glibc 版 LWJGL，需按[在 Android / Termux 上运行](#在-android--termux-上运行)转到 proot 的 Debian。
 - **安卓上的图形栈未验证**：X11 + virgl / zink / Turnip 因设备差异很大，启动成功与否取决于驱动。
-- **CLI 只支持离线账户**：Microsoft 正版登录与 Yggdrasil 是 GUI 专属。
+- **CLI 的皮肤只有本机效果**：和 GUI 一样走「资源包替换贴图」，联机时别人看到的仍是默认皮肤。
+- **CLI 外置登录要求 HTTPS**：密码在请求体里是明文，`core` 会拒绝非本机的 `http://` 认证服务器。
 - **Quilt 未接入**：加载器为 Vanilla / Fabric / Forge / NeoForge。Quilt 与 Fabric 同构，后续可复用 Fabric 安装链路。
 - **热重载会丢前端状态**：页面整体刷新，未提交的输入与滚动位置不保留。
 - **WebView2 半损坏**：需要独立离线包修复，启动器只能提示真实错误码。
