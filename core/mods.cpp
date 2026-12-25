@@ -171,11 +171,11 @@ void BaseInfoOf(const std::wstring& gameDir, const std::string& id, std::string*
 std::wstring TargetDir(const nlohmann::json& settings, const std::wstring& gameDir,
                        const std::string& projectType, const std::string& targetVersionId,
                        bool* isolatedOut) {
+    (void)settings;
     const std::string folder = DirNameFor(projectType);
-    // 目录位置只看这个版本实际隔不隔离：隔离才进 versions/<id>/mods，
-    // 否则就是公共 mods（PCL 不隔离时也是这么放的）
-    if (!targetVersionId.empty() && SafeVersionId(targetVersionId) &&
-        InstanceIsolated(settings, gameDir, targetVersionId)) {
+    // 每个版本的 mods / 资源包 / 光影都放进自己的 versions/<id>/ 目录单独管理，
+    // 不再共用公共目录；只有没指定版本时才落回根目录。
+    if (!targetVersionId.empty() && SafeVersionId(targetVersionId)) {
         if (isolatedOut) *isolatedOut = true;
         return fs::Join(fs::Join(fs::Join(gameDir, L"versions"), Utf8ToWide(targetVersionId)),
                         Utf8ToWide(folder));
@@ -546,12 +546,9 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
 
 nlohmann::json Installed(const nlohmann::json& settings, const std::wstring& gameDir,
                          const std::string& targetVersionId) {
-    const bool isolated =
-        !targetVersionId.empty() && InstanceIsolated(settings, gameDir, targetVersionId);
     nlohmann::json out = nlohmann::json::object();
     for (const char* type : {"mod", "resourcepack", "shader"}) {
-        const std::wstring dir =
-            TargetDir(settings, gameDir, type, isolated ? targetVersionId : std::string(), nullptr);
+        const std::wstring dir = TargetDir(settings, gameDir, type, targetVersionId, nullptr);
         nlohmann::json files = nlohmann::json::array();
         for (const auto& path : fs::ListFiles(dir, false)) {
             const std::wstring name = fs::BaseName(path);
@@ -793,11 +790,12 @@ nlohmann::json LocalList(const nlohmann::json& settings, const std::wstring& gam
 
     bool isolated = false;
     const std::wstring dir = TargetDir(settings, gameDir, projectType, targetVersionId, &isolated);
-    // 隔离目录和公共目录都要看：游戏实际会读两处，用户也想知道两边各有什么
+    // 每个版本只列出并管理自己的目录，不再把公共目录里的文件混进来
     std::vector<std::wstring> dirs{dir};
-    if (isolated) dirs.push_back(TargetDir(settings, gameDir, projectType, std::string(), nullptr));
-
-    const std::wstring runtimeDir = isolated
+    const bool runtimeIsolated =
+        !targetVersionId.empty() && SafeVersionId(targetVersionId) &&
+        InstanceIsolated(settings, gameDir, targetVersionId);
+    const std::wstring runtimeDir = runtimeIsolated
                                         ? fs::Join(fs::Join(gameDir, L"versions"),
                                                    Utf8ToWide(targetVersionId))
                                         : gameDir;

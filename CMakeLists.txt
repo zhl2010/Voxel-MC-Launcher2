@@ -117,6 +117,28 @@ if(VOXEL_GUI AND WIN32)
     if(MSVC)
         target_compile_options(voxel-launcher PRIVATE /utf-8 /EHsc)
     endif()
+
+    # 原生界面版：Direct2D + 进程内命令桥，不依赖 WebView2 运行时
+    add_executable(voxel-launcher-native WIN32
+        main_native.cpp
+        app/window.cpp
+        app/bridge.cpp
+        app/commands.cpp
+        app/native/nui.cpp
+        app/native/shell.cpp
+        app/native/shell_ui.cpp
+        app/native/shell_ui2.cpp
+        resources.rc
+    )
+    target_include_directories(voxel-launcher-native PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+    target_link_libraries(voxel-launcher-native PRIVATE
+        voxel-core d2d1 dwrite windowscodecs imm32)
+    if(MSVC)
+        target_compile_options(voxel-launcher-native PRIVATE /utf-8 /EHsc)
+        target_compile_definitions(voxel-launcher-native PRIVATE _WIN32_WINNT=0x0A00)
+    endif()
 elseif(VOXEL_GUI AND UNIX AND NOT APPLE)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(GTK3 REQUIRED gtk+-3.0)

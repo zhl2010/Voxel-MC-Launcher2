@@ -1,0 +1,956 @@
+#include "shell.h"
+
+#include <shellapi.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <ctime>
+
+#include "app/bridge.h"
+
+#pragma comment(lib, "shell32.lib")
+
+namespace voxel::native {
+namespace {
+
+// ---------------------------------------------------------------- JSON 安全读取
+// 后端字段经常缺失或为 null（版本条目、加载器信息尤其明显），这里统一兜底，
+// 避免 nlohmann 的 type_error 直接把界面打断。
+
+std::string JStr(const Json& j, const char* key, const std::string& fallback = std::string()) {
+    if (!j.is_object()) return fallback;
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return fallback;
+    if (it->is_string()) return it->get<std::string>();
+    if (it->is_number_integer()) return std::to_string(it->get<long long>());
+    if (it->is_number_float()) {
+        char buffer[64]{};
+        sprintf_s(buffer, "%.0f", it->get<double>());
+        return buffer;
+    }
+    return fallback;
+}
+
+bool JBool(const Json& j, const char* key, bool fallback = false) {
+    if (!j.is_object()) return fallback;
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_boolean()) return fallback;
+    return it->get<bool>();
+}
+
+long long JInt(const Json& j, const char* key, long long fallback = 0) {
+    if (!j.is_object()) return fallback;
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return fallback;
+    if (it->is_number_integer()) return it->get<long long>();
+    if (it->is_number_float()) return static_cast<long long>(it->get<double>());
+    if (it->is_string()) {
+        try {
+            return std::stoll(it->get<std::string>());
+        } catch (...) {
+            return fallback;
+        }
+    }
+    return fallback;
+}
+
+double JNum(const Json& j, const char* key, double fallback = 0) {
+    if (!j.is_object()) return fallback;
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return fallback;
+    if (it->is_number()) return it->get<double>();
+    if (it->is_string()) {
+        try {
+            return std::stod(it->get<std::string>());
+        } catch (...) {
+            return fallback;
+        }
+    }
+    return fallback;
+}
+
+Json JObj(const Json& j, const char* key) {
+    if (!j.is_object()) return Json::object();
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_object()) return Json::object();
+    return *it;
+}
+
+Json JArr(const Json& j, const char* key) {
+    if (!j.is_object()) return Json::array();
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_array()) return Json::array();
+    return *it;
+}
+
+std::string TrimNumber(const std::string& value) {
+    // 下载量 "1,234,567" 这种展示形式
+    std::string digits = value;
+    std::string out;
+    int group = 0;
+    for (auto it = digits.rbegin(); it != digits.rend(); ++it) {
+        out.push_back(*it);
+        if (++group % 3 == 0 && it + 1 != digits.rend()) out.push_back(',');
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+std::string LoaderLabel(const std::string& loader) {
+    if (loader == "fabric") return "Fabric";
+    if (loader == "forge") return "Forge";
+    if (loader == "neoforge") return "NeoForge";
+    if (loader == "quilt") return "Quilt";
+    return "原版";
+}
+
+std::string VersionTypeLabel(const std::string& type) {
+    if (type == "snapshot") return "快照";
+    if (type == "old_beta") return "旧 Beta";
+    if (type == "old_alpha") return "旧 Alpha";
+    return "正式版";
+}
+
+std::string NowClock() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    char buffer[16]{};
+    strftime(buffer, sizeof(buffer), "%H:%M:%S", &local);
+    return buffer;
+}
+
+// 诊断输出：与 main_native.cpp 写在同一个 %TEMP%\voxel-native.log
+void DebugLog(const char* format, ...) {
+    char path[MAX_PATH]{};
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, "voxel-native.log");
+    FILE* file = nullptr;
+    if (fopen_s(&file, path, "a") != 0 || !file) return;
+    va_list args;
+    va_start(args, format);
+    vfprintf(file, format, args);
+    va_end(args);
+    fputc('\n', file);
+    fclose(file);
+}
+
+// Windows 宿主：窗口操作 + 系统对话框外链
+class NativeHost final : public voxel::app::Host {
+  public:
+    explicit NativeHost(HWND hwnd) : hwnd_(hwnd) {}
+
+    voxel::platform::WindowHandle Window() override { return hwnd_; }
+    const char* Platform() const override { return "win32"; }
+    const char* Arch() const override { return sizeof(void*) == 8 ? "x64" : "x86"; }
+
+    // 原生界面按 DPI 自绘，不存在网页缩放这回事
+    void ApplyZoom(int) override {}
+    void Minimize() override { ShowWindow(hwnd_, SW_MINIMIZE); }
+
+    bool ToggleMaximize() override {
+        ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+        return IsZoomed(hwnd_) != 0;
+    }
+
+    void Close() override { PostMessageW(hwnd_, WM_CLOSE, 0, 0); }
+
+    bool ToggleFullscreen() override {
+        const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+        if (!fullscreen_) {
+            GetWindowRect(hwnd_, &windowed_);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_THICKFRAME));
+            SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOZORDER | SWP_FRAMECHANGED);
+            fullscreen_ = true;
+        } else {
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, style | WS_THICKFRAME);
+            SetWindowPos(hwnd_, nullptr, windowed_.left, windowed_.top,
+                         windowed_.right - windowed_.left, windowed_.bottom - windowed_.top,
+                         SWP_NOZORDER | SWP_FRAMECHANGED);
+            fullscreen_ = false;
+        }
+        return fullscreen_;
+    }
+
+    void BeginDrag(int, double, double) override {
+        ReleaseCapture();
+        SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    }
+
+    void OpenUrl(const std::wstring& url) override {
+        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    void OpenDirectory(const std::wstring& path) override {
+        ShellExecuteW(nullptr, L"explore", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+  private:
+    HWND hwnd_ = nullptr;
+    bool fullscreen_ = false;
+    RECT windowed_{};
+};
+
+}  // namespace
+
+Shell::Shell(HWND hwnd, std::shared_ptr<Bridge> bridge, LocalTransport* transport)
+    : hwnd_(hwnd), bridge_(std::move(bridge)), transport_(transport) {
+    api_ = std::make_unique<Api>();
+    theme_ = nui::MakeTheme(true);
+    statusText_ = "未登录";
+    gfx_.Init(hwnd_);
+    selectedVersion_ = "";
+}
+
+Shell::~Shell() { Shutdown(); }
+
+void Shell::Start() {
+    api_->Init(bridge_, transport_);
+    api_->SetEventHandler([this](const std::string& name, const Json& payload) {
+        OnEvent(name, payload);
+    });
+
+    host_ = std::make_unique<NativeHost>(hwnd_);
+    commands_ = std::make_unique<voxel::app::Commands>(bridge_, *host_);
+    commands_->Register();
+
+    AddLog("INFO", "原生界面已启动（Direct2D 渲染）");
+    Bootstrap();
+}
+
+void Shell::Shutdown() {
+    if (api_) api_->Detach();
+    commands_.reset();
+    host_.reset();
+    api_.reset();
+    gfx_.Shutdown();
+}
+
+void Shell::Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
+
+void Shell::Bootstrap() {
+    booting_ = true;
+    bootError_.clear();
+    api_->Call("app_bootstrap", Json::object(), [this](bool ok, const Json& data,
+                                                       const std::string& error) {
+        booting_ = false;
+        if (!ok) {
+            bootError_ = error;
+            return;
+        }
+        settings_ = JObj(data, "settings");
+        account_ = data.contains("account") ? data["account"] : Json();
+        gameState_ = JObj(data, "gameState");
+        appInfo_ = JObj(data, "appInfo");
+        booted_ = true;
+
+        const bool dark = JStr(settings_, "themeMode", "dark") != "light";
+        theme_ = nui::MakeTheme(dark);
+        selectedVersion_ = JStr(settings_, "version");
+        statusText_ = account_.is_object() && account_.contains("name")
+                          ? JStr(account_, "name")
+                          : "未登录";
+
+        RefreshVersions(false);
+        RefreshModpacks();
+        RefreshSkin();
+        RefreshGameState();
+        AddLog("INFO", "已连接命令层，配置与账户载入完成");
+    });
+}
+
+// ------------------------------------------------------------------ 数据加载
+
+void Shell::RefreshVersions(bool force) {
+    versionsLoading_ = true;
+    api_->Call("versions_list", Json{{"force", force}}, [this](bool ok, const Json& data,
+                                                              const std::string& error) {
+        versionsLoading_ = false;
+        if (!ok) {
+            ShowToast("版本清单获取失败：" + error, true);
+            return;
+        }
+        versions_.clear();
+        for (const auto& item : JArr(data, "versions")) {
+            VersionRow row;
+            row.id = JStr(item, "id");
+            row.type = JStr(item, "type", "release");
+            row.releaseTime = JStr(item, "releaseTime");
+            row.baseVersion = JStr(item, "baseVersion");
+            row.loader = JStr(item, "loader", "vanilla");
+            row.isolation = JStr(item, "isolation");
+            row.displayName = JStr(item, "displayName");
+            row.icon = JStr(item, "icon");
+            row.installed = JBool(item, "installed");
+            row.local = JBool(item, "local");
+            row.isolated = JBool(item, "isolated");
+            versions_.push_back(std::move(row));
+        }
+
+        const std::string wanted = selectedVersion_.empty() ? JStr(settings_, "version")
+                                                            : selectedVersion_;
+        if (FindVersion(wanted) == nullptr) {
+            selectedVersion_.clear();
+            for (const auto& row : versions_) {
+                if (row.installed) {
+                    selectedVersion_ = row.id;
+                    break;
+                }
+            }
+            if (selectedVersion_.empty() && !versions_.empty()) selectedVersion_ = versions_[0].id;
+        } else {
+            selectedVersion_ = wanted;
+        }
+
+        RefreshLoaders();
+        RefreshInstalled();
+    });
+}
+
+void Shell::RefreshLoaders() {
+    loaders_.clear();
+    const VersionRow* row = CurrentVersion();
+    if (!row) return;
+
+    std::string mcVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
+    if (mcVersion.empty()) return;
+
+    api_->Call(
+        "loaders_list",
+        Json{{"mcVersion", mcVersion}, {"versionType", row->type}},
+        [this, mcVersion](bool ok, const Json& data, const std::string& error) {
+            (void)mcVersion;
+            loaders_.clear();
+            if (!ok || !data.is_object()) {
+                ShowToast("加载器信息获取失败：" + error, true);
+                return;
+            }
+            struct KeyLabel {
+                const char* key;
+                const char* label;
+            };
+            const KeyLabel keys[] = {{"vanilla", "原版"}, {"fabric", "Fabric"},
+                                     {"forge", "Forge"}, {"neoforge", "NeoForge"}};
+            for (const auto& entry : keys) {
+                auto it = data.find(entry.key);
+                if (it == data.end() || !it->is_object()) continue;
+                LoaderRow loader;
+                loader.key = entry.key;
+                loader.label = entry.label;
+                loader.version = JStr(*it, "version");
+                loader.detail = JStr(*it, "detail");
+                loader.available = JBool(*it, "available", false);
+                loaders_.push_back(std::move(loader));
+            }
+        });
+}
+
+void Shell::RefreshInstalled() {
+    const std::string versionId = contentTarget_.empty() ? CurrentVersionId() : contentTarget_;
+    if (versionId.empty()) {
+        content_.clear();
+        return;
+    }
+    contentLoading_ = true;
+    api_->Call("mods_local_list",
+               Json{{"payload", Json{{"projectType", contentTab_}, {"targetVersionId", versionId}}}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        contentLoading_ = false;
+        if (!ok) {
+            ShowToast("读取本地内容失败：" + error, true);
+            return;
+        }
+        content_.clear();
+        for (const auto& item : JArr(data, "items")) {
+            ContentRow row;
+            row.name = JStr(item, "name");
+            row.fileName = JStr(item, "name");
+            row.loader = JStr(item, "loader");
+            row.scope = JStr(item, "scope");
+            row.disabled = JBool(item, "disabled");
+            row.enabled = JBool(item, "enabled", !row.disabled);
+            row.size = JInt(item, "size");
+            content_.push_back(std::move(row));
+        }
+    });
+}
+
+void Shell::RefreshModpacks() {
+    api_->Call("modpack_list", Json::object(), [this](bool ok, const Json& data,
+                                                      const std::string&) {
+        packs_.clear();
+        if (!ok || !data.is_array()) return;
+        for (const auto& item : data) {
+            PackRow row;
+            row.id = JStr(item, "id");
+            row.name = JStr(item, "name", row.id);
+            row.gameVersion = JStr(item, "gameVersion");
+            row.loader = JStr(item, "loader");
+            row.source = JStr(item, "source");
+            row.files = static_cast<int>(JInt(item, "files"));
+            row.fromManifest = JBool(item, "fromManifest");
+            packs_.push_back(std::move(row));
+        }
+    });
+}
+
+void Shell::RefreshSkin() {
+    api_->Call("skin_get", Json::object(), [this](bool ok, const Json& data,
+                                                  const std::string&) {
+        if (ok && data.is_object()) skin_ = data;
+    });
+}
+
+void Shell::RefreshGameState() {
+    api_->Call("game_state", Json::object(), [this](bool ok, const Json& data,
+                                                    const std::string&) {
+        if (!ok || !data.is_object()) return;
+        gameState_ = data;
+        sessions_.clear();
+        for (const auto& item : JArr(data, "sessions")) {
+            SessionRow row;
+            row.sessionId = JInt(item, "sessionId");
+            row.name = JStr(item, "name", JStr(item, "id"));
+            row.loader = JStr(item, "loader");
+            row.status = JStr(item, "status");
+            sessions_.push_back(std::move(row));
+        }
+    });
+}
+
+void Shell::SaveSettings(const Json& patch) {
+    api_->Call("settings_save", Json{{"patch", patch}}, [this](bool ok, const Json& data,
+                                                               const std::string& error) {
+        if (!ok) {
+            ShowToast("配置保存失败：" + error, true);
+            return;
+        }
+        if (data.is_object()) settings_ = data;
+        const bool dark = JStr(settings_, "themeMode", "dark") != "light";
+        theme_ = nui::MakeTheme(dark);
+        // 改完立刻重画，首页仪表盘、卡片里的数值都读同一份 settings_
+        Invalidate();
+    });
+}
+
+void Shell::SaveSetting(const std::string& key, const Json& value) {
+    SaveSettings(Json{{key, value}});
+}
+
+// ------------------------------------------------------------------ 动作
+
+void Shell::SelectVersion(const std::string& id) {
+    selectedVersion_ = id;
+    contentTarget_ = id;
+    SaveSetting("version", id);
+    RefreshLoaders();
+    RefreshInstalled();
+}
+
+void Shell::Launch() {
+    if (!booted_) return;
+    if (!account_.is_object() || account_.empty()) {
+        ShowToast("请先登录账户", true);
+        page_ = Page::Account;
+        return;
+    }
+    const std::string id = CurrentVersionId();
+    if (id.empty()) {
+        ShowToast("请先选择一个 Minecraft 版本", true);
+        return;
+    }
+
+    launchPending_ = true;
+    launchPhase_ = "准备启动…";
+    // game_launch 只读磁盘上的配置，必须先落盘再启动
+    api_->Call("settings_save", Json{{"patch", Json{{"version", id}}}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            launchPending_ = false;
+            ShowToast("配置保存失败：" + error, true);
+            return;
+        }
+        if (data.is_object()) settings_ = data;
+        api_->Call("game_launch", Json::object(), [this](bool launched, const Json& payload,
+                                                         const std::string& launchError) {
+            if (!launched) {
+                launchPending_ = false;
+                ShowToast(launchError, true);
+                AddLog("ERROR", "启动失败：" + launchError);
+                return;
+            }
+            AddLog("INFO", "启动请求已受理（会话 " +
+                               std::to_string(JInt(payload, "sessionId")) + "）");
+            RefreshGameState();
+        });
+    });
+}
+
+void Shell::InstallSelected() {
+    const VersionRow* row = CurrentVersion();
+    if (!row) return;
+    ShowToast("开始下载 " + row->id);
+    api_->Call("versions_install", Json{{"versionId", row->id}},
+               [this](bool ok, const Json&, const std::string& error) {
+        if (!ok) {
+            ShowToast("安装失败：" + error, true);
+            AddLog("ERROR", "安装失败：" + error);
+            return;
+        }
+        ShowToast("安装完成");
+        RefreshVersions(false);
+    });
+}
+
+void Shell::VerifySelected() {
+    const VersionRow* row = CurrentVersion();
+    if (!row) return;
+    VerifyVersion(row->id);
+}
+
+void Shell::VerifyVersion(const std::string& id) {
+    if (id.empty()) return;
+    ShowToast("开始校验 " + id);
+    api_->Call("game_verify", Json{{"versionId", id}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            ShowToast("校验失败：" + error, true);
+            return;
+        }
+        const bool clean = JBool(data, "ok");
+        const Json summary = JObj(data, "summary");
+        ShowToast(clean ? "校验通过，文件完整"
+                        : ("已修复 " + std::to_string(JInt(data, "repaired")) + " 个、仍缺 " +
+                           std::to_string(JInt(data, "remaining")) + " 个文件"),
+                  !clean);
+    });
+}
+
+void Shell::InstallLoader(const std::string& loaderKey) {
+    const VersionRow* row = CurrentVersion();
+    if (!row) return;
+
+    const LoaderRow* loader = nullptr;
+    for (const auto& item : loaders_) {
+        if (item.key == loaderKey) {
+            loader = &item;
+            break;
+        }
+    }
+    if (!loader || !loader->available) {
+        ShowToast("该加载器当前不可用", true);
+        return;
+    }
+    if (loaderKey == "vanilla") {
+        InstallSelected();
+        return;
+    }
+
+    // 必须挂在最底层的原版版本上，避免实例套实例
+    std::string gameVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
+    Json payload{{"gameVersion", gameVersion},
+                 {"loader", loaderKey},
+                 {"loaderVersion", loader->version},
+                 {"customName", row->id + "-" + loaderKey}};
+
+    ShowToast("开始安装 " + loader->label + " 加载器");
+    api_->Call("loader_install", Json{{"payload", payload}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            ShowToast("加载器安装失败：" + error, true);
+            AddLog("ERROR", "加载器安装失败：" + error);
+            return;
+        }
+        const std::string id = JStr(data, "id");
+        ShowToast("加载器安装完成：" + id);
+        RefreshVersions(true);
+        if (!id.empty()) SelectVersion(id);
+    });
+}
+
+void Shell::InstallProject(const SearchRow& row) {
+    if (row.projectId.empty()) return;
+    // 内容页可以把「游戏版本 / 加载器 / 安装到实例」改成别的目标，这里以页面选择为准
+    const std::string target = ContentTarget();
+    const std::string gameVersion = ContentGameVersion();
+    std::string loader = ContentLoader();
+    if (row.projectType != "mod") loader.clear();
+    if (loader == "vanilla") loader.clear();
+
+    searchLoading_ = true;
+    api_->Call("mods_versions",
+               Json{{"payload", Json{{"projectId", row.projectId},
+                                     {"gameVersion", gameVersion},
+                                     {"loader", loader}}}},
+               [this, row, target, gameVersion, loader](bool ok, const Json& data,
+                                                        const std::string& error) {
+        if (!ok) {
+            searchLoading_ = false;
+            ShowToast("获取版本列表失败：" + error, true);
+            return;
+        }
+        std::string versionId;
+        for (const auto& item : JArr(data, "versions")) {
+            versionId = JStr(item, "id");
+            if (!versionId.empty()) break;
+        }
+        if (versionId.empty()) {
+            searchLoading_ = false;
+            ShowToast("该项目没有适配当前版本的文件", true);
+            return;
+        }
+
+        Json payload{{"projectId", row.projectId},
+                     {"projectType", row.projectType},
+                     {"versionId", versionId},
+                     {"targetVersionId", target},
+                     {"gameVersion", gameVersion},
+                     {"loader", loader}};
+        api_->Call("mods_install", Json{{"payload", payload}},
+                   [this, row](bool installed, const Json&, const std::string& err) {
+            searchLoading_ = false;
+            if (!installed) {
+                ShowToast("安装失败：" + err, true);
+                AddLog("ERROR", "内容安装失败：" + err);
+                return;
+            }
+            ShowToast("已安装 " + row.title);
+            RefreshInstalled();
+        });
+    });
+}
+
+void Shell::ToggleLocalItem(const ContentRow& row, bool enabled) {
+    Json payload{{"projectType", contentTab_},
+                 {"targetVersionId", contentTarget_.empty() ? CurrentVersionId() : contentTarget_},
+                 {"name", row.name},
+                 {"enabled", enabled}};
+    api_->Call("mods_set_enabled", Json{{"payload", payload}},
+               [this](bool ok, const Json&, const std::string& error) {
+        if (!ok) {
+            ShowToast(error, true);
+            return;
+        }
+        RefreshInstalled();
+    });
+}
+
+void Shell::RemoveLocalItem(const ContentRow& row) {
+    Json payload{{"projectType", contentTab_},
+                 {"targetVersionId", contentTarget_.empty() ? CurrentVersionId() : contentTarget_},
+                 {"names", Json::array({row.name})}};
+    api_->Call("mods_remove", Json{{"payload", payload}},
+               [this](bool ok, const Json&, const std::string& error) {
+        if (!ok) {
+            ShowToast("删除失败：" + error, true);
+            return;
+        }
+        ShowToast("已删除");
+        RefreshInstalled();
+    });
+}
+
+void Shell::ImportModpack(const std::string& path) {
+    if (path.empty()) return;
+    Json payload{{"path", path}};
+    if (!importName_.empty()) payload["name"] = importName_;
+    ShowToast("开始导入整合包");
+    api_->Call("modpack_import", Json{{"payload", payload}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            ShowToast("整合包导入失败：" + error, true);
+            AddLog("ERROR", "整合包导入失败：" + error);
+            return;
+        }
+        ShowToast("整合包已导入：" + JStr(data, "id"));
+        importName_.clear();
+        pendingPackPath_.clear();
+        RefreshVersions(true);
+        RefreshModpacks();
+    });
+}
+
+void Shell::LoginOffline() {
+    if (offlineName_.empty()) {
+        ShowToast("请先填写用户名", true);
+        return;
+    }
+    api_->Call("auth_offline", Json{{"username", offlineName_}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            ShowToast(error, true);
+            return;
+        }
+        account_ = data;
+        statusText_ = JStr(account_, "name");
+        ShowToast("离线登录成功");
+        RefreshSkin();
+    });
+}
+
+void Shell::LoginMicrosoft() {
+    if (authPending_) return;
+    authPending_ = true;
+    deviceUrl_.clear();
+    deviceCode_.clear();
+    ShowToast("正在申请设备码，请稍候…");
+    api_->Call("auth_microsoft", Json::object(), [this](bool ok, const Json& data,
+                                                        const std::string& error) {
+        authPending_ = false;
+        if (!ok) {
+            ShowToast(error, true);
+            return;
+        }
+        account_ = data;
+        statusText_ = JStr(account_, "name");
+        ShowToast("微软账户登录成功");
+        RefreshSkin();
+    });
+}
+
+void Shell::LoginExternal() {
+    if (extUser_.empty() || extPass_.empty()) {
+        ShowToast("请填写账号和密码", true);
+        return;
+    }
+    Json payload{{"server", extServer_}, {"username", extUser_}, {"password", extPass_}};
+    ShowToast("正在登录外置账户…");
+    api_->Call("auth_yggdrasil", Json{{"credentials", payload}},
+               [this](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            ShowToast("外置登录失败：" + error, true);
+            return;
+        }
+        account_ = data;
+        statusText_ = JStr(account_, "name");
+        ShowToast("外置账户登录成功");
+        RefreshSkin();
+    });
+}
+
+void Shell::ShowToast(const std::string& message, bool error) {
+    toast_ = message;
+    toastError_ = error;
+    toastAt_ = GetTickCount64();
+    AddLog(error ? "ERROR" : "INFO", message);
+    Invalidate();
+}
+
+// ------------------------------------------------------------------ 事件
+
+void Shell::OnEvent(const std::string& name, const Json& payload) {
+    if (name == "game:event") {
+        OnGameEvent(JStr(payload, "type"), JObj(payload, "data"));
+    }
+}
+
+void Shell::OnGameEvent(const std::string& type, const Json& data) {
+    if (type == "state") {
+        gameState_ = data;
+        sessions_.clear();
+        for (const auto& item : JArr(data, "sessions")) {
+            SessionRow row;
+            row.sessionId = JInt(item, "sessionId");
+            row.name = JStr(item, "name", JStr(item, "id"));
+            row.loader = JStr(item, "loader");
+            row.status = JStr(item, "status");
+            sessions_.push_back(std::move(row));
+        }
+        if (sessions_.empty()) launchPending_ = false;
+        Invalidate();
+    } else if (type == "progress") {
+        UpdateTask(data);
+    } else if (type == "phase") {
+        const std::string label = JStr(data, "label");
+        const std::string detail = JStr(data, "detail");
+        launchPhase_ = detail.empty() ? label : label + " · " + detail;
+        if (JBool(data, "done")) launchPhase_.clear();
+        Invalidate();
+    } else if (type == "log") {
+        const std::string message = JStr(data, "message");
+        AddLog(JStr(data, "level", "INFO"), message);
+        // 设备码流程没有结构化返回，只能从日志文本里取验证地址与代码
+        if (message.find("请在浏览器打开") != std::string::npos) {
+            const size_t urlPos = message.find("http");
+            if (urlPos != std::string::npos) {
+                size_t end = message.find_first_of(" \t\r\n", urlPos);
+                deviceUrl_ = message.substr(urlPos, end == std::string::npos ? std::string::npos
+                                                                             : end - urlPos);
+            }
+            const size_t codePos = message.find("代码 ");
+            if (codePos != std::string::npos) {
+                size_t end = message.find_first_of(" \t\r\n", codePos + 9);
+                deviceCode_ = message.substr(codePos + 9, end == std::string::npos
+                                                              ? std::string::npos
+                                                              : end - (codePos + 9));
+            }
+        }
+        Invalidate();
+    } else if (type == "error") {
+        const std::string message = JStr(data, "message");
+        launchPending_ = false;
+        AddLog("ERROR", message);
+        ShowToast(message, true);
+    } else if (type == "crash") {
+        AddLog("ERROR", "游戏异常退出，代码 " + std::to_string(JInt(data, "code")));
+        RefreshGameState();
+        Invalidate();
+    } else if (type == "closed" || type == "cancelled") {
+        launchPhase_.clear();
+        launchPending_ = false;
+        RefreshGameState();
+        Invalidate();
+    }
+}
+
+void Shell::UpdateTask(const Json& data) {
+    const std::string taskId = JStr(data, "taskId");
+    if (taskId.empty()) return;
+
+    auto it = std::find_if(tasks_.begin(), tasks_.end(),
+                           [&](const TaskRow& row) { return row.taskId == taskId; });
+    if (it == tasks_.end()) {
+        TaskRow row;
+        row.taskId = taskId;
+        if (taskId.rfind("install:", 0) == 0) {
+            row.name = "安装版本 " + taskId.substr(8);
+        } else if (taskId.rfind("verify:", 0) == 0) {
+            row.name = "校验版本 " + taskId.substr(7);
+        } else if (taskId.rfind("loader:", 0) == 0) {
+            row.name = "安装加载器 " + taskId.substr(7);
+        } else if (taskId.rfind("mod:", 0) == 0) {
+            row.name = "安装内容 " + taskId.substr(4);
+        } else if (taskId.rfind("modpack:", 0) == 0) {
+            row.name = "导入整合包";
+        } else if (taskId.rfind("launch:", 0) == 0) {
+            row.name = "启动游戏";
+        } else {
+            row.name = taskId;
+        }
+        tasks_.push_back(row);
+        it = tasks_.end() - 1;
+    }
+
+    const double percent = JNum(data, "percent", 0);
+    it->percent = std::max(it->percent, percent);  // 进度只增不减，避免抖动
+    it->speed = JNum(data, "speed", 0);
+    it->touchedAt = GetTickCount64();
+
+    const std::string stage = JStr(data, "stage");
+    const std::string fileName = JStr(data, "fileName");
+    std::string detail;
+    if (stage == "download") {
+        detail = fileName.empty() ? "下载中" : fileName;
+        const long long total = JInt(data, "totalBytes");
+        if (total > 0) detail += "  " + FormatBytes(JInt(data, "downloadedBytes")) + " / " +
+                                 FormatBytes(total);
+    } else if (stage == "extract") {
+        detail = "解压文件";
+    } else if (stage == "dependency") {
+        detail = "依赖 " + fileName;
+    } else if (stage == "prepare") {
+        detail = "准备整合包";
+    } else if (stage == "done") {
+        detail = "完成";
+    }
+    if (!detail.empty()) it->detail = detail;
+    if (JBool(data, "finished") || percent >= 100.0) it->finished = true;
+    Invalidate();
+}
+
+void Shell::AddLog(const std::string& level, const std::string& message) {
+    std::string line = "[" + NowClock() + "] " + level + "  " + message;
+    logs_.push_back(std::move(line));
+    if (logs_.size() > 400) logs_.erase(logs_.begin(), logs_.begin() + 100);
+    Invalidate();
+}
+
+// ------------------------------------------------------------------ 帮助
+
+const VersionRow* Shell::FindVersion(const std::string& id) const {
+    if (id.empty()) return nullptr;
+    for (const auto& row : versions_) {
+        if (row.id == id) return &row;
+    }
+    return nullptr;
+}
+
+const VersionRow* Shell::CurrentVersion() const {
+    return FindVersion(selectedVersion_.empty() ? JStr(settings_, "version") : selectedVersion_);
+}
+
+std::string Shell::CurrentVersionId() const {
+    const VersionRow* row = CurrentVersion();
+    return row ? row->id : std::string();
+}
+
+std::string Shell::CurrentGameVersion() const {
+    const VersionRow* row = CurrentVersion();
+    if (!row) return std::string();
+    return row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
+}
+
+std::string Shell::CurrentLoader() const {
+    const VersionRow* row = CurrentVersion();
+    if (!row) return std::string();
+    return row->loader.empty() ? "vanilla" : row->loader;
+}
+
+std::string Shell::ContentGameVersion() const {
+    return contentGameVersion_.empty() ? CurrentGameVersion() : contentGameVersion_;
+}
+
+std::string Shell::ContentLoader() const {
+    return contentLoader_.empty() ? CurrentLoader() : contentLoader_;
+}
+
+std::string Shell::ContentTarget() const {
+    return contentTarget_.empty() ? CurrentVersionId() : contentTarget_;
+}
+
+std::string Shell::DisplayNameOf(const VersionRow& row) const {
+    if (!row.displayName.empty()) return row.displayName;
+    return row.id;
+}
+
+std::string Shell::FormatSpeed(double bytesPerSecond) const {
+    if (bytesPerSecond <= 0) return std::string();
+    char buffer[64]{};
+    if (bytesPerSecond >= 1024.0 * 1024.0) {
+        sprintf_s(buffer, "%.1f MB/s", bytesPerSecond / (1024.0 * 1024.0));
+    } else if (bytesPerSecond >= 1024.0) {
+        sprintf_s(buffer, "%.0f KB/s", bytesPerSecond / 1024.0);
+    } else {
+        sprintf_s(buffer, "%.0f B/s", bytesPerSecond);
+    }
+    return buffer;
+}
+
+std::string Shell::FormatBytes(long long bytes) const {
+    char buffer[64]{};
+    if (bytes >= 1024LL * 1024 * 1024) {
+        sprintf_s(buffer, "%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024LL * 1024) {
+        sprintf_s(buffer, "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024) {
+        sprintf_s(buffer, "%.0f KB", static_cast<double>(bytes) / 1024.0);
+    } else {
+        sprintf_s(buffer, "%lld B", bytes);
+    }
+    return buffer;
+}
+
+void Shell::EnsureBooted() {
+    if (!booted_ && !booting_ && !bootError_.empty()) Bootstrap();
+}
+
+}  // namespace voxel::native

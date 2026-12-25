@@ -205,8 +205,8 @@ nlohmann::json DefaultSettings() {
         {"mirrorForge", true},
         {"mirrorNeoForge", true},
         {"forceLocal", false},
-        // PCL 风格：默认只隔离装得下模组的版本，原版共用存档与 mods
-        {"isolationMode", "modded"},
+        // 默认每个版本都单独隔离：mods、存档等各自独立管理
+        {"isolationMode", "all"},
         {"downloadSource", ""},
         {"lastPlayed", ""}};
 }

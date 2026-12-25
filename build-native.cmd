@@ -1,0 +1,92 @@
+@echo off
+setlocal enabledelayedexpansion
+
+rem Native UI build (Direct2D, no WebView2). Usage: build-native.cmd [x64|x86], default x64.
+set "ARCH=%~1"
+if "%ARCH%"=="" set "ARCH=x64"
+if /i not "%ARCH%"=="x64" if /i not "%ARCH%"=="x86" (
+  echo [build] unknown arch: %ARCH% ^(only x64 / x86^)
+  exit /b 1
+)
+
+set "MSVC=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207"
+set "WINSDK=C:\Program Files (x86)\Windows Kits\10"
+set "SDKVER=10.0.22621.0"
+
+if /i "%ARCH%"=="x64" (
+  set "HOSTBIN=x64"
+) else (
+  set "HOSTBIN=x86"
+)
+set "PATH=%MSVC%\bin\HostX64\%HOSTBIN%;%PATH%"
+set "LIB=%MSVC%\lib\%ARCH%;%WINSDK%\Lib\%SDKVER%\ucrt\%ARCH%;%WINSDK%\Lib\%SDKVER%\um\%ARCH%"
+set "INCLUDE=%MSVC%\include;%WINSDK%\Include\%SDKVER%\ucrt;%WINSDK%\Include\%SDKVER%\um;%WINSDK%\Include\%SDKVER%\shared;%WINSDK%\Include\%SDKVER%\winrt"
+
+set "ROOT=%~dp0"
+set "OUT=%ROOT%build\native-%ARCH%"
+if not exist "%OUT%\obj" mkdir "%OUT%\obj"
+
+echo [build] architecture: %ARCH%  ^(native UI^)
+echo [build] compiling resources...
+"%WINSDK%\bin\%SDKVER%\%ARCH%\rc.exe" /nologo /fo "%OUT%\obj\resources.res" "%ROOT%resources.rc"
+if errorlevel 1 (
+  echo [build] FAILED: resource compile
+  exit /b 1
+)
+
+echo [build] compiling native host...
+cl /nologo /std:c++20 /utf-8 /EHsc /O2 /GL /Gw /W3 /MD /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 ^
+   /I"%ROOT%." ^
+   /I"%ROOT%app" ^
+   /I"%ROOT%core" ^
+   /I"%ROOT%net" ^
+   /I"%ROOT%launch" ^
+   /I"%ROOT%third_party" ^
+   "%ROOT%main_native.cpp" ^
+   "%ROOT%app\window.cpp" ^
+   "%ROOT%app\bridge.cpp" ^
+   "%ROOT%app\commands.cpp" ^
+   "%ROOT%app\native\nui.cpp" ^
+   "%ROOT%app\native\shell.cpp" ^
+   "%ROOT%app\native\shell_ui.cpp" ^
+   "%ROOT%app\native\shell_ui2.cpp" ^
+   "%ROOT%core\config.cpp" ^
+   "%ROOT%core\versions.cpp" ^
+   "%ROOT%core\crypto.cpp" ^
+   "%ROOT%core\crypto_win.cpp" ^
+   "%ROOT%core\manifest.cpp" ^
+   "%ROOT%core\auth.cpp" ^
+   "%ROOT%core\dirs.cpp" ^
+   "%ROOT%core\proc.cpp" ^
+   "%ROOT%core\installer.cpp" ^
+   "%ROOT%core\loader.cpp" ^
+   "%ROOT%core\mods.cpp" ^
+   "%ROOT%core\modpack.cpp" ^
+   "%ROOT%core\vmeta.cpp" ^
+   "%ROOT%core\oauth.cpp" ^
+   "%ROOT%core\skin.cpp" ^
+   "%ROOT%platform\process_win.cpp" ^
+   "%ROOT%net\http.cpp" ^
+   "%ROOT%launch\launch.cpp" ^
+   "%OUT%\obj\resources.res" ^
+   /Fo"%OUT%\obj\\" ^
+   /Fe"%OUT%\voxel-launcher-native.exe" ^
+   /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO ^
+   d2d1.lib dwrite.lib windowscodecs.lib imm32.lib user32.lib gdi32.lib ole32.lib oleaut32.lib ^
+   shell32.lib shlwapi.lib advapi32.lib dwmapi.lib winhttp.lib bcrypt.lib
+
+if errorlevel 1 (
+  echo [build] FAILED
+  exit /b 1
+)
+echo [build] OK: %OUT%\voxel-launcher-native.exe
+
+set "DIST=%LOCALAPPDATA%\VoxelLauncher"
+if /i not "%ARCH%"=="x64" set "DIST=%LOCALAPPDATA%\VoxelLauncher-%ARCH%"
+if not exist "%DIST%" mkdir "%DIST%"
+copy /Y "%OUT%\voxel-launcher-native.exe" "%DIST%\voxel-launcher-native.exe" >nul
+if errorlevel 1 (
+  echo [build] WARN: dist copy failed
+) else (
+  echo [build] RUN:  %DIST%\voxel-launcher-native.exe
+)

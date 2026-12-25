@@ -1,0 +1,272 @@
+// 原生界面外壳：标题栏 / 侧栏 / 七个页面 / 下载任务浮层。
+//
+// 界面完全用 Direct2D 自绘，数据全部走 app/commands.cpp 里那张命令表，
+// 因此与 HTML 版共享同一套 core 逻辑（下载、校验、启动、账户、模组……）。
+#pragma once
+
+#include <windows.h>
+#include <dwrite.h>
+
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "app/commands.h"
+#include "nui.h"
+
+#include "api.h"
+#include "local_transport.h"
+
+class Bridge;
+
+namespace voxel::native {
+
+struct VersionRow {
+    std::string id;
+    std::string type;
+    std::string releaseTime;
+    std::string baseVersion;
+    std::string loader;
+    std::string isolation;
+    std::string displayName;
+    std::string icon;
+    bool installed = false;
+    bool local = false;
+    bool isolated = false;
+};
+
+struct LoaderRow {
+    std::string key;
+    std::string label;
+    std::string version;
+    std::string detail;
+    bool available = false;
+};
+
+struct TaskRow {
+    std::string taskId;
+    std::string name;
+    std::string detail;
+    std::string error;
+    double percent = 0;
+    double speed = 0;
+    bool finished = false;
+    bool failed = false;
+    ULONGLONG touchedAt = 0;
+};
+
+struct ContentRow {
+    std::string name;
+    std::string fileName;
+    std::string loader;
+    std::string scope;
+    bool disabled = false;
+    bool enabled = true;
+    long long size = 0;
+};
+
+struct SearchRow {
+    std::string projectId;
+    std::string slug;
+    std::string title;
+    std::string description;
+    std::string iconUrl;
+    std::string author;
+    std::string projectType;
+    long long downloads = 0;
+};
+
+struct PackRow {
+    std::string id;
+    std::string name;
+    std::string gameVersion;
+    std::string loader;
+    std::string source;
+    int files = 0;
+    bool fromManifest = false;
+};
+
+struct SessionRow {
+    long long sessionId = 0;
+    std::string name;
+    std::string loader;
+    std::string status;
+};
+
+class Shell {
+  public:
+    Shell(HWND hwnd, std::shared_ptr<Bridge> bridge, LocalTransport* transport);
+    ~Shell();
+
+    void Start();
+    void Shutdown();
+
+    void Paint();
+    void Resize(int width, int height);
+    void Mouse(UINT message, WPARAM wparam, LPARAM lparam);
+    void Key(UINT message, WPARAM wparam, LPARAM lparam);
+    void Characters(const std::wstring& text);
+    void Ime(UINT message, WPARAM wparam, LPARAM lparam);
+    void Tick();
+    void Invalidate();
+
+    bool InputBusy() const { return ui_.AnyFocus(); }
+    void ClearInputFocus() { ui_.ClearFocus(); }
+
+  private:
+    enum class Page { Home, Versions, Content, Modpacks, Account, Settings, Logs };
+
+    // ---- 数据加载
+    void Bootstrap();
+    void RefreshVersions(bool force);
+    void RefreshLoaders();
+    void RefreshInstalled();
+    void RefreshModpacks();
+    void RefreshSkin();
+    void RefreshGameState();
+    void SaveSettings(const Json& patch);
+    void SaveSetting(const std::string& key, const Json& value);
+
+    // ---- 动作
+    void SelectVersion(const std::string& id);
+    void Launch();
+    void InstallSelected();
+    void VerifySelected();
+    void VerifyVersion(const std::string& id);
+    void InstallLoader(const std::string& loaderKey);
+    void InstallProject(const SearchRow& row);
+    void ToggleLocalItem(const ContentRow& row, bool enabled);
+    void RemoveLocalItem(const ContentRow& row);
+    void ImportModpack(const std::string& path);
+    void LoginOffline();
+    void LoginMicrosoft();
+    void LoginExternal();
+    void ShowToast(const std::string& message, bool error = false);
+
+    // ---- 事件
+    void OnEvent(const std::string& name, const Json& payload);
+    void OnGameEvent(const std::string& type, const Json& data);
+    void UpdateTask(const Json& data);
+    void AddLog(const std::string& level, const std::string& message);
+
+    // ---- 绘制
+    void DrawTitlebar(nui::Rect bar);
+    void DrawSidebar(nui::Rect bar);
+    void DrawTasks(nui::Rect content);
+    void DrawToasts(nui::Rect content);
+    void DrawBoot();
+
+    void PageHome(nui::Rect area);
+    void PageVersions(nui::Rect area);
+    // 版本详情 / 编辑面板：下载页与已安装页共用；installedMode 下只给已安装实例相关的项
+    void VersionPanel(nui::Rect panel, const VersionRow* row, bool installedMode);
+    void PageContent(nui::Rect area);
+    void PageModpacks(nui::Rect area);
+    void PageAccount(nui::Rect area);
+    void PageSettings(nui::Rect area);
+    void PageLogs(nui::Rect area);
+
+    // ---- 小工具
+    // 网页版的 page-head：竖条 + 等宽大写字眉 + 大号粗标题（+ 说明），返回用掉的高度
+    float PageHead(nui::Rect area, const std::string& eyebrow, const std::wstring& title,
+                   const std::string& subtitle);
+    nui::Rect Panel(nui::Rect area, float height);
+    void SectionTitle(nui::Rect row, const std::string& title, const std::string& hint);
+    const VersionRow* CurrentVersion() const;
+    const VersionRow* FindVersion(const std::string& id) const;
+    std::string CurrentVersionId() const;
+    std::string CurrentGameVersion() const;
+    std::string CurrentLoader() const;
+    // 内容页的筛选与安装目标：留空时跟随当前版本
+    std::string ContentGameVersion() const;
+    std::string ContentLoader() const;
+    std::string ContentTarget() const;
+    std::string DisplayNameOf(const VersionRow& row) const;
+    std::string FormatSpeed(double bytesPerSecond) const;
+    std::string FormatBytes(long long bytes) const;
+    void EnsureBooted();
+
+    HWND hwnd_ = nullptr;
+    std::shared_ptr<Bridge> bridge_;
+    LocalTransport* transport_ = nullptr;
+    std::unique_ptr<Api> api_;
+    std::unique_ptr<voxel::app::Host> host_;
+    std::unique_ptr<voxel::app::Commands> commands_;
+
+    nui::Gfx gfx_;
+    nui::Ui ui_;
+    nui::Input input_;
+    nui::Theme theme_;
+    int width_ = 1240;
+    int height_ = 800;
+
+    Page page_ = Page::Home;
+    bool booted_ = false;
+    bool booting_ = false;
+    std::string bootError_;
+    std::string statusText_;
+
+    Json settings_ = Json::object();
+    Json appInfo_ = Json::object();
+    Json account_ = Json::object();
+    Json gameState_ = Json::object();
+    Json skin_ = Json::object();
+
+    std::vector<VersionRow> versions_;
+    std::vector<LoaderRow> loaders_;
+    std::vector<TaskRow> tasks_;
+    std::vector<ContentRow> content_;
+    std::vector<SearchRow> search_;
+    std::vector<PackRow> packs_;
+    std::vector<SessionRow> sessions_;
+    std::vector<std::string> logs_;
+    std::map<std::string, std::string> iconCache_;   // iconUrl → dataURL
+    std::set<std::string> iconPending_;
+
+    int versionsTab_ = 0;              // 0 版本下载 / 1 已安装 / 2 内容
+    std::string versionType_ = "release";  // 正式版 / 快照 / 远古 / 全部
+    std::string contentGameVersion_;   // 内容页游戏版本筛选，空 = 跟随当前版本
+    std::string contentLoader_;        // 内容页加载器筛选，空 = 跟随当前版本
+    int contentField_ = -1;            // 内容页打开的下拉：0 游戏版本 1 加载器 2 实例
+    nui::Rect popupRect_{};            // 上一帧下拉面板的位置，点外面收起
+    nui::Rect fieldRects_[3]{};        // 上一帧三个字段的位置，判断点击是否落在字段上
+    // 设置页数字项：输入框缓冲、已落盘的值、拖动中待保存的值
+    std::map<std::string, std::string> numberBuf_;
+    std::map<std::string, int> appliedNum_;
+    std::string pendingNumKey_;
+    int pendingNumValue_ = 0;
+    Page lastPage_ = Page::Home;
+    ULONGLONG pageChangedAt_ = 0;      // 切页时间，用于 120ms 淡入
+    UINT timerMs_ = 1000;              // 当前重绘定时器间隔，避免每帧重启定时器
+    std::string selectedVersion_;
+    std::string installedSelected_;    // 已安装页右侧面板正在编辑的版本
+    std::string panelBufferId_;        // 面板上次同步过的版本，用于刷新名字输入框
+    std::string versionFilter_;
+    std::string renameBuffer_;
+    std::string contentTab_ = "mod";
+    std::string contentQuery_;
+    std::string contentTarget_;
+    std::string packQuery_;
+    std::string importName_;
+    std::string pendingPackPath_;
+    std::string offlineName_;
+    std::string extServer_ = "https://littleskin.cn/api/yggdrasil";
+    std::string extUser_;
+    std::string extPass_;
+    std::string deviceUrl_;
+    std::string deviceCode_;
+    std::string launchPhase_;
+    std::string toast_;
+    bool toastError_ = false;
+    ULONGLONG toastAt_ = 0;
+    bool versionsLoading_ = false;
+    bool searchLoading_ = false;
+    bool contentLoading_ = false;
+    bool authPending_ = false;
+    bool launchPending_ = false;
+    bool dragTitlebar_ = false;
+};
+
+}  // namespace voxel::native
