@@ -1,9 +1,18 @@
 @echo off
 setlocal enabledelayedexpansion
 
-rem Native UI build (Direct2D, no WebView2). Usage: build-native.cmd [x64|x86], default x64.
+rem Native UI build (Direct2D, no WebView2).
+rem Usage: build-native.cmd [x64|x86] [debug]
+rem   debug: /Od /Zi /RTC1, no LTCG; exe keeps its name, pdb lands next to it
+rem   (start with --debug for the DEBUG badge / F12 overlay / console log mirror).
 set "ARCH=%~1"
 if "%ARCH%"=="" set "ARCH=x64"
+set "CONFIG=release"
+if /i "%~2"=="debug" set "CONFIG=debug"
+if /i "%ARCH%"=="debug" (
+  set "ARCH=x64"
+  set "CONFIG=debug"
+)
 if /i not "%ARCH%"=="x64" if /i not "%ARCH%"=="x86" (
   echo [build] unknown arch: %ARCH% ^(only x64 / x86^)
   exit /b 1
@@ -26,7 +35,15 @@ set "ROOT=%~dp0"
 set "OUT=%ROOT%build\native-%ARCH%"
 if not exist "%OUT%\obj" mkdir "%OUT%\obj"
 
-echo [build] architecture: %ARCH%  ^(native UI^)
+echo [build] architecture: %ARCH%  config: %CONFIG%  ^(native UI^)
+if /i "%CONFIG%"=="debug" (
+  set "CLOPT=/Od /Zi /RTC1 /MDd /D_DEBUG"
+  set "LINKOPT=/DEBUG /INCREMENTAL:NO"
+) else (
+  set "CLOPT=/O2 /GL /Gw /MD"
+  set "LINKOPT=/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO"
+)
+
 echo [build] compiling resources...
 "%WINSDK%\bin\%SDKVER%\%ARCH%\rc.exe" /nologo /fo "%OUT%\obj\resources.res" "%ROOT%resources.rc"
 if errorlevel 1 (
@@ -35,7 +52,7 @@ if errorlevel 1 (
 )
 
 echo [build] compiling native host...
-cl /nologo /std:c++20 /utf-8 /EHsc /O2 /GL /Gw /W3 /MD /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 ^
+cl /nologo /std:c++20 /utf-8 /EHsc %CLOPT% /W3 /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 ^
    /I"%ROOT%." ^
    /I"%ROOT%app" ^
    /I"%ROOT%core" ^
@@ -71,9 +88,9 @@ cl /nologo /std:c++20 /utf-8 /EHsc /O2 /GL /Gw /W3 /MD /DUNICODE /D_UNICODE /DNO
    "%OUT%\obj\resources.res" ^
    /Fo"%OUT%\obj\\" ^
    /Fe"%OUT%\voxel-launcher-native.exe" ^
-   /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO ^
+   /link /SUBSYSTEM:WINDOWS %LINKOPT% ^
    d2d1.lib dwrite.lib windowscodecs.lib imm32.lib user32.lib gdi32.lib ole32.lib oleaut32.lib ^
-   shell32.lib shlwapi.lib advapi32.lib dwmapi.lib winhttp.lib bcrypt.lib
+   shell32.lib shlwapi.lib advapi32.lib dwmapi.lib winhttp.lib bcrypt.lib dbghelp.lib
 
 if errorlevel 1 (
   echo [build] FAILED

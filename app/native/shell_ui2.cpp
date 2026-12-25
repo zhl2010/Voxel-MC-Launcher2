@@ -1324,4 +1324,38 @@ void Shell::DrawBoot() {
     }
 }
 
+// ---- 诊断模式：调试叠层（F12 开关）与 DEBUG 胶囊
+
+void Shell::DrawDebugOverlay(nui::Rect content) {
+    // 右上角一列半透明诊断信息：帧耗时、画布、DPI、页签、各页数据条数、输入聚焦、任务数
+    const float panelW = 286.0f;
+    const float lineH = 15.0f;
+    char frameBuf[96]{};
+    char intervalBuf[48]{};
+    snprintf(frameBuf, sizeof(frameBuf), "%.1f", frameMs_);
+    snprintf(intervalBuf, sizeof(intervalBuf), "%.0f", frameIntervalMs_);
+    const std::vector<std::string> lines = {
+        std::string("FRAME  paint ") + frameBuf + " ms  interval " + intervalBuf + " ms",
+        "CANVAS " + std::to_string(width_) + " x " + std::to_string(height_) + "  DPI " +
+            std::to_string(GetDpiForWindow(hwnd_)),
+        "PAGE   " + (debugPage_.empty() ? std::string("unknown") : debugPage_) + "  tab " + std::to_string(versionsTab_) +
+            "  ctab " + contentTab_,
+        "DATA   versions " + std::to_string(versions_.size()) + "  content " +
+            std::to_string(content_.size()) + "  search " + std::to_string(search_.size()) +
+            "  packs " + std::to_string(packs_.size()),
+        "INPUT  focus " + (ui_.AnyFocus() ? ("[" + ui_.focus() + "]") : std::string("none")) +
+            "  tasks " + std::to_string(tasks_.size()) + "  logs " + std::to_string(logs_.size()),
+    };
+    const float h = lineH * static_cast<float>(lines.size()) + 16.0f;
+    nui::Rect box{content.Right() - panelW - 14, content.y + 10, panelW, h};
+    gfx_.Fill(box, nui::WithAlpha(nui::Rgb(0x0b0f0e), 0.88f));
+    gfx_.Frame(box, nui::Rgb(0x3a4a3f));
+    float y = box.y + 7;
+    for (const auto& line : lines) {
+        gfx_.Text8(line, nui::Rect{box.x + 10, y, panelW - 20, lineH}, nui::Rgb(0x8ff0b0), 9.0f, 0,
+                   false, false, true);
+        y += lineH;
+    }
+}
+
 }  // namespace voxel::native

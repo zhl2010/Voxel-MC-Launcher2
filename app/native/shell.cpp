@@ -123,19 +123,15 @@ std::string NowClock() {
     return buffer;
 }
 
-// 诊断输出：与 main_native.cpp 写在同一个 %TEMP%\voxel-native.log
+// 诊断输出统一走 json_util.h 的 DebugLog：与 main_native.cpp 写在同一个 %TEMP%\voxel-native.log，
+// 诊断模式下同时镜像到控制台；这里只保留一个转发，避免两套日志格式。
 void DebugLog(const char* format, ...) {
-    char path[MAX_PATH]{};
-    GetTempPathA(MAX_PATH, path);
-    strcat_s(path, "voxel-native.log");
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "a") != 0 || !file) return;
+    char body[4096]{};
     va_list args;
     va_start(args, format);
-    vfprintf(file, format, args);
+    vsnprintf(body, sizeof(body), format, args);
     va_end(args);
-    fputc('\n', file);
-    fclose(file);
+    voxel::native::DebugLog("%s", body);
 }
 
 // Windows 宿主：窗口操作 + 系统对话框外链

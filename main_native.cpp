@@ -5,6 +5,7 @@
 // 2. IPC 通道换成进程内的 LocalTransport，命令表 app/commands.cpp 原样复用；
 // 3. 窗口仍是 MainWindow 的无边框窗口，通过子类化接管绘制与输入。
 #include <windows.h>
+#include <dbghelp.h>
 #include <objbase.h>
 
 #include <cstdarg>
@@ -14,10 +15,13 @@
 #include <string>
 
 #include "app/bridge.h"
+#include "app/native/json_util.h"
 #include "app/native/local_transport.h"
 #include "app/native/shell.h"
 #include "app/window.h"
 #include "launch/launch.h"
+
+#pragma comment(lib, "dbghelp.lib")
 
 namespace {
 
@@ -31,24 +35,69 @@ voxel::native::LocalTransport* g_transport = nullptr;
 constexpr UINT_PTR kTickTimer = 1;
 
 // 原生界面没有浏览器控制台，崩溃现场只能自己落到文件里
+// （日志由 DebugLog 统一写入，--debug 时同一份内容还会带上时间戳镜像到控制台和 OutputDebugString）
 void UiLog(const char* format, ...) {
-    char path[MAX_PATH]{};
-    GetTempPathA(MAX_PATH, path);
-    strcat_s(path, "voxel-native.log");
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "a") != 0 || !file) return;
+    char buffer[4096]{};
     va_list args;
     va_start(args, format);
-    vfprintf(file, format, args);
+    vsnprintf(buffer, sizeof(buffer), format, args);
     va_end(args);
-    fputc('\n', file);
-    fclose(file);
+    voxel::native::DebugLog("%s", buffer);
+}
+
+// 诊断模式：--debug / -D / VOXEL_DEBUG=1，与 WebView 版的 --dev 对应
+bool DebugModeRequested() {
+    bool enabled = false;
+    int argc = 0;
+    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        for (int i = 1; i < argc; ++i) {
+            if (_wcsicmp(argv[i], L"--debug") == 0 || _wcsicmp(argv[i], L"-D") == 0) {
+                enabled = true;
+                break;
+            }
+        }
+        LocalFree(argv);
+    }
+    wchar_t env[8]{};
+    if (GetEnvironmentVariableW(L"VOXEL_DEBUG", env, 8)) {
+        if (env[0] == L'1' || _wcsicmp(env, L"true") == 0 || _wcsicmp(env, L"on") == 0) {
+            enabled = true;
+        }
+    }
+    return enabled;
+}
+
+// 崩溃现场：完整 minidump 落到 %TEMP%\voxel-native-crash.dmp（可用 WinDbg / VS 打开定位调用栈）
+void WriteCrashDump(EXCEPTION_POINTERS* info) {
+    char temp[MAX_PATH]{};
+    if (GetTempPathA(MAX_PATH, temp) == 0) return;
+    char path[MAX_PATH]{};
+    wsprintfA(path, "%svoxel-native-crash.dmp", temp);
+    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                              nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    MINIDUMP_EXCEPTION_INFORMATION exception{};
+    exception.ThreadId = GetCurrentThreadId();
+    exception.ExceptionPointers = info;
+    exception.ClientPointers = FALSE;
+    const BOOL ok =
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpWithDataSegs,
+                          info ? &exception : nullptr, nullptr, nullptr);
+    CloseHandle(file);
+    if (ok) {
+        UiLog("CRASH dump written: %s", path);
+    } else {
+        UiLog("CRASH dump failed: error=%lu", GetLastError());
+        DeleteFileA(path);
+    }
 }
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
-    UiLog("CRASH code=0x%08lX address=%p",
-          info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0,
-          info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionAddress : nullptr);
+    voxel::native::DebugLog("CRASH code=0x%08lX address=%p",
+                            info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0,
+                            info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionAddress
+                                                          : nullptr);
+    WriteCrashDump(info);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -154,6 +203,20 @@ LRESULT CALLBACK UiProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
 
 int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     SetUnhandledExceptionFilter(&CrashFilter);
+
+    // 诊断模式：--debug 或 VOXEL_DEBUG=1。界面角落显示 DEBUG 胶囊，F12 开关调试叠层（帧耗时 / 页签 / 各页条数 / DPI）
+    const bool debugRequested = DebugModeRequested();
+    voxel::native::DebugLogSetEnabled(debugRequested);
+    if (debugRequested && !AttachConsole(ATTACH_PARENT_PROCESS)) {
+        // 从资源管理器双击启动时没有控制台可挂：自己开一个，日志落在新窗口里
+        if (AllocConsole()) {
+            SetConsoleOutputCP(CP_UTF8);
+            FILE* out = nullptr;
+            freopen_s(&out, "CONOUT$", "w", stdout);
+            freopen_s(&out, "CONOUT$", "w", stderr);
+            SetConsoleTitleW(L"Voxel Launcher - Debug");
+        }
+    }
     UiLog("---- app start ----");
 
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);
@@ -163,6 +226,14 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             SetForegroundWindow(existing);
         }
         CloseHandle(mutex);
+        if (debugRequested) {
+            // 诊断版和常驻实例共用单实例：抢不到互斥量就退出，并提示怎么切过去
+            voxel::native::DebugLog("single instance mutex busy: another launcher is running in this session");
+            MessageBoxW(nullptr,
+                        L"已有另一个 Voxel Launcher（WebView 版或原生版）在运行。\n"
+                        L"诊断模式需要独占单实例：请先退出它再启动诊断版。",
+                        L"Voxel Launcher - Debug", MB_ICONINFORMATION);
+        }
         return 0;
     }
 
@@ -193,6 +264,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     bridge->Attach(&transport);
 
     voxel::native::Shell shell(window.Handle(), bridge, &transport);
+    shell.SetDebugMode(debugRequested);
     g_shell = &shell;
     window.SetResizeHandler([](int, int) { /* Resize 已由 WM_SIZE 处理 */ });
     RECT rc{};
@@ -201,6 +273,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     shell.Start();
     SetTimer(window.Handle(), kTickTimer, 1000, nullptr);
     InvalidateRect(window.Handle(), nullptr, FALSE);
+    if (debugRequested) {
+        voxel::native::DebugLog("debug mode on: --debug / VOXEL_DEBUG=1");
+    }
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {

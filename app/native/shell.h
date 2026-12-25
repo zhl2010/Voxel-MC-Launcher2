@@ -112,6 +112,11 @@ class Shell {
     void Tick();
     void Invalidate();
 
+    // 诊断模式：启动时由宿主设置（--debug）。界面角落显示 DEBUG 胶囊，F12 开关调试叠层。
+    void SetDebugMode(bool enabled);
+    bool DebugMode() const { return debug_; }
+    void ToggleDebugOverlay();
+
     bool InputBusy() const { return ui_.AnyFocus(); }
     void ClearInputFocus() { ui_.ClearFocus(); }
 
@@ -157,6 +162,7 @@ class Shell {
     void DrawTasks(nui::Rect content);
     void DrawToasts(nui::Rect content);
     void DrawBoot();
+    void DrawDebugOverlay(nui::Rect content);
 
     void PageHome(nui::Rect area);
     void PageVersions(nui::Rect area);
@@ -267,6 +273,12 @@ class Shell {
     bool authPending_ = false;
     bool launchPending_ = false;
     bool dragTitlebar_ = false;
+    bool debug_ = false;          // --debug / VOXEL_DEBUG=1
+    bool debugOverlay_ = false;   // 调试叠层，F12 开关
+    std::string debugPage_;       // 调试叠层显示的当前页 id（Paint 时更新，避免枚举跨文件暴露）
+    ULONGLONG lastPaintAt_ = 0;   // 上一帧绘制结束时间，算帧间隔
+    double frameMs_ = 0;          // 最近一次 Paint 耗时（毫秒）
+    double frameIntervalMs_ = 0;  // 最近两次 Paint 的间隔（毫秒）
 };
 
 }  // namespace voxel::native

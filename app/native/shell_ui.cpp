@@ -118,7 +118,11 @@ void Shell::Key(UINT message, WPARAM wparam, LPARAM) {
     input_.ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     input_.keys.push_back(static_cast<UINT>(wparam));
 
-    if (wparam == VK_F11) {
+    if (wparam == VK_F12) {
+        // 诊断模式：F12 开关调试叠层
+        if (debug_) ToggleDebugOverlay();
+        input_.keys.clear();
+    } else if (wparam == VK_F11) {
         if (host_) host_->ToggleFullscreen();
         input_.keys.clear();
     } else if (wparam == VK_ESCAPE) {
@@ -190,7 +194,20 @@ void Shell::Tick() {
 
 // ------------------------------------------------------------------ 主绘制
 
+void Shell::SetDebugMode(bool enabled) {
+    debug_ = enabled;
+    voxel::native::DebugLog("native shell debug mode %s", enabled ? "enabled" : "disabled");
+    Invalidate();
+}
+
+void Shell::ToggleDebugOverlay() {
+    debugOverlay_ = !debugOverlay_;
+    voxel::native::DebugLog("debug overlay %s", debugOverlay_ ? "on" : "off");
+    Invalidate();
+}
+
 void Shell::Paint() {
+    const ULONGLONG paintStart = GetTickCount64();
     PAINTSTRUCT ps{};
     BeginPaint(hwnd_, &ps);
 
@@ -221,25 +238,28 @@ void Shell::Paint() {
     nui::Rect content{kSideW, kTitleH, static_cast<float>(width_) - kSideW,
                       static_cast<float>(height_) - kTitleH};
     switch (page_) {
-        case Page::Home: PageHome(content); break;
-        case Page::Versions: PageVersions(content); break;
+        case Page::Home: debugPage_ = "home"; PageHome(content); break;
+        case Page::Versions: debugPage_ = "versions"; PageVersions(content); break;
         case Page::Content:
             // 内容与整合包都收进「下载」页的三个标签里
             versionsTab_ = 2;
+            debugPage_ = "content";
             PageVersions(content);
             break;
         case Page::Modpacks:
             versionsTab_ = 2;
             contentTab_ = "modpack";
+            debugPage_ = "modpacks";
             PageVersions(content);
             break;
-        case Page::Account: PageAccount(content); break;
-        case Page::Settings: PageSettings(content); break;
-        case Page::Logs: PageLogs(content); break;
+        case Page::Account: debugPage_ = "account"; PageAccount(content); break;
+        case Page::Settings: debugPage_ = "settings"; PageSettings(content); break;
+        case Page::Logs: debugPage_ = "logs"; PageLogs(content); break;
     }
 
     DrawTasks(content);
     DrawToasts(content);
+    if (debug_ && debugOverlay_) DrawDebugOverlay(content);
     if (!booted_) DrawBoot();
 
     // 切页淡入：从底色快速化开，140ms 内完成
@@ -256,10 +276,16 @@ void Shell::Paint() {
     gfx_.End();
     EndPaint(hwnd_, &ps);
 
+    // 诊断叠层用的帧耗时；开着叠层时也保持 33ms 刷新做实时监视
+    const ULONGLONG paintEnd = GetTickCount64();
+    frameMs_ = static_cast<double>(paintEnd - paintStart);
+    if (lastPaintAt_ != 0) frameIntervalMs_ = static_cast<double>(paintEnd - lastPaintAt_);
+    lastPaintAt_ = paintEnd;
+
     // 有动画在跑就把重绘定时器压到 33ms，停下来回到 1s 省电
     const bool animating = ui_.Animating();
     ui_.EndFrame();
-    const UINT nextTimer = animating ? 33 : 1000;
+    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 33 : 1000;
     if (nextTimer != timerMs_) {
         timerMs_ = nextTimer;
         SetTimer(hwnd_, kRepaintTimer, timerMs_, nullptr);
@@ -302,6 +328,20 @@ void Shell::DrawTitlebar(nui::Rect bar) {
     x += 8;
     gfx_.Text(L"JAVA EDITION", nui::Rect{x, 0, 160, kTitleH}, theme_.muted2, 9.5f, 0, false, false,
               true);
+    x += gfx_.Measure(L"JAVA EDITION", 9.5f, false, true) + 12;
+
+    // 诊断模式：面包屑后挂一枚 DEBUG 胶囊，并提示 F12 可开关调试叠层
+    if (debug_) {
+        const float pillW = gfx_.Measure(L"DEBUG", 8.5f, true, true) + 14.0f;
+        const float tapW = gfx_.Measure(L"F12", 8.0f, false, true);
+        nui::Rect pill{x, (kTitleH - 18) / 2, pillW, 18};
+        gfx_.Fill(pill, theme_.accentDeep);
+        gfx_.Frame(pill, theme_.accent);
+        gfx_.Text(L"DEBUG", nui::Rect{pill.x + 6, pill.y + 3, pill.w - 12, pill.h - 6},
+                  theme_.accentBright, 8.0f, 0, true, false, true);
+        gfx_.Text(L"F12", nui::Rect{pill.Right() + 8, 0, tapW + 4, kTitleH}, theme_.muted2, 8.0f, 0,
+                  false, false, true);
+    }
 
     // 右：登录来源（网页版是 ▪ LITTLESKIN 这样的大写小字）+ 四个窗口按钮
     const float btnW = 45.0f;

@@ -12,19 +12,57 @@
 
 namespace voxel::native {
 
-// 原生界面没有控制台，临时诊断统一写到 %TEMP%\voxel-native.log
+// 诊断日志：统一写到 %TEMP%\voxel-native.log，带时间戳与线程号。
+// 诊断模式（--debug / VOXEL_DEBUG=1）下还会镜像到控制台（stdout）和调试器输出（OutputDebugString），
+// 用 DebugView / VS 输出窗口能直接看到。
+inline bool& DebugLogEnabled() {
+    static bool enabled = false;
+    return enabled;
+}
+inline void DebugLogSetEnabled(bool enabled) { DebugLogEnabled() = enabled; }
+inline bool DebugLogIsEnabled() { return DebugLogEnabled(); }
+
 inline void DebugLog(const char* format, ...) {
-    char path[MAX_PATH]{};
-    GetTempPathA(MAX_PATH, path);
-    strcat_s(path, "voxel-native.log");
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "a") != 0 || !file) return;
+    char body[4096]{};
     va_list args;
     va_start(args, format);
-    vfprintf(file, format, args);
+    vsnprintf(body, sizeof(body), format, args);
     va_end(args);
-    fputc('\n', file);
-    fclose(file);
+
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    char line[4300]{};
+    snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u [%lu] %s", now.wHour, now.wMinute, now.wSecond,
+             now.wMilliseconds, static_cast<unsigned long>(GetCurrentThreadId()), body);
+
+    char path[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathA(MAX_PATH, path);
+    if (tempLen > 0) {
+        if (tempLen + 20 < MAX_PATH) {
+            strcat_s(path, "voxel-native.log");
+        } else {
+            path[0] = '\0';
+        }
+    }
+    if (path[0] != '\0') {
+        FILE* file = nullptr;
+        if (fopen_s(&file, path, "a") == 0 && file) {
+            fputs(line, file);
+            fputc('\n', file);
+            fclose(file);
+        }
+    }
+    if (DebugLogEnabled()) {
+        std::fprintf(stdout, "%s\n", line);
+        std::fflush(stdout);
+        int wideLen = MultiByteToWideChar(CP_UTF8, 0, line, -1, nullptr, 0);
+        if (wideLen > 0) {
+            std::wstring wide(static_cast<size_t>(wideLen), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, line, -1, wide.data(), wideLen);
+            OutputDebugStringW(wide.c_str());
+            OutputDebugStringW(L"\n");
+        }
+    }
 }
 
 inline std::string JStr(const nlohmann::json& j, const char* key,
