@@ -31,6 +31,7 @@
 #include "core/loader.h"
 #include "core/modpack.h"
 #include "core/mods.h"
+#include "core/oauth.h"
 #include "core/util.h"
 #include "core/versions.h"
 #include "launch/launch.h"
@@ -162,7 +163,13 @@ std::vector<std::string> InstalledVersions(const std::wstring& gameDir) {
 }
 
 std::string AccountLabel(const App& app) {
-    return app.account.name.empty() ? std::string(Tr(Str::AccountNone)) : app.account.name;
+    if (app.account.name.empty()) return std::string(Tr(Str::AccountNone));
+    std::string label = app.account.name;
+    // 离线账户不标注；正版 / 外置验证标出来，便于确认当前用的是哪个令牌
+    if (!app.account.type.empty() && app.account.type != "crack") {
+        label += "  · " + app.account.type;
+    }
+    return label;
 }
 
 // 进度回调：core 只给结构化数据，文案由这里按语言决定。
@@ -573,34 +580,230 @@ void ScreenLaunch(App& app) {
 }
 
 // ------------------------------------------------------------------ 账户页
+// 三种登录方式的差别只在"怎么拿到 Account"：离线自己造，微软走设备码，
+// 外置验证填站点与账号。三种都会把会话写进 account-session.json，
+// 后续启动走同一条 launch 链路。
+
+void LoginOffline(App& app) {
+    const std::string name = app.ui->Prompt(Tr(Str::OfflineNameLabel), app.account.name);
+    if (name.empty()) return;
+    if (!voxel::ValidOfflineName(name)) {
+        app.ui->Warn(Tr(Str::OfflineNameInvalid), name);
+        return;
+    }
+    app.account = voxel::MakeOfflineAccount(name);
+    if (!voxel::SaveAccount(app.account)) {
+        app.ui->Warn(Tr(Str::ErrorGeneric), Tr(Str::AccountCreated));
+        return;
+    }
+    app.settings["username"] = name;
+    voxel::SaveSettings(app.settings);
+    app.ui->Info(Tr(Str::AccountCreated), name);
+}
+
+void LoginMicrosoft(App& app) {
+    const voxel::auth::DeviceCode code = app.ui->Busy(Tr(Str::MsRequesting), [&app]() {
+        return voxel::auth::StartMicrosoftDeviceCode(app.settings);
+    });
+    if (!code.ok) {
+        app.ui->Warn(Tr(Str::MsFailed), code.error);
+        return;
+    }
+
+    std::string body;
+    body += std::string(Tr(Str::MsOpenUrl)) + ":\n  " + code.verifyUrl + "\n\n";
+    body += std::string(Tr(Str::MsEnterCode)) + ":\n  " + code.userCode + "\n\n";
+    body += Tr(Str::MsWaitHint);
+    app.ui->Info(Tr(Str::MsTitle), body);
+
+    // 轮询最长会等满设备码有效期（默认 15 分钟），期间由 Busy 的动画提示还在等
+    std::string error;
+    const voxel::Account account = app.ui->Busy(Tr(Str::MsWaiting), [&app, &code, &error]() {
+        return voxel::auth::CompleteMicrosoftLogin(app.settings, code, nullptr, &error);
+    });
+    if (account.name.empty()) {
+        app.ui->Warn(Tr(Str::MsFailed), error);
+        return;
+    }
+    app.account = account;
+    app.settings["username"] = account.name;
+    voxel::SaveSettings(app.settings);
+    app.ui->Info(Tr(Str::MsDone), account.name);
+}
+
+void LoginYggdrasil(App& app) {
+    const std::string server =
+        app.ui->Prompt(Tr(Str::YggServer), std::string(Tr(Str::YggServerDefault)));
+    if (server.empty()) return;
+    const std::string user = app.ui->Prompt(Tr(Str::YggUser));
+    const std::string pass = app.ui->Secret(Tr(Str::YggPass));
+    if (user.empty() || pass.empty()) {
+        app.ui->Warn(Tr(Str::YggFailed), Tr(Str::YggMissing));
+        return;
+    }
+
+    std::string error;
+    const voxel::Account account = app.ui->Busy(Tr(Str::YggLogging), [&app, &server, &user, &pass,
+                                                                     &error]() {
+        return voxel::auth::YggdrasilLogin(app.settings, server, user, pass, &error);
+    });
+    if (account.name.empty()) {
+        app.ui->Warn(Tr(Str::YggFailed), error);
+        return;
+    }
+    app.account = account;
+    app.settings["username"] = account.name;
+    voxel::SaveSettings(app.settings);
+    app.ui->Info(Tr(Str::YggDone), account.name + "\n" + account.server);
+}
 
 void ScreenAccount(App& app) {
     for (;;) {
-        std::vector<std::string> items;
-        items.push_back(std::string(Tr(Str::AccountLogin)));
+        std::vector<std::string> items{Tr(Str::AccountLogin), Tr(Str::AccountMicrosoft),
+                                       Tr(Str::AccountYggdrasil)};
         if (!app.account.name.empty()) items.push_back(Tr(Str::AccountLogout));
-        const int choice = app.ui->Menu(Tr(Str::AccountTitle), items, AccountLabel(app));
+        const int choice = app.ui->Menu(Tr(Str::AccountTypeTitle), items, AccountLabel(app));
         if (choice < 0) return;
 
         if (choice == 0) {
-            const std::string name = app.ui->Prompt(Tr(Str::OfflineNameLabel), app.account.name);
-            if (name.empty()) continue;
-            if (!voxel::ValidOfflineName(name)) {
-                app.ui->Warn(Tr(Str::OfflineNameInvalid), name);
-                continue;
-            }
-            app.account = voxel::MakeOfflineAccount(name);
-            if (!voxel::SaveAccount(app.account)) {
-                app.ui->Warn(Tr(Str::ErrorGeneric), Tr(Str::AccountCreated));
-                continue;
-            }
-            app.settings["username"] = name;
-            voxel::SaveSettings(app.settings);
-            app.ui->Info(Tr(Str::AccountCreated), name);
+            LoginOffline(app);
+        } else if (choice == 1) {
+            LoginMicrosoft(app);
+        } else if (choice == 2) {
+            LoginYggdrasil(app);
         } else {
             voxel::ClearAccount();
             app.account = voxel::Account{};
             app.ui->Info(Tr(Str::AccountLoggedOut));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 皮肤页
+
+std::wstring CurrentDir() {
+    std::error_code ec;
+    const auto path = voxel::fs::stdfs::current_path(ec);
+    if (ec) return std::wstring(L".");
+    return voxel::fs::FromPath(path);
+}
+
+bool EndsWithPng(const std::string& name) {
+    if (name.size() < 4) return false;
+    std::string tail = name.substr(name.size() - 4);
+    std::transform(tail.begin(), tail.end(), tail.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return tail == ".png";
+}
+
+// 目录浏览式选文件：Enter 进目录或选中 PNG，Esc 取消。
+// 不依赖任何系统文件对话框，Termux / SSH 里也能用。
+std::string PickPngFile(App& app) {
+    std::wstring dir = CurrentDir();
+    for (;;) {
+        if (!voxel::fs::IsDirectory(dir)) dir = voxel::fs::ParentDir(dir);
+
+        std::vector<std::wstring> dirs = voxel::fs::ListDirs(dir);
+        std::vector<std::wstring> files = voxel::fs::ListFiles(dir);
+        std::sort(dirs.begin(), dirs.end());
+        std::sort(files.begin(), files.end());
+
+        std::vector<std::string> labels;
+        std::vector<int> kinds;  // 0 目录、1 PNG、2 手动输入
+        std::vector<std::wstring> values;
+        const std::wstring parent = voxel::fs::ParentDir(dir);
+        if (!parent.empty() && parent != dir) {
+            labels.push_back(Tr(Str::PickerParent));
+            kinds.push_back(0);
+            values.push_back(parent);
+        }
+        for (const auto& child : dirs) {
+            labels.push_back("[" + voxel::WideToUtf8(voxel::fs::BaseName(child)) + "]");
+            kinds.push_back(0);
+            values.push_back(child);
+        }
+        size_t pngCount = 0;
+        for (const auto& file : files) {
+            const std::string name = voxel::WideToUtf8(voxel::fs::BaseName(file));
+            if (!EndsWithPng(name)) continue;
+            labels.push_back(name);
+            kinds.push_back(1);
+            values.push_back(file);
+            if (++pngCount >= 200) break;
+        }
+        labels.push_back(Tr(Str::PickerManual));
+        kinds.push_back(2);
+        values.push_back(std::wstring());
+
+        const int pick = app.ui->Menu(
+            std::string(Tr(Str::PickerTitle)) + " · " + voxel::WideToUtf8(dir), labels,
+            Tr(Str::PickerHint));
+        if (pick < 0) return std::string();
+        if (kinds[pick] == 0) {
+            dir = values[pick];
+            continue;
+        }
+        if (kinds[pick] == 2) return app.ui->Prompt(Tr(Str::SkinInputPath));
+        return voxel::WideToUtf8(values[pick]);
+    }
+}
+
+void ApplySkinPath(App& app, const std::string& path) {
+    if (path.empty()) return;
+    if (app.account.name.empty()) {
+        app.ui->Warn(Tr(Str::SkinNeedLogin));
+        return;
+    }
+    std::string error;
+    if (!voxel::ApplySkin(voxel::Utf8ToWide(path), &error)) {
+        app.ui->Warn(Tr(Str::SkinInvalid), error);
+        return;
+    }
+    app.ui->Info(Tr(Str::SkinApplied), path + "\n" + Tr(Str::SkinHint));
+}
+
+void ScreenSkin(App& app) {
+    for (;;) {
+        const json info = voxel::SkinInfo();
+        const std::string model = StrField(info, "model", "steve");
+        const bool custom = BoolField(info, "custom");
+
+        std::vector<std::string> items;
+        items.push_back(std::string(Tr(Str::SkinModel)) + ": " +
+                        (model == "alex" ? Tr(Str::SkinModelAlex) : Tr(Str::SkinModelSteve)));
+        items.push_back(std::string(Tr(Str::SkinCustom)) + ": " +
+                        (custom ? Tr(Str::SkinCustomYes) : Tr(Str::SkinCustomNo)));
+        items.push_back(Tr(Str::SkinPickFile));
+        items.push_back(Tr(Str::SkinInputPath));
+        const int removeIndex = custom ? static_cast<int>(items.size()) : -1;
+        if (custom) items.push_back(Tr(Str::SkinRemove));
+        const int backIndex = static_cast<int>(items.size());
+        items.push_back(Tr(Str::MenuBack));
+
+        const int choice = app.ui->Menu(Tr(Str::SkinTitle), items, AccountLabel(app));
+        if (choice < 0 || choice == backIndex) return;
+
+        if (choice == 0) {
+            const std::vector<std::string> models{Tr(Str::SkinModelSteve), Tr(Str::SkinModelAlex)};
+            const int pick = app.ui->Menu(Tr(Str::SkinModel), models, model,
+                                          model == "alex" ? 1 : 0);
+            if (pick < 0) continue;
+            const std::string next = pick == 1 ? "alex" : "steve";
+            if (!voxel::SetSkinModel(next)) {
+                app.ui->Warn(Tr(Str::ErrorGeneric), Tr(Str::SkinModel));
+                continue;
+            }
+            app.ui->Info(Tr(Str::SkinModelSet),
+                         next == "alex" ? Tr(Str::SkinModelAlex) : Tr(Str::SkinModelSteve));
+        } else if (choice == 1) {
+            app.ui->Info(Tr(Str::SkinCustom), Tr(Str::SkinHint));
+        } else if (choice == 2) {
+            ApplySkinPath(app, PickPngFile(app));
+        } else if (choice == 3) {
+            ApplySkinPath(app, app.ui->Prompt(Tr(Str::SkinInputPath)));
+        } else if (choice == removeIndex) {
+            voxel::ClearSkin();
+            app.ui->Info(Tr(Str::SkinRemoved));
         }
     }
 }
@@ -1006,13 +1209,6 @@ void ScreenSessions(App& app) {
 
 // ------------------------------------------------------------------ 设置页
 
-void ApplyMode(App& app, bool tui) {
-    Term::Restore();
-    app.tui = tui;
-    app.ui->SetTui(tui);
-    Term::Init(!tui);
-}
-
 void ScreenSettings(App& app) {
     json cliConfig = LoadCliConfig();
 
@@ -1028,8 +1224,6 @@ void ScreenSettings(App& app) {
         std::vector<std::string> items;
         items.push_back(std::string(Tr(Str::LangLabel)) + ": " +
                         (voxel::cli::GetLang() == Lang::Zh ? Tr(Str::LangZh) : Tr(Str::LangEn)));
-        items.push_back(std::string(Tr(Str::ModeLabel)) + ": " +
-                        (app.tui ? Tr(Str::ModeTui) : Tr(Str::ModePlain)));
         items.push_back(std::string(Tr(Str::SettingsGameDir)) + ": " +
                         (dir.empty() ? Tr(Str::SettingsDefaultDir) : dir));
         items.push_back(std::string(Tr(Str::SettingsMemory)) + ": " +
@@ -1058,15 +1252,12 @@ void ScreenSettings(App& app) {
                 save();
             }
         } else if (choice == 1) {
-            ApplyMode(app, !app.tui);
-            save();
-        } else if (choice == 2) {
             const std::string value = app.ui->Prompt(Tr(Str::SettingsGameDir), dir);
             app.settings["gameDir"] = value;
             app.gameDir = voxel::ResolveGameDir(app.settings);
             save();
             app.ui->Info(Tr(Str::SettingsSaved), voxel::WideToUtf8(app.gameDir));
-        } else if (choice == 3) {
+        } else if (choice == 2) {
             const std::string value =
                 app.ui->Prompt(Tr(Str::SettingsMemory), std::to_string(app.settings.value("maxMemory", 4096)));
             const int memory = std::atoi(value.c_str());
@@ -1078,7 +1269,7 @@ void ScreenSettings(App& app) {
                 app.settings["minMemory"] = std::max(512, minMemory);
                 save();
             }
-        } else if (choice == 4) {
+        } else if (choice == 3) {
             const std::vector<std::string> modes{Tr(Str::SettingsJavaAuto), Tr(Str::SettingsJavaManual)};
             const std::string current = app.settings.value("javaMode", std::string("auto"));
             const int pick = app.ui->Menu(Tr(Str::SettingsJavaMode), modes, current,
@@ -1091,7 +1282,7 @@ void ScreenSettings(App& app) {
                 app.settings["javaPath"] = path;
             }
             save();
-        } else if (choice == 5) {
+        } else if (choice == 4) {
             for (;;) {
                 std::vector<std::string> mirrors{
                     std::string("Mojang: ") + (app.settings.value("mirrorMojang", true) ? "ON" : "OFF"),
@@ -1155,20 +1346,21 @@ int RunInteractive(App& app) {
         }
 
         const std::vector<std::string> items{
-            Tr(Str::MenuLaunch),   Tr(Str::MenuVersions), Tr(Str::MenuContent),
-            Tr(Str::MenuVerify),   Tr(Str::MenuAccount),  Tr(Str::MenuSessions),
-            Tr(Str::MenuSettings), Tr(Str::MenuAbout),    Tr(Str::MenuExit)};
+            Tr(Str::MenuLaunch), Tr(Str::MenuVersions), Tr(Str::MenuContent), Tr(Str::MenuSkin),
+            Tr(Str::MenuVerify), Tr(Str::MenuAccount),  Tr(Str::MenuSessions),
+            Tr(Str::MenuSettings), Tr(Str::MenuAbout),  Tr(Str::MenuExit)};
         const int choice = app.ui->Menu(Tr(Str::AppTitle), items, status);
         if (choice < 0) break;
         switch (choice) {
             case 0: ScreenLaunch(app); break;
             case 1: ScreenVersions(app); break;
             case 2: ScreenContent(app); break;
-            case 3: ScreenVerify(app); break;
-            case 4: ScreenAccount(app); break;
-            case 5: ScreenSessions(app); break;
-            case 6: ScreenSettings(app); break;
-            case 7: ScreenAbout(app); break;
+            case 3: ScreenSkin(app); break;
+            case 4: ScreenVerify(app); break;
+            case 5: ScreenAccount(app); break;
+            case 6: ScreenSessions(app); break;
+            case 7: ScreenSettings(app); break;
+            case 8: ScreenAbout(app); break;
             default: return 0;
         }
     }

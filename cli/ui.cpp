@@ -145,12 +145,17 @@ int ClampInt(int value, int low, int high) {
 
 }  // namespace
 
+// 整屏重绘但不清屏：光标回左上角，逐行「清行 + 覆写」。
+// 原来每帧都发 \x1b[2J（清屏），方向键连按时会看到整屏一黑一亮，
+// 这就是频闪的来源；改成覆写后只有变化的行内容在动，画面连续。
 void Ui::Draw(const std::vector<std::string>& lines) {
-    std::string out = "\x1b[2J\x1b[H";
+    std::string out = "\x1b[H";
     for (size_t i = 0; i < lines.size(); ++i) {
+        out += "\x1b[2K";  // 只清这一行
         out += lines[i];
-        if (i + 1 < lines.size()) out += "\r\n";
+        out += "\r\n";
     }
+    out += "\x1b[2K\x1b[J";  // 收尾：清掉新帧以下的残留
     Term::Write(out);
 }
 
@@ -168,16 +173,27 @@ void Ui::Banner() {
         WriteLine(std::string(Tr(Str::AppTitle)) + " · " + Tr(Str::AppTagline));
         return;
     }
+    // 纯 ASCII：方块 logo + VOXEL 字标。终端字体不保证有制表符以外的图形字符，
+    // 所以这里一个非 ASCII 字符都不用，复制到日志里也不会乱码。
     const char* art[] = {
-        " __     __  ___  __  __ _____ _     ",
-        " \\ \\   / / / _ \\|  \\/  | ____| |    ",
-        "  \\ \\ / / | | | | |\\/| |  _| | |    ",
-        "   \\ V /  | |_| | |  | | |___| |___ ",
-        "    \\_/    \\___/|_|  |_|_____|_____|",
+        "   +---------------------+",
+        "  /                     /|",
+        " +---------------------+ |",
+        " |  ##  ##  ##  ##  ## | |",
+        " |  ##  ##  ##  ##  ## | +",
+        " |                     |/",
+        " +---------------------+",
+        "",
+        "   __     __  ___  __  __ _____ _",
+        "   \\ \\   / / / _ \\|  \\/  | ____| |",
+        "    \\ \\ / / | | | | |\\/| |  _| | |",
+        "     \\ V /  | |_| | |  | | |___| |___",
+        "      \\_/    \\___/|_|  |_|_____|_____|",
     };
     std::string out = "\x1b[2J\x1b[H";
     for (const char* line : art) out += std::string(line) + "\r\n";
-    out += std::string("  ") + Tr(Str::AppTitle) + " · " + Tr(Str::AppTagline) + "\r\n";
+    out += std::string("  ") + Tr(Str::AppTitle);
+    out += std::string(" · ") + Tr(Str::AppTagline) + "\r\n";
     Term::Write(out);
 }
 
@@ -220,6 +236,8 @@ int Ui::Menu(const std::string& title, const std::vector<std::string>& items,
     std::lock_guard<std::mutex> lock(mutex_);
     int selected = ClampInt(initial, 0, static_cast<int>(items.size()) - 1);
     int top = 0;
+    // 光标在菜单里没有意义，来回闪会放大重绘的视觉抖动
+    Term::HideCursor(true);
 
     for (;;) {
         int cols = std::min(Term::Cols(), 96);
@@ -281,11 +299,16 @@ int Ui::Menu(const std::string& title, const std::vector<std::string>& items,
         } else if (key == Key::PageDown) {
             selected = std::min(static_cast<int>(items.size()) - 1, selected + visible);
         } else if (key == Key::Enter) {
+            Term::HideCursor(false);
             return selected;
         } else if (key == Key::Esc || key == Key::CtrlC) {
+            Term::HideCursor(false);
             return -1;
         } else if (key == Key::Char) {
-            if (ch == 'q' || ch == 'Q') return -1;
+            if (ch == 'q' || ch == 'Q') {
+                Term::HideCursor(false);
+                return -1;
+            }
             if (ch == 'k' || ch == 'K') {
                 selected = (selected - 1 + static_cast<int>(items.size())) %
                            static_cast<int>(items.size());
@@ -293,7 +316,10 @@ int Ui::Menu(const std::string& title, const std::vector<std::string>& items,
                 selected = (selected + 1) % static_cast<int>(items.size());
             } else if (ch >= '1' && ch <= '9') {
                 const int index = ch - '1';
-                if (index < static_cast<int>(items.size())) return index;
+                if (index < static_cast<int>(items.size())) {
+                    Term::HideCursor(false);
+                    return index;
+                }
             }
         }
     }
@@ -332,6 +358,54 @@ std::string Ui::Prompt(const std::string& label, const std::string& def) {
     Term::ResumeRaw();
     line = Trim(line);
     return line.empty() ? def : line;
+}
+
+std::string Ui::Secret(const std::string& label) {
+    if (!tui_) {
+        // 纯文本模式下终端自己回显，这里无法屏蔽；提示文案里会说明。
+        return Prompt(label);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        int cols = std::min(Term::Cols(), 96);
+        if (cols < 44) cols = 44;
+        const int inner = cols - 2;
+        std::vector<std::string> lines;
+        lines.push_back(Border("┌", "─", "┐", inner));
+        lines.push_back(Row(Tr(Str::AppTitle), inner));
+        lines.push_back(Border("├", "─", "┤", inner));
+        for (const auto& part : Wrap(label, inner - 4)) lines.push_back(Row(part, inner));
+        lines.push_back(Border("└", "─", "┘", inner));
+        Draw(lines);
+    }
+
+    Term::Write("\r\n  > ");
+    Term::HideCursor(false);
+    std::string value;
+    for (;;) {
+        int ch = 0;
+        const Key key = Term::ReadKey(&ch);
+        if (key == Key::Enter) break;
+        if (key == Key::Esc || key == Key::CtrlC) {
+            value.clear();
+            break;
+        }
+        if (key == Key::Backspace) {
+            if (!value.empty()) {
+                value.pop_back();
+                Term::Write("\b \b");
+            }
+            continue;
+        }
+        if (key == Key::Char && ch >= 32 && ch < 127) {
+            value.push_back(static_cast<char>(ch));
+            Term::Write("*");
+        }
+    }
+    Term::Write("\r\n");
+    Term::HideCursor(true);
+    return value;
 }
 
 bool Ui::Confirm(const std::string& question) {

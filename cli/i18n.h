@@ -18,6 +18,7 @@ enum class Lang { Zh, En };
     X(MenuVerify, "校验游戏文件", "Verify files")                                               \
     X(MenuAccount, "账户", "Account")                                                           \
     X(MenuContent, "模组与内容", "Content")                                                     \
+    X(MenuSkin, "皮肤", "Skin")                                                                 \
     X(MenuSessions, "会话与日志", "Sessions & logs")                                            \
     X(MenuSettings, "设置", "Settings")                                                         \
     X(MenuAbout, "关于", "About")                                                               \
@@ -40,7 +41,6 @@ enum class Lang { Zh, En };
     X(StatusRunning, "运行中", "running")                                                       \
     X(StatusLabel, "账户", "account")                                                           \
     X(LangLabel, "语言", "language")                                                            \
-    X(ModeLabel, "模式", "mode")                                                                \
     X(ModeTui, "符号图形", "symbol UI")                                                         \
     X(ModePlain, "纯文本", "plain text")                                                        \
     X(LangZh, "中文", "Chinese")                                                                \
@@ -160,6 +160,46 @@ enum class Lang { Zh, En };
     X(Toggled, "状态已更新", "Status updated")                                                  \
     X(SharedScope, "公共", "shared")                                                            \
     X(InstanceScope, "实例", "instance")                                                        \
+    X(AccountTypeTitle, "选择登录方式", "Choose sign-in method")                                \
+    X(AccountMicrosoft, "微软正版登录", "Microsoft sign-in")                                    \
+    X(AccountYggdrasil, "第三方登录（外置验证）", "Third-party sign-in (Yggdrasil)")             \
+    X(MsTitle, "微软正版登录", "Microsoft sign-in")                                             \
+    X(MsRequesting, "正在获取设备代码…", "Requesting device code…")                             \
+    X(MsOpenUrl, "在浏览器打开", "Open in a browser")                                           \
+    X(MsEnterCode, "输入下面的代码并同意授权", "Enter this code and approve")                   \
+    X(MsWaitHint, "完成授权后回到这里按 Enter，等待登录结果", "After approving, press Enter here to wait for the result") \
+    X(MsWaiting, "等待授权中，请勿关闭窗口…", "Waiting for authorization, keep this open…")     \
+    X(MsFailed, "微软登录失败", "Microsoft sign-in failed")                                     \
+    X(MsDone, "微软账户已登录", "Signed in with Microsoft")                                     \
+    X(YggServer, "认证服务器地址", "Auth server URL")                                           \
+    X(YggServerDefault, "https://littleskin.cn/api/yggdrasil", "https://littleskin.cn/api/yggdrasil") \
+    X(YggUser, "邮箱 / 用户名", "Email / username")                                             \
+    X(YggPass, "密码（输入时不回显）", "Password (hidden)")                                     \
+    X(YggLogging, "正在登录外置账户…", "Signing in…")                                           \
+    X(YggFailed, "外置登录失败", "Third-party sign-in failed")                                   \
+    X(YggDone, "外置账户已登录", "Signed in")                                                   \
+    X(YggMissing, "账号或密码为空", "Account or password is empty")                              \
+    X(SkinTitle, "皮肤", "Skin")                                                                \
+    X(SkinAccount, "当前账户", "Current account")                                               \
+    X(SkinModel, "皮肤模型", "Skin model")                                                      \
+    X(SkinModelSteve, "Steve（经典 4px 手臂）", "Steve (classic, 4px arms)")                    \
+    X(SkinModelAlex, "Alex（纤细 3px 手臂）", "Alex (slim, 3px arms)")                          \
+    X(SkinCustom, "自定义皮肤", "Custom skin")                                                  \
+    X(SkinCustomYes, "已设置", "set")                                                           \
+    X(SkinCustomNo, "未设置（使用内置默认皮肤）", "not set (built-in default)")                 \
+    X(SkinPickFile, "选择皮肤文件（浏览目录）", "Choose skin file (browse)")                     \
+    X(SkinInputPath, "输入皮肤文件路径", "Enter skin file path")                                \
+    X(SkinRemove, "移除自定义皮肤", "Remove custom skin")                                       \
+    X(SkinApplied, "皮肤已应用", "Skin applied")                                                \
+    X(SkinRemoved, "已移除自定义皮肤", "Custom skin removed")                                   \
+    X(SkinModelSet, "皮肤模型已切换", "Skin model updated")                                     \
+    X(SkinHint, "需要 64×64 或 64×32 的 PNG，只在装了本启动器皮肤补丁的客户端里生效", "Needs a 64×64 or 64×32 PNG; visible on clients using this launcher's skin pack") \
+    X(SkinNeedLogin, "请先在「账户」里登录", "Sign in from the Account page first")             \
+    X(SkinInvalid, "皮肤文件无效", "Invalid skin file")                                         \
+    X(PickerTitle, "选择文件", "Choose a file")                                                 \
+    X(PickerParent, ".. 上级目录", ".. parent folder")                                          \
+    X(PickerManual, "手动输入完整路径…", "Type a full path…")                                   \
+    X(PickerHint, "Enter 进入目录 / 选中文件　Esc 取消", "Enter opens or selects　Esc cancels")  \
     X(Bye, "再见", "Bye")                                                                       \
     X(HelpTitle, "用法", "Usage")                                                               \
     X(HelpBody,                                                                                 \
@@ -178,7 +218,8 @@ enum class Lang { Zh, En };
       "  --json               与 --list/--installed 合用，输出 JSON\n"                          \
       "  --version            打印版本号\n"                                                     \
       "  --help               显示本帮助\n"                                                     \
-      "  模组 / 资源包 / 光影包 / 整合包：在交互菜单的「模组与内容」里安装与管理",              \
+      "  模组 / 资源包 / 光影包 / 整合包：在交互菜单的「模组与内容」里安装与管理\n"            \
+      "  账户（离线 / 微软 / 外置验证）与皮肤：在交互菜单的「账户」「皮肤」里操作",           \
       "voxel-cli [options]\n"                                                                   \
       "  --lang zh|en          UI language (default Chinese)\n"                                  \
       "  --plain              plain text mode (auto when not a TTY)\n"                          \
@@ -194,7 +235,8 @@ enum class Lang { Zh, En };
       "  --json               with --list/--installed, print JSON\n"                            \
       "  --version            print version\n"                                                  \
       "  --help               show this help\n"                                                 \
-      "  Mods / resource packs / shaders / modpacks: use the \"Content\" entry in the menu")     \
+      "  Mods / resource packs / shaders / modpacks: use the \"Content\" entry in the menu\n"   \
+      "  Accounts (offline / Microsoft / Yggdrasil) and skins: use the \"Account\" and \"Skin\" entries") \
     X(UnknownArg, "未知参数", "Unknown option")
 
 enum class Str {

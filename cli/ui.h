@@ -24,13 +24,14 @@ class Ui {
     explicit Ui(bool tui) : tui_(tui) {}
 
     bool Tui() const { return tui_; }
-    void SetTui(bool tui) { tui_ = tui; }
 
     // 返回选中下标；-1 表示返回/取消
     int Menu(const std::string& title, const std::vector<std::string>& items,
              const std::string& status = std::string(), int initial = 0);
 
     std::string Prompt(const std::string& label, const std::string& def = std::string());
+    // 密码输入：符号图形模式下逐键读取并回显 *；纯文本模式只能按普通输入（终端自己回显）。
+    std::string Secret(const std::string& label);
     bool Confirm(const std::string& question);
     void Info(const std::string& title, const std::string& body = std::string());
     void Warn(const std::string& title, const std::string& body = std::string());
