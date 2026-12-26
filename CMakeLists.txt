@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(voxel_launcher LANGUAGES CXX)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -119,9 +123,8 @@ endif()
 
 # ---------------------------------------------------------------- GUI
 if(VOXEL_GUI AND WIN32)
-    # Windows 只构建原生界面版（Direct2D + 进程内命令桥，不依赖 WebView2 运行时）。
-    # 旧 WebView GUI 源码已归档到 legacy/webview/，Windows 不再构建该目标；
-    # Linux 的 legacy WebKitGTK 目标仍可选构建（见下方 legacy/webview/app/linux）。
+    # Windows 构建 Direct2D 原生界面（app/native）；Linux / macOS 的桌面宿主见下方
+    # legacy/webview/app/linux 与 legacy/webview/app/macos，均不再使用 Windows WebView2。
     add_executable(voxel-launcher-native WIN32
         main_native.cpp
         app/window.cpp
@@ -203,5 +206,51 @@ elseif(VOXEL_GUI AND UNIX AND NOT APPLE)
         ${WEBKIT_41_CFLAGS_OTHER}
         ${WEBKIT_40_CFLAGS_OTHER})
 elseif(VOXEL_GUI AND APPLE)
-    message(STATUS "macOS GUI shell 尚未实现；当前构建 voxel-core、voxel-selftest 与 voxel-cli")
+    # macOS 桌面版：Cocoa + WKWebView 宿主，内嵌与 Linux GTK 版相同的 HTML/CSS/JS 前端，
+    # 通过同一套 Bridge/Commands 调用 voxel-core；无需 Homebrew 的 GTK/WebKitGTK。
+    find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
+    find_library(WEBKIT_FRAMEWORK WebKit REQUIRED)
+
+    set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    set(ASSETS_CPP ${GENERATED_DIR}/assets_data.cpp)
+    file(GLOB ASSET_INPUTS
+        ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/src/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/*.png)
+    add_custom_command(
+        OUTPUT ${ASSETS_CPP}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
+        COMMAND ${CMAKE_COMMAND}
+            "-DOUT=${ASSETS_CPP}"
+            "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/src"
+            "-DASSETS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/tools/gen_assets.cmake
+        DEPENDS ${ASSET_INPUTS} ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/tools/gen_assets.cmake
+        COMMENT "Generating embedded frontend assets"
+        VERBATIM)
+
+    add_executable(voxel-launcher-macos MACOSX_BUNDLE
+        legacy/webview/app/macos/main_macos.mm
+        legacy/webview/app/linux/assets_linux.cpp
+        app/bridge.cpp
+        app/commands.cpp
+        ${ASSETS_CPP}
+    )
+    target_include_directories(voxel-launcher-macos PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview
+        ${GENERATED_DIR})
+    target_link_libraries(voxel-launcher-macos PRIVATE
+        voxel-core
+        ${COCOA_FRAMEWORK}
+        ${WEBKIT_FRAMEWORK})
+    set_source_files_properties(legacy/webview/app/macos/main_macos.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(voxel-launcher-macos PRIVATE VOXEL_MACOS_GUI=1)
+    set_target_properties(voxel-launcher-macos PROPERTIES
+        MACOSX_BUNDLE_BUNDLE_NAME "Voxel Launcher"
+        MACOSX_BUNDLE_EXECUTABLE_NAME "voxel-launcher-macos"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "io.voxel.launcher"
+        MACOSX_BUNDLE_BUNDLE_VERSION "2.6.1"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "2.6.1"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/app/macos/Info.plist.in")
 endif()

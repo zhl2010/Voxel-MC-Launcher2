@@ -8,7 +8,7 @@
 
 namespace {
 
-std::wstring PickFile(platform::WindowHandle owner, const std::wstring& initial, int kind) {
+std::wstring PickFile(voxel::platform::WindowHandle owner, const std::wstring& initial, int kind) {
     GtkWindow* parent = static_cast<GtkWindow*>(owner);
     const char* title = kind == 0 ? "选择文件夹"
                                   : (kind == 1 ? "选择 Java 可执行文件" : "选择 PNG 图片");

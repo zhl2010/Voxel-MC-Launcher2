@@ -1,15 +1,17 @@
 # Voxel MC Launcher 2 · 项目结构与模块说明
 
-> 更新于 2026-12-26，对应 `main` @ `bbc272f` 之后的仓库整理。构建产物目录 `build/` 不入库。
+> 更新于 2026-12-26，对应 `main` @ `673b136` 之后的桌面版补全（H-1a 真模糊、Linux GTK3、macOS Cocoa 宿主）。构建产物目录 `build/` 不入库。
 
 ## 1. 形态与入口
 
 | 形态 | 入口 | 界面技术 | 平台 |
 | --- | --- | --- | --- |
-| **原生桌面版（主线）** | `main_native.cpp` + `app/native/*` + `resources.rc` | Win32 无边框窗口 + Direct2D / DirectWrite / WIC 自绘 | Windows x64/x86 |
+| **Windows 原生桌面版** | `main_native.cpp` + `app/native/*` + `resources.rc` | Win32 无边框窗口 + Direct2D / DirectWrite / WIC 自绘 | Windows x64/x86 |
+| **Linux 桌面版（GTK3）** | `legacy/webview/app/linux/main_linux.cpp` + 共享内嵌前端 | GTK3 + WebKit2GTK 4.1/4.0；`gtk_main` 主循环 | Linux（Debian 12 x64 已实构建/启动验证） |
+| **macOS 桌面版（Cocoa）** | `legacy/webview/app/macos/main_macos.mm` + 共享内嵌前端 | Cocoa/AppKit + 系统 WKWebView（ARC Objective-C++） | macOS 11+（源码已写好，尚未实机编译验证） |
 | **命令行版** | `cli/main.cpp` | 自写终端 UI / 纯参数模式 | Windows、Linux、macOS、Termux |
 | **核心自检** | `tools/selftest.cpp` | 无界面 | 跨平台 |
-| 旧 WebView GUI（存档） | `legacy/webview/` | WebView2（Win）/ WebKit2GTK（Linux）+ 旧 HTML/CSS/JS | 不参与 Windows 构建，未维护 |
+| 旧 Windows WebView GUI（存档） | `legacy/webview/main.cpp`、`app/webview.*`、`app/bridge_win.*` | WebView2 + 旧 HTML/CSS/JS | 仅存档，不参与任何当前构建 |
 
 所有形态共用 `voxel-core`（`core/`、`net/`、`launch/`、`platform/`）。原生界面和 CLI 不各自实现下载/安装/登录，只调用核心函数或命令表。
 
@@ -19,8 +21,11 @@
 Voxel-MC-Launcher2/
 ├── main_native.cpp                 原生 GUI 入口：WinMain、单实例互斥、崩溃 dump、UiProc 窗口消息、--debug
 ├── resources.rc                    图标/内嵌 PNG（ID 101..125）
-├── CMakeLists.txt                  voxel-core / voxel-selftest / voxel-cli / voxel-launcher-native
-├── build-native.cmd                原生桌面版独立构建脚本（当前发布入口）
+├── CMakeLists.txt                  voxel-core / voxel-selftest / voxel-cli / voxel-launcher-native /
+│                                   voxel-launcher（Linux GTK3）/ voxel-launcher-macos（.app）
+├── build-native.cmd                Windows Direct2D 桌面版构建脚本
+├── build-linux-gtk.sh              Linux GTK3 + WebKit2GTK 桌面版构建脚本
+├── build-macos.sh                  macOS Cocoa + WKWebView .app 构建脚本
 ├── build-cli.cmd / build-cli.sh    CLI 构建脚本
 ├── build-selftest.cmd              自检构建脚本
 ├── build.cmd                       兼容入口 → build-native.cmd
@@ -65,7 +70,12 @@ Voxel-MC-Launcher2/
 │   ├── glass_blur_test.cpp         真模糊 CPU 核心回归（对称/能量/强度单调/耗时；CMake: voxel-glass-blur-test）
 │   ├── glass_gfx_test.cpp          Gfx 真模糊全链路离线回归（离屏→模糊→上传→填充→读回像素；CMake: voxel-glass-gfx-test）
 │   └── promo/                      宣传片录制/生成脚本（成片与临时目录忽略）
-├── legacy/webview/                旧 WebView GUI 存档（旧 main.cpp、app/webview*、app/linux、src、webview2 SDK、gen_assets）
+├── legacy/webview/                共享 Web 前端 + Linux/macOS 桌面宿主（Windows WebView2 部分仅存档）
+│   ├── src/                       旧版 HTML/CSS/JS 前端（嵌入两个桌面宿主）
+│   ├── app/linux/                 ★ GTK3 宿主：main/window/webview/bridge/dialogs/assets_linux
+│   ├── app/macos/                 ★ Cocoa 宿主：main_macos.mm、Info.plist.in
+│   ├── app/assets.{h,cpp}         内嵌资源查表接口；third_party/webview2/ 旧 SDK
+│   └── tools/gen_assets.cmake     生成 assets_data.cpp（app/linux/assets_data.h 定义）
 ├── docs/PROJECT_STRUCTURE.md       本文件
 ├── README.md                       面向使用者/贡献者的总览
 └── third_party/nlohmann/json.hpp   单头 JSON 库
@@ -114,20 +124,24 @@ Win32 消息 → main_native.cpp UiProc（尺寸/DPI/鼠标/键盘/IME/绘制/�
 ## 5. 跨平台现状
 
 - `voxel-core` 在 Windows 用 WinHTTP/bcrypt/Win32 进程，在 Linux/macOS/Termux 用 libcurl/OpenSSL/POSIX；CLI 已有 Linux/macOS/Windows CI（`.github/workflows/cli.yml`）。
-- 原生 GUI 完全依赖 Win32/Direct2D/DirectWrite/WIC，尚无 Linux/macOS 移植。
-- `legacy/webview/` 保留旧 GTK+WebKit Linux 分支源码，仅作历史参考；新原生功能未同步到旧 `src/` 前端。
+- **Windows UI** 仍完全依赖 Win32/Direct2D/DirectWrite/WIC；Linux GTK3 与 macOS Cocoa 是另外两套宿主，不是把 Direct2D 代码移植过去，而是共用 `app/bridge.cpp`、`app/commands.cpp` 与内嵌 Web 前端。
+- **Linux GTK3 宿主**（已修到可用）：`main_linux.cpp` 用 `gtk_init + gtk_main` 避免 GtkApplication 在无会话桌面环境卡在 D-Bus 注册；`window_gtk*` 无边框窗口/最小尺寸/移动拖拽；`webview_webkit*` 注册 `voxel://` 安全协议与内嵌资源、外链用默认浏览器；`bridge_gtk*` 修正 WebKitGTK 2.50 的 `WebKitJavascriptResult*` ABI 与 `jsc_value_to_json` 对象序列化，先连信号再注册处理器；`dialogs_gtk.cpp` 走 `voxel::detail::SetFilePickerHook`。`VOXEL_GTK_TRACE=1` 可看启动/桥摘要。
+- **macOS Cocoa 宿主**：`main_macos.mm` 一个 ARC Objective-C++ 文件包含 `VoxelSchemeHandler`（`WKURLSchemeHandler` 返回内嵌资源）、`MacTransport`（`WKScriptMessageHandler` 收 NSDictionary/NSString → JSON；`dispatch_async` 主队列 `evaluateJavaScript` 发 `window.__voxelReceive`）、`MacHost : voxel::app::Host`（缩放/最小化/缩放窗口/全屏/拖拽/NSWorkspace）、`NSOpenPanel` 文件选择钩子、`VoxelAppDelegate` 生命周期/菜单/导航外链；CMake `MACOSX_BUNDLE` + `Info.plist.in`。`platform/os.h` 用 `_NSGetExecutablePath` 实现 Apple 的 `ExePath`；`core/config.cpp`、`core/versions.cpp` 对 `.app/Contents/MacOS` 特判，数据写 `~/Library/Application Support/VoxelLauncher`。
+- **未验证边界**：macOS 宿主还没有经过 clang 实编译与运行；Linux 只验证到 Xvfb 启动、WebKit 进程、桥命令往返和截图，未测物理桌面/GPU 性能。新原生外观（像素壁纸、液态玻璃、H-1a）未同步到旧 `src/` 前端。
 
 ## 6. 构建与验证要点
 
 - Windows 原生：`build-native.cmd [x64|x86|debug]`；源码清单在脚本中显式列出，新增 .cpp 需同步加入脚本和 CMake。
+- Linux GTK3：`./build-linux-gtk.sh`（等价 `cmake -B build/linux-gtk -DVOXEL_GUI=ON && cmake --build build/linux-gtk --target voxel-launcher`）；依赖 `libgtk-3-dev libwebkit2gtk-4.1-dev`（或 4.0）及 libcurl/OpenSSL 开发包。无头验证可 `xvfb-run -a ./build/linux-gtk/voxel-launcher`，配合 `VOXEL_GTK_TRACE=1` 与 `import -window root shot.png` 抓图。
+- macOS：`./build-macos.sh`（目标 `voxel-launcher-macos`，产物 `voxel-launcher-macos.app`）；依赖 Xcode CLT、CMake、Homebrew curl/OpenSSL。CMake 在 APPLE 上启用 OBJCXX，.mm 使用 `-fobjc-arc`。
 - 自检：`build-selftest.cmd` / `voxel-selftest`。
 - CLI：`build-cli.cmd` 或 `bash build-cli.sh`；也可 `cmake -DVOXEL_GUI=OFF`。
-- 修改资源需同步 `resources.rc`（原生嵌入 PNG/ICO 的资源 ID）。
+- 修改资源需同步 `resources.rc`（Windows 原生嵌入 PNG/ICO 的资源 ID）；Web 前端资源由 `legacy/webview/tools/gen_assets.cmake` 自动 glob。
 
 ## 7. 已知技术债 / 后续方向
 
-1. Linux/macOS 原生桌面 GUI 未实现（需要抽象窗口/渲染/输入/字体/图片/对话框层）。
-2. 液态玻璃 H-1a 真模糊已完成；折射（H-1b：强度/样式/范围）尚未实现，目前仍为旧版乳白/染色近似。
-3. LiteLoader 上游下载源不稳定；旧版本 jar 在镜像可能缺失。
-4. 旧 WebView 存档与宣传片脚本仅保留资料价值，可后续评估彻底清理。
-5. Release 发布流水线尚未覆盖新版原生桌面版自动打包与网页下载链接同步。
+1. macOS Cocoa 宿主需要 Mac 真机首次编译/运行验证、修 SDK 签名差异并配置 Developer ID 签名/公证；GTK3 仅支持 Linux，未用于 macOS 成品。
+2. Linux/macOS 目前是旧 Web 前端外观，未同步像素壁纸、液态玻璃、H-1a 真模糊；若要求三端一致需要进一步前端/渲染统一。Linux 打包（deb/AppImage）、输入法/GPU 物理桌面与多显示缩放测试仍待补。
+3. 液态玻璃 H-1a 真模糊已完成（Windows 原生）；H-1b 折射（强度/样式/范围）及 Windows 其他审计项仍待做。
+4. LiteLoader 上游下载源不稳定；旧版本 jar 在镜像可能缺失。
+5. Release 发布流水线尚未覆盖 Linux/macOS 桌面版自动打包，Windows WebView2 旧宿主与宣传片脚本仅作资料归档。

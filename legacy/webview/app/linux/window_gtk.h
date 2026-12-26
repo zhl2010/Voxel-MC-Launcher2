@@ -11,7 +11,7 @@ class GtkMainWindow {
     bool Create(const char* title, int width, int height);
     ~GtkMainWindow();
 
-    GtkWindow* Handle() const { return window_; }
+    GtkWindow* Handle() const { return window_ ? GTK_WINDOW(window_) : nullptr; }
     void Present();
 
     void Minimize();

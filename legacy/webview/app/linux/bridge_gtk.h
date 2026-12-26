@@ -4,9 +4,7 @@
 #include "../../../../app/bridge.h"
 
 #include <webkit2/webkit2.h>
-#if WEBKIT_CHECK_VERSION(2, 40, 0)
 #include <jsc/jsc.h>
-#endif
 
 #include <functional>
 #include <string>
@@ -23,13 +21,11 @@ class GtkTransport : public Transport {
     void PostToUi(std::function<void()> task) override;
 
   private:
-#if WEBKIT_CHECK_VERSION(2, 40, 0)
-    static void OnScriptMessage(WebKitUserContentManager* manager, JSCValue* value,
-                                gpointer userData);
-#else
+    // 注意：WebKitGTK 2.40+ 的 script-message-received 信号第二个参数仍然是
+    // WebKitJavascriptResult*（GIR 里类型名为 JavascriptResult），不是裸 JSCValue*。
+    // 曾按版本号误用 JSCValue*，运行时触发 JSC_IS_VALUE 断言、页面拿不到任何命令回复。
     static void OnScriptMessage(WebKitUserContentManager* manager,
                                 WebKitJavascriptResult* result, gpointer userData);
-#endif
 
     WebKitWebView* view_ = nullptr;
     Bridge* bridge_ = nullptr;

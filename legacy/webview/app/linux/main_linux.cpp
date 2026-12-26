@@ -1,11 +1,16 @@
-// Voxel MC Launcher 2 —— Linux（GTK3 + WebKitGTK）宿主入口。
+// Voxel MC Launcher 2 —— Linux / GTK3 + WebKit2GTK 桌面宿主入口。
 //
-// 与 Windows 入口的差异仅限"窗口/WebView 壳"：命令表、core/net/launch 完全共用
-// app/commands.cpp。无边框窗口通过 gtk_window_set_decorated(FALSE) 实现。
+// 与 Windows 原生版的差异仅在窗口/WebView 壳：命令表、core/net/launch 完全共用
+// app/commands.cpp。界面使用仓库内嵌的 HTML/CSS/JS，不依赖系统 WebView2。
+//
+// 说明：这里直接用 gtk_init + gtk_main 驱动 GtkWindow，而不是 GtkApplication。
+// GtkApplication 会尝试注册 D-Bus 会话服务；在某些精简桌面、容器或 Xvfb 环境中
+// 注册过程可能阻塞 activate，导致进程存活但窗口永远不显示。直接 GTK 主循环没有
+// 这个依赖，在真实桌面与无头测试环境行为一致。
 
 #include <gtk/gtk.h>
 
-#include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +30,15 @@
 namespace {
 
 constexpr const char* kAppTitle = "Voxel Launcher";
+
+#define VOXEL_GTK_TRACE(...)                                      \
+    do {                                                          \
+        if (g_getenv("VOXEL_GTK_TRACE")) {                        \
+            std::fprintf(stderr, "[voxel-gtk] " __VA_ARGS__);     \
+            std::fputc('\n', stderr);                             \
+            std::fflush(stderr);                                  \
+        }                                                         \
+    } while (0)
 
 std::wstring ResolveSrcDir() {
     const std::wstring dir = voxel::fs::ParentDir(voxel::platform::ExePath());
@@ -100,56 +114,67 @@ class LinuxHost : public voxel::app::Host {
 };
 
 struct AppState {
-    GtkMainWindow window;
+    GtkWidget* window = nullptr;  // == GtkMainWindow::Handle()，用于接 destroy → gtk_main_quit
+    GtkMainWindow windowOwner;
     WebKitHost webview;
     std::shared_ptr<Bridge> bridge;
     std::unique_ptr<GtkTransport> transport;
     std::unique_ptr<LinuxHost> host;
     std::unique_ptr<voxel::app::Commands> commands;
-    bool created = false;
     bool devMode = false;
     std::wstring srcDir;
 };
 
-void OnActivate(GtkApplication* app, gpointer userData) {
-    auto* state = static_cast<AppState*>(userData);
+void OnWindowDestroy(GtkWidget* widget, gpointer) {
+    (void)widget;
+    gtk_main_quit();
+}
 
-    if (state->created) {
-        state->window.Present();
-        return;
-    }
-    state->created = true;
+// 从工作线程出现的回调不再碰已销毁的 WebView：先停游戏，再摘桥/传输层
+void StopBridges(AppState& state) {
+    voxel::Launcher::Instance().Shutdown();
+    if (state.bridge) state.bridge->Detach();
+    if (state.transport) state.transport->Detach();
+    state.webview.Shutdown();
+}
 
-    if (!state->window.Create(kAppTitle, 1240, 800)) {
-        g_application_quit(G_APPLICATION(app));
-        return;
-    }
+bool StartApp(AppState& state) {
+    VOXEL_GTK_TRACE("creating GTK window");
+    if (!state.windowOwner.Create(kAppTitle, 1240, 800)) return false;
+    state.window = GTK_WIDGET(state.windowOwner.Handle());
+    g_signal_connect(state.window, "destroy", G_CALLBACK(OnWindowDestroy), nullptr);
+    state.windowOwner.SetDeleteHandler([&state]() { StopBridges(state); });
 
-    state->window.SetDeleteHandler([state]() {
-        // 先停掉游戏与后台任务，再拆传输层，避免工作线程回调已销毁的 WebView
-        voxel::Launcher::Instance().Shutdown();
-        if (state->bridge) state->bridge->Detach();
-        if (state->transport) state->transport->Detach();
-        state->webview.Shutdown();
-    });
-
-    if (!state->webview.Create(state->window.Handle(), state->srcDir, state->devMode,
+    VOXEL_GTK_TRACE("window created, creating WebKit view");
+    if (!state.webview.Create(state.windowOwner.Handle(), state.srcDir, state.devMode,
                                "voxel://app/index.html")) {
-        g_application_quit(G_APPLICATION(app));
-        return;
+        return false;
     }
+    VOXEL_GTK_TRACE("WebKit view created, attaching bridge");
 
-    state->bridge = std::make_shared<Bridge>();
-    state->transport = std::make_unique<GtkTransport>(state->webview.View(), state->bridge.get());
-    state->transport->Attach();
-    state->bridge->Attach(state->transport.get());
+    state.bridge = std::make_shared<Bridge>();
+    state.transport = std::make_unique<GtkTransport>(state.webview.View(), state.bridge.get());
+    state.transport->Attach();
+    state.bridge->Attach(state.transport.get());
 
-    state->host = std::make_unique<LinuxHost>(state->window, state->webview);
-    state->commands = std::make_unique<voxel::app::Commands>(state->bridge, *state->host);
-    state->commands->Register();
-    state->host->ApplyZoom(state->commands->Settings().value("uiScale", 100));
+    state.host = std::make_unique<LinuxHost>(state.windowOwner, state.webview);
+    state.commands = std::make_unique<voxel::app::Commands>(state.bridge, *state.host);
+    state.commands->Register();
+    state.host->ApplyZoom(state.commands->Settings().value("uiScale", 100));
 
-    state->window.Present();
+    state.windowOwner.Present();
+    VOXEL_GTK_TRACE("window presented");
+    return true;
+}
+
+void Teardown(AppState& state) {
+    voxel::Launcher::Instance().Shutdown();
+    if (state.bridge) state.bridge->Detach();
+    state.transport.reset();
+    state.commands.reset();
+    state.host.reset();
+    state.bridge.reset();
+    state.webview.Shutdown();
 }
 
 }  // namespace
@@ -165,27 +190,24 @@ int main(int argc, char** argv) {
     }
     state.srcDir = ResolveSrcDir();
 
-    RegisterGtkFilePickers();
-
-    GtkApplication* app =
-        gtk_application_new("io.voxel.launcher", G_APPLICATION_FLAGS_NONE);
-    g_signal_connect(app, "activate", G_CALLBACK(OnActivate), &state);
-
-    // GtkApplication 不认识 --dev，先把它从参数里摘掉
+    // 先把宿主自己的 --dev 摘掉再交给 GTK 解析（--display 等标准参数仍有效）
     std::vector<char*> args;
     args.push_back(argv[0]);
     for (int i = 1; i < argc; ++i) {
         if (g_strcmp0(argv[i], "--dev") != 0) args.push_back(argv[i]);
     }
-    const int status = g_application_run(G_APPLICATION(app), static_cast<int>(args.size()),
-                                         args.data());
-    g_object_unref(app);
+    int gtkArgc = static_cast<int>(args.size());
+    char** gtkArgv = args.data();
+    gtk_init(&gtkArgc, &gtkArgv);
+    VOXEL_GTK_TRACE("gtk_init done, registering dialogs");
+    RegisterGtkFilePickers();
 
-    voxel::Launcher::Instance().Shutdown();
-    if (state.bridge) state.bridge->Detach();
-    state.transport.reset();
-    state.commands.reset();
-    state.host.reset();
-    state.bridge.reset();
-    return status;
+    const bool ok = StartApp(state);
+    if (ok) {
+        VOXEL_GTK_TRACE("entering gtk_main");
+        gtk_main();
+        VOXEL_GTK_TRACE("gtk_main returned");
+    }
+    Teardown(state);
+    return ok ? 0 : 1;
 }
