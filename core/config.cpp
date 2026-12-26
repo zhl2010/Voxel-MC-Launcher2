@@ -94,10 +94,6 @@ std::wstring ExeDir() {
 std::wstring PortableDataDir() {
     const std::wstring dir = ExeDir();
     if (dir.empty()) return std::wstring();
-#if defined(__APPLE__)
-    // macOS .app 是可签名只读包：不要把配置/账户/缓存写进 Resources 同级的 MacOS 目录
-    if (dir.find(L".app/Contents/MacOS") != std::wstring::npos) return std::wstring();
-#endif
     return fs::Join(dir, L"VOXEL");
 }
 
@@ -118,16 +114,9 @@ static std::wstring LegacyUserDataDir() {
     if (roaming.empty()) return std::wstring();
     return fs::Join(roaming, L"Voxel Launcher");
 #else
-#if defined(__APPLE__)
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        return fs::Join(Utf8ToWide(home), L"Library/Application Support/VoxelLauncher");
-    }
-    return std::wstring();
-#else
     const std::wstring data = EnvDir("XDG_DATA_HOME", ".local/share");
     if (data.empty()) return std::wstring();
     return fs::Join(data, L"VoxelLauncher");
-#endif
 #endif
 }
 

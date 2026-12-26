@@ -15,11 +15,6 @@
 #else
 #include <unistd.h>
 #endif
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <climits>
-#include <cstdlib>
-#endif
 
 namespace voxel::platform {
 
@@ -68,15 +63,6 @@ inline std::wstring ExePath() {
     const DWORD length = GetModuleFileNameW(nullptr, buffer, 32768);
     if (length == 0 || length >= 32768) return std::wstring();
     return std::wstring(buffer, length);
-#elif defined(__APPLE__)
-    // macOS 没有 /proc/self/exe：用 dyld 取得可执行路径并解析符号链接；
-    // .app 包内即 .../Voxel Launcher.app/Contents/MacOS/voxel-launcher-macos。
-    char raw[PATH_MAX]{};
-    uint32_t size = sizeof(raw);
-    if (_NSGetExecutablePath(raw, &size) != 0) return std::wstring();
-    char resolved[PATH_MAX]{};
-    if (realpath(raw, resolved)) return Utf8ToWide(std::string(resolved));
-    return Utf8ToWide(std::string(raw));
 #else
     char buffer[4096]{};
     const ssize_t length = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);

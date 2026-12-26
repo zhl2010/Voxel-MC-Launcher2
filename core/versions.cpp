@@ -210,13 +210,6 @@ std::wstring ResolveGameDir(const nlohmann::json& settings) {
     // 共用的，别人也在往里写，混在一起既容易互相破坏，也不方便整体备份。
     // 想用回共享目录，在设置里手动指过去即可。
     const std::wstring exeDir = ExeDir();
-#if defined(__APPLE__)
-    // macOS .app 包内不写游戏文件：与配置一起放 ~/Library/Application Support/VoxelLauncher/.minecraft
-    if (!exeDir.empty() && exeDir.find(L".app/Contents/MacOS") != std::wstring::npos) {
-        const std::wstring data = UserDataDir();
-        if (!data.empty()) return fs::Join(data, L".minecraft");
-    }
-#endif
     if (!exeDir.empty()) return fs::Join(exeDir, L".minecraft");
 
     const std::wstring home = HomeDir();
