@@ -5,9 +5,11 @@
 // 2. IPC 通道换成进程内的 LocalTransport，命令表 app/commands.cpp 原样复用；
 // 3. 窗口仍是 MainWindow 的无边框窗口，通过子类化接管绘制与输入。
 #include <windows.h>
+#include <windowsx.h>
 #include <dbghelp.h>
 #include <objbase.h>
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <exception>
@@ -101,8 +103,56 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// 启动器窗口锁定 1240:800 的宽高比：无论拖动边框还是设置里的「显示大小」，窗口都按比例缩放
+constexpr double kLockedAspect = 1240.0 / 800.0;
+
 LRESULT CALLBACK UiProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+        case WM_NCHITTEST: {
+            if (IsZoomed(hwnd) || !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME)) break;
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            const int x = GET_X_LPARAM(lparam) - rc.left;
+            const int y = GET_Y_LPARAM(lparam) - rc.top;
+            const int w = rc.right - rc.left;
+            const int h = rc.bottom - rc.top;
+            constexpr int border = 6;
+            const bool left = x < border, right = x >= w - border;
+            const bool top = y < border, bottom = y >= h - border;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+            break;
+        }
+        case WM_SIZING: {
+            if (IsZoomed(hwnd)) break;
+            RECT* rc = reinterpret_cast<RECT*>(lparam);
+            const int proposedW = std::max(1L, rc->right - rc->left);
+            const int proposedH = std::max(1L, rc->bottom - rc->top);
+            const UINT edge = static_cast<UINT>(wparam);
+            const bool horizontal = edge == WMSZ_LEFT || edge == WMSZ_RIGHT;
+            const bool vertical = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
+            bool driveByWidth = horizontal;
+            if (!horizontal && !vertical) {
+                const double devW = std::fabs(static_cast<double>(proposedW) / kLockedAspect - proposedH);
+                const double devH = std::fabs(static_cast<double>(proposedW) - proposedH * kLockedAspect);
+                driveByWidth = devW * kLockedAspect >= devH;
+            }
+            int targetW = proposedW;
+            int targetH = proposedH;
+            if (driveByWidth) targetH = static_cast<int>(std::lround(proposedW / kLockedAspect));
+            else targetW = static_cast<int>(std::lround(proposedH * kLockedAspect));
+            const bool leftEdge = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
+            const bool topEdge = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+            if (leftEdge) rc->left = rc->right - targetW; else rc->right = rc->left + targetW;
+            if (topEdge) rc->top = rc->bottom - targetH; else rc->bottom = rc->top + targetH;
+            return TRUE;
+        }
         case WM_PAINT:
             if (g_shell) {
                 try {
@@ -256,7 +306,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         CoUninitialize();
         return 2;
     }
-    window.SetMinimumSize(1020, 680);
+    window.SetMinimumSize(1020, 658);
     window.Show(nCmdShow);
 
     // 子类化：MainWindow 负责无边框/客户区计算，这里接管绘制与输入

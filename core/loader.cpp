@@ -12,7 +12,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <future>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,7 +30,52 @@ constexpr wchar_t kFabricGame[] =
 constexpr wchar_t kFabricProfile[] =
     L"https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader}/profile/json";
 
-// Quilt 与 Fabric 同构，先不接入（前端只展示四种加载器）
+// Quilt：与 Fabric 同构的 profile/json 接口（v3）
+constexpr wchar_t kQuiltGame[] =
+    L"https://meta.quiltmc.org/v3/versions/loader/{mc}";
+constexpr wchar_t kQuiltProfile[] =
+    L"https://meta.quiltmc.org/v3/versions/loader/{mc}/{loader}/profile/json";
+
+// LiteLoader：MultiMC meta 的 JSON 清单与各版本 profile
+constexpr wchar_t kLiteMetaList[] =
+    L"https://meta.multimc.org/v1/com.mumfrey.liteloader/";
+constexpr wchar_t kLiteMaven[] = L"https://bmclapi2.bangbang93.com/maven/";
+
+// 加载器元数据内存缓存：切换版本/重开下载页时不用重复等网络；同一 URL 10 分钟内直接命中。
+struct LoaderTextCacheEntry {
+    std::chrono::steady_clock::time_point at;
+    std::string body;
+};
+std::mutex g_loaderTextCacheMutex;
+std::map<std::wstring, LoaderTextCacheEntry> g_loaderTextCache;
+
+bool LoaderGetText(const std::wstring& url, const nlohmann::json& settings, std::string& out,
+                   std::wstring* error) {
+    const std::string proxy = settings.value("proxyUrl", std::string());
+    const std::wstring key = url + L"|" + Utf8ToWide(proxy);
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_loaderTextCacheMutex);
+        auto it = g_loaderTextCache.find(key);
+        if (it != g_loaderTextCache.end() &&
+            now - it->second.at < std::chrono::seconds(600)) {
+            out = it->second.body;
+            return true;
+        }
+    }
+    std::wstring localError;
+    std::string body;
+    if (!net::GetText(url, settings, body, &localError)) {
+        if (error) *error = localError;
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_loaderTextCacheMutex);
+        g_loaderTextCache[key] = LoaderTextCacheEntry{now, body};
+    }
+    out = std::move(body);
+    return true;
+}
 
 std::wstring ReplaceAll(std::wstring text, const std::wstring& from, const std::wstring& to) {
     if (from.empty()) return text;
@@ -146,6 +195,151 @@ std::string WriteInstance(const std::wstring& gameDir, const std::string& id,
     return id;
 }
 
+// Quilt 的 loader 列表：与 Fabric 同形（每项 loader.version）
+std::vector<std::string> QuiltLoaderVersions(const nlohmann::json& list) {
+    std::vector<std::string> out;
+    std::vector<std::string> unstable;
+    if (!list.is_array()) return out;
+    for (const auto& entry : list) {
+        if (!entry.is_object() || !entry.contains("loader") || !entry["loader"].is_object()) continue;
+        const std::string version = entry["loader"].value("version", std::string());
+        if (version.empty()) continue;
+        // 规避 beta/alpha/rc 预发布版本优先；稳定版排在前面
+        if (version.find('-') == std::string::npos) out.push_back(version);
+        else unstable.push_back(version);
+    }
+    out.insert(out.end(), unstable.begin(), unstable.end());
+    return out;
+}
+
+// 取 MultiMC LiteLoader 清单并按 Minecraft 版本筛选
+std::vector<std::string> LiteLoaderVersions(const nlohmann::json& settings, const std::string& mc,
+                                            std::wstring* error) {
+    std::vector<std::string> out;
+    std::string body;
+    if (!LoaderGetText(kLiteMetaList, settings, body, error)) return out;
+    nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
+    if (list.is_discarded() || !list.is_object() || !list.contains("versions") ||
+        !list["versions"].is_array()) {
+        return out;
+    }
+    for (const auto& entry : list["versions"]) {
+        if (!entry.is_object()) continue;
+        bool matches = false;
+        if (entry.contains("requires") && entry["requires"].is_array()) {
+            for (const auto& req : entry["requires"]) {
+                if (!req.is_object()) continue;
+                if (req.value("uid", std::string()) == "net.minecraft" &&
+                    req.value("equals", std::string()) == mc) {
+                    matches = true;
+                    break;
+                }
+            }
+        }
+        const std::string version = entry.value("version", std::string());
+        if (matches && !version.empty()) out.push_back(version);
+    }
+    return out;
+}
+
+nlohmann::json InstallQuilt(const nlohmann::json& settings, const std::wstring& gameDir,
+                            const std::string& mc, std::string loaderVersion,
+                            const std::string& customName) {
+    std::wstring error;
+    std::string body;
+    const std::wstring listUrl = ReplaceAll(kQuiltGame, L"{mc}", Utf8ToWide(mc));
+    if (!LoaderGetText(listUrl, settings, body, &error)) {
+        throw std::runtime_error("无法获取 Quilt 版本列表" + (error.empty() ? "" : "：" + WideToUtf8(error)));
+    }
+    nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
+    if (list.is_discarded()) throw std::runtime_error("Quilt 版本列表格式异常");
+    const auto all = QuiltLoaderVersions(list);
+    if (all.empty()) throw std::runtime_error("该 Minecraft 版本没有可用的 Quilt 加载器");
+    if (loaderVersion.empty()) {
+        loaderVersion = all.front();
+    } else if (std::find(all.begin(), all.end(), loaderVersion) == all.end()) {
+        throw std::runtime_error("Quilt " + loaderVersion + " 不支持 Minecraft " + mc);
+    }
+    const std::wstring profileUrl = ReplaceAll(
+        ReplaceAll(kQuiltProfile, L"{mc}", Utf8ToWide(mc)), L"{loader}", Utf8ToWide(loaderVersion));
+    body.clear();
+    if (!LoaderGetText(profileUrl, settings, body, &error)) {
+        throw std::runtime_error("无法获取 Quilt 安装配置" + (error.empty() ? "" : "：" + WideToUtf8(error)));
+    }
+    nlohmann::json profile = nlohmann::json::parse(body, nullptr, false);
+    if (profile.is_discarded() || !profile.is_object()) {
+        throw std::runtime_error("Quilt 安装配置格式异常");
+    }
+    const std::string id = customName.empty() ? InstanceIdFor(mc, "quilt", loaderVersion) : customName;
+    const int libraries = profile.contains("libraries") && profile["libraries"].is_array()
+                              ? static_cast<int>(profile["libraries"].size())
+                              : 0;
+    WriteInstance(gameDir, id, RewriteProfile(profile, id, mc));
+    return nlohmann::json{{"id", id}, {"loaderVersion", loaderVersion}, {"librariesDownloaded", libraries}};
+}
+
+nlohmann::json InstallLiteLoader(const nlohmann::json& settings, const std::wstring& gameDir,
+                                 const std::string& mc, std::string loaderVersion,
+                                 const std::string& customName) {
+    std::wstring error;
+    const auto versions = LiteLoaderVersions(settings, mc, &error);
+    if (versions.empty()) {
+        throw std::runtime_error("无法获取 LiteLoader 版本列表" + (error.empty() ? "" : "：" + WideToUtf8(error)));
+    }
+    if (loaderVersion.empty()) {
+        loaderVersion = versions.front();
+    } else if (std::find(versions.begin(), versions.end(), loaderVersion) == versions.end()) {
+        throw std::runtime_error("LiteLoader " + loaderVersion + " 不支持 Minecraft " + mc);
+    }
+    const std::wstring metaUrl = std::wstring(kLiteMetaList) + Utf8ToWide(loaderVersion) + L".json";
+    std::string body;
+    if (!LoaderGetText(metaUrl, settings, body, &error)) {
+        throw std::runtime_error("无法获取 LiteLoader 安装配置" + (error.empty() ? "" : "：" + WideToUtf8(error)));
+    }
+    nlohmann::json src = nlohmann::json::parse(body, nullptr, false);
+    if (src.is_discarded() || !src.is_object()) throw std::runtime_error("LiteLoader 安装配置格式异常");
+    nlohmann::json profile = nlohmann::json::object();
+    profile["inheritsFrom"] = mc;
+    profile["type"] = "release";
+    profile["mainClass"] = src.value("mainClass", std::string("net.minecraft.launchwrapper.Launch"));
+    nlohmann::json libs = nlohmann::json::array();
+    if (src.contains("libraries") && src["libraries"].is_array()) {
+        for (const auto& lib : src["libraries"]) {
+            if (!lib.is_object() || !lib.contains("name")) continue;
+            nlohmann::json entry = {{"name", lib["name"]}};
+            entry["url"] = WideToUtf8(kLiteMaven);
+            libs.push_back(std::move(entry));
+        }
+    }
+    profile["libraries"] = libs;
+    std::string tweakArgs;
+    if (src.contains("+tweakers") && src["+tweakers"].is_array()) {
+        for (const auto& t : src["+tweakers"]) {
+            if (t.is_string()) tweakArgs += " --tweakClass " + t.get<std::string>();
+        }
+    }
+    const std::string id = customName.empty() ? InstanceIdFor(mc, "liteloader", loaderVersion) : customName;
+    const std::string baseJson = fs::ReadText(
+        fs::Join(VersionDir(gameDir, mc), Utf8ToWide(mc) + L".json"));
+    std::string baseArgs;
+    if (!baseJson.empty()) {
+        nlohmann::json base = nlohmann::json::parse(baseJson, nullptr, false);
+        if (base.is_object() && base.contains("minecraftArguments") && base["minecraftArguments"].is_string()) {
+            baseArgs = base["minecraftArguments"].get<std::string>();
+        }
+    }
+    if (!baseArgs.empty()) {
+        profile["minecraftArguments"] = baseArgs + tweakArgs;
+    } else {
+        std::string fallback = " --username ${auth_player_name} --version ${version_name} --gameDir ${game_directory} --assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} --userType ${user_type} --userProperties ${user_properties}";
+        fallback += tweakArgs;
+        profile["minecraftArguments"] = fallback;
+    }
+    WriteInstance(gameDir, id, profile);
+    return nlohmann::json{{"id", id}, {"loaderVersion", loaderVersion},
+                          {"librariesDownloaded", static_cast<int>(libs.size())}};
+}
+
 // Fabric 安装：先查列表确认版本存在，再取 profile/json 落地
 nlohmann::json InstallFabric(const nlohmann::json& settings, const std::wstring& gameDir,
                              const std::string& mc, std::string loaderVersion,
@@ -154,7 +348,7 @@ nlohmann::json InstallFabric(const nlohmann::json& settings, const std::wstring&
     std::string body;
 
     const std::wstring listUrl = ReplaceAll(kFabricGame, L"{mc}", Utf8ToWide(mc));
-    if (!net::GetText(listUrl, settings, body, &error)) {
+    if (!LoaderGetText(listUrl, settings, body, &error)) {
         throw std::runtime_error("无法获取 Fabric 版本列表" + (error.empty() ? "" : "：" + WideToUtf8(error)));
     }
     nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
@@ -176,7 +370,7 @@ nlohmann::json InstallFabric(const nlohmann::json& settings, const std::wstring&
     const std::wstring profileUrl = ReplaceAll(
         ReplaceAll(kFabricProfile, L"{mc}", Utf8ToWide(mc)), L"{loader}", Utf8ToWide(loaderVersion));
     body.clear();
-    if (!net::GetText(profileUrl, settings, body, &error)) {
+    if (!LoaderGetText(profileUrl, settings, body, &error)) {
         throw std::runtime_error("无法获取 Fabric 安装配置" +
                                  (error.empty() ? "" : "：" + WideToUtf8(error)));
     }
@@ -736,7 +930,7 @@ nlohmann::json InstallNeoLike(const nlohmann::json& settings, const std::wstring
     if (loaderVersion.empty()) {
         std::string body;
         std::wstring error;
-        if (!net::GetText(source.metaUrl, settings, body, &error)) {
+        if (!LoaderGetText(source.metaUrl, settings, body, &error)) {
             throw std::runtime_error("无法获取 " + source.loader + " 版本列表" +
                                      (error.empty() ? "" : "：" + WideToUtf8(error)));
         }
@@ -783,7 +977,7 @@ nlohmann::json InstallNeoLike(const nlohmann::json& settings, const std::wstring
     {
         std::string expected;
         std::wstring shaError;
-        if (net::GetText(jarUrl + L".sha1", settings, expected, &shaError)) {
+        if (LoaderGetText(jarUrl + L".sha1", settings, expected, &shaError)) {
             const size_t sp = expected.find_first_of(" \t\r\n");
             std::string hex = sp == std::string::npos ? expected : expected.substr(0, sp);
             for (auto& ch : hex) ch = static_cast<char>(::tolower(static_cast<unsigned char>(ch)));
@@ -907,6 +1101,28 @@ std::string NeoForgePrefixFor(const std::string& mc) {
 
 nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mcVersion) {
     nlohmann::json result = nlohmann::json::object();
+    if (!mcVersion.empty()) {
+        // 并行预取五个加载器元数据，避免串行等待 5 次网络往返；结果进入 LoaderGetText 的 10 分钟缓存
+        std::vector<std::wstring> urls = {
+            ReplaceAll(kFabricGame, L"{mc}", Utf8ToWide(mcVersion)),
+            ForgeSource().metaUrl,
+            NeoForgeSource().metaUrl,
+            ReplaceAll(kQuiltGame, L"{mc}", Utf8ToWide(mcVersion)),
+            kLiteMetaList,
+        };
+        std::vector<std::future<void>> futures;
+        futures.reserve(urls.size());
+        for (const auto& url : urls) {
+            futures.push_back(std::async(std::launch::async, [url, settings]() {
+                std::string out;
+                std::wstring err;
+                LoaderGetText(url, settings, out, &err);
+            }));
+        }
+        for (auto& f : futures) {
+            try { f.get(); } catch (...) {}
+        }
+    }
 
     // 原版始终可用
     result["vanilla"] = LoaderOption{"vanilla", "原版", mcVersion, "纯净的 Minecraft 体验", true}.ToJson();
@@ -917,7 +1133,7 @@ nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mc
         std::wstring error;
         std::string body;
         const std::wstring url = ReplaceAll(kFabricGame, L"{mc}", Utf8ToWide(mcVersion));
-        if (net::GetText(url, settings, body, &error)) {
+        if (LoaderGetText(url, settings, body, &error)) {
             nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
             auto stable = FabricLoaderVersions(list, true);
             if (stable.empty()) stable = FabricLoaderVersions(list, false);
@@ -941,7 +1157,7 @@ nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mc
     if (!mcVersion.empty()) {
         std::wstring error;
         std::string body;
-        if (net::GetText(ForgeSource().metaUrl, settings, body, &error)) {
+        if (LoaderGetText(ForgeSource().metaUrl, settings, body, &error)) {
             const std::string prefix = mcVersion + "-";
             std::string best;
             size_t pos = 0;
@@ -975,7 +1191,7 @@ nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mc
     if (!mcVersion.empty() && !neoPrefix.empty()) {
         std::wstring error;
         std::string body;
-        if (net::GetText(NeoForgeSource().metaUrl, settings, body, &error)) {
+        if (LoaderGetText(NeoForgeSource().metaUrl, settings, body, &error)) {
             std::string best;
             size_t pos = 0;
             while ((pos = body.find("<version>", pos)) != std::string::npos) {
@@ -1006,10 +1222,53 @@ nlohmann::json ListLoaders(const nlohmann::json& settings, const std::string& mc
     }
     result["neoforge"] = neoforge.ToJson();
 
+    // Quilt：与 Fabric 同构的 meta v3，取最新可用版本
+    LoaderOption quilt{"quilt", "Quilt", "", "基于 Fabric 的轻量模组加载器", false};
+    if (!mcVersion.empty()) {
+        std::wstring error;
+        std::string body;
+        const std::wstring url = ReplaceAll(kQuiltGame, L"{mc}", Utf8ToWide(mcVersion));
+        if (LoaderGetText(url, settings, body, &error)) {
+            nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
+            auto versions = QuiltLoaderVersions(list);
+            if (!versions.empty()) {
+                quilt.latestVersion = versions.front();
+                quilt.detail = "最新 " + quilt.latestVersion;
+                quilt.available = true;
+            } else {
+                quilt.detail = "该版本暂不支持 Quilt";
+            }
+        } else {
+            quilt.detail = "无法获取 Quilt 版本，请检查网络";
+        }
+    } else {
+        quilt.detail = "请先选择 Minecraft 版本";
+    }
+    result["quilt"] = quilt.ToJson();
+
+    // LiteLoader：MultiMC meta（仅 1.6.2–1.12.2 老版本有条目）
+    LoaderOption liteloader{"liteloader", "LiteLoader", "", "轻量级老版本加载器（1.6.2–1.12.2）", false};
+    if (!mcVersion.empty()) {
+        std::wstring error;
+        const auto versions = LiteLoaderVersions(settings, mcVersion, &error);
+        if (!versions.empty()) {
+            liteloader.latestVersion = versions.front();
+            liteloader.detail = "最新 " + liteloader.latestVersion;
+            liteloader.available = true;
+        } else if (!error.empty()) {
+            liteloader.detail = "无法获取 LiteLoader 版本，请检查网络";
+        } else {
+            liteloader.detail = "该 Minecraft 版本不支持 LiteLoader";
+        }
+    } else {
+        liteloader.detail = "请先选择 Minecraft 版本";
+    }
+    result["liteloader"] = liteloader.ToJson();
+
     // 前端「查看历史版本」要的是完整列表，不只是最新那个。
     // 顺手带上去，省得再发一次请求；失败就留空，不影响最新版可用。
     if (!mcVersion.empty()) {
-        for (const char* type : {"fabric", "forge", "neoforge"}) {
+        for (const char* type : {"fabric", "forge", "neoforge", "quilt", "liteloader"}) {
             try {
                 nlohmann::json list = LoaderVersions(settings, mcVersion, type);
                 if (list.is_array() && !list.empty()) result[type]["versions"] = list;
@@ -1035,7 +1294,7 @@ nlohmann::json LoaderVersions(const nlohmann::json& settings, const std::string&
 
     if (loader == "fabric") {
         const std::wstring url = ReplaceAll(kFabricGame, L"{mc}", Utf8ToWide(mcVersion));
-        if (!net::GetText(url, settings, body, &error)) {
+        if (!LoaderGetText(url, settings, body, &error)) {
             throw std::runtime_error("无法获取 Fabric 版本列表" +
                                      (error.empty() ? std::string() : "：" + WideToUtf8(error)));
         }
@@ -1047,7 +1306,7 @@ nlohmann::json LoaderVersions(const nlohmann::json& settings, const std::string&
     }
 
     if (loader == "forge") {
-        if (!net::GetText(ForgeSource().metaUrl, settings, body, &error)) {
+        if (!LoaderGetText(ForgeSource().metaUrl, settings, body, &error)) {
             throw std::runtime_error("无法获取 Forge 版本列表");
         }
         // maven-metadata 里的版本号形如 1.21.1-52.1.0：去掉 "<mc>-" 前缀后按数字排序
@@ -1072,7 +1331,7 @@ nlohmann::json LoaderVersions(const nlohmann::json& settings, const std::string&
     if (loader == "neoforge") {
         const std::string neoPrefix = NeoForgePrefixFor(mcVersion);
         if (neoPrefix.empty()) return out;
-        if (!net::GetText(NeoForgeSource().metaUrl, settings, body, &error)) {
+        if (!LoaderGetText(NeoForgeSource().metaUrl, settings, body, &error)) {
             throw std::runtime_error("无法获取 NeoForge 版本列表");
         }
         std::vector<std::string> versions;
@@ -1089,6 +1348,27 @@ nlohmann::json LoaderVersions(const nlohmann::json& settings, const std::string&
             return CompareDotted(a, b) > 0;
         });
         for (const auto& v : versions) out.push_back(nlohmann::json{{"version", v}});
+        return out;
+    }
+
+    if (loader == "quilt") {
+        const std::wstring url = ReplaceAll(kQuiltGame, L"{mc}", Utf8ToWide(mcVersion));
+        if (!LoaderGetText(url, settings, body, &error)) {
+            throw std::runtime_error("无法获取 Quilt 版本列表" +
+                                     (error.empty() ? std::string() : "：" + WideToUtf8(error)));
+        }
+        const nlohmann::json list = nlohmann::json::parse(body, nullptr, false);
+        for (const auto& v : QuiltLoaderVersions(list)) {
+            out.push_back(nlohmann::json{{"version", v}, {"stable", true}});
+        }
+        return out;
+    }
+
+    if (loader == "liteloader") {
+        std::wstring error;
+        for (const auto& v : LiteLoaderVersions(settings, mcVersion, &error)) {
+            out.push_back(nlohmann::json{{"version", v}, {"stable", true}});
+        }
         return out;
     }
 
@@ -1162,6 +1442,50 @@ nlohmann::json InstallLoader(const nlohmann::json& settings, const std::wstring&
             InstallFabric(settings, gameDir, baseVersion, loaderVersion, customName);
         return nlohmann::json{{"id", installed.value("id", std::string())},
                               {"loader", "fabric"},
+                              {"loaderVersion", installed.value("loaderVersion", std::string())},
+                              {"alreadyInstalled", false},
+                              {"librariesDownloaded", installed.value("librariesDownloaded", 0)}};
+    }
+
+    if (loader == "quilt") {
+        if (!loaderVersion.empty()) {
+            const std::string id = customName.empty()
+                                        ? InstanceIdFor(baseVersion, "quilt", loaderVersion)
+                                        : customName;
+            if (fs::Exists(fs::Join(VersionDir(gameDir, id), Utf8ToWide(id) + L".json"))) {
+                return nlohmann::json{{"id", id},
+                                      {"loader", "quilt"},
+                                      {"loaderVersion", loaderVersion},
+                                      {"alreadyInstalled", true},
+                                      {"librariesDownloaded", 0}};
+            }
+        }
+        const nlohmann::json installed =
+            InstallQuilt(settings, gameDir, baseVersion, loaderVersion, customName);
+        return nlohmann::json{{"id", installed.value("id", std::string())},
+                              {"loader", "quilt"},
+                              {"loaderVersion", installed.value("loaderVersion", std::string())},
+                              {"alreadyInstalled", false},
+                              {"librariesDownloaded", installed.value("librariesDownloaded", 0)}};
+    }
+
+    if (loader == "liteloader") {
+        if (!loaderVersion.empty()) {
+            const std::string id = customName.empty()
+                                        ? InstanceIdFor(baseVersion, "liteloader", loaderVersion)
+                                        : customName;
+            if (fs::Exists(fs::Join(VersionDir(gameDir, id), Utf8ToWide(id) + L".json"))) {
+                return nlohmann::json{{"id", id},
+                                      {"loader", "liteloader"},
+                                      {"loaderVersion", loaderVersion},
+                                      {"alreadyInstalled", true},
+                                      {"librariesDownloaded", 0}};
+            }
+        }
+        const nlohmann::json installed =
+            InstallLiteLoader(settings, gameDir, baseVersion, loaderVersion, customName);
+        return nlohmann::json{{"id", installed.value("id", std::string())},
+                              {"loader", "liteloader"},
                               {"loaderVersion", installed.value("loaderVersion", std::string())},
                               {"alreadyInstalled", false},
                               {"librariesDownloaded", installed.value("librariesDownloaded", 0)}};

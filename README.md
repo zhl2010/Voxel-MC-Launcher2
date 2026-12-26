@@ -302,12 +302,21 @@ proot 里 `PREFIX=/usr`，程序按普通 Linux 处理：数据在 exe 同级 `V
 
 ## 从源码构建 GUI
 
+> **Windows WebView2 版已不再构建**：旧的 `voxel-launcher` 目标已从 CMake 移除，`main.cpp`、`app/webview*`、`app/linux/` 与 `src/` 前端源码仍保留在仓库仅作参考。
+> Windows 请改用原生 Direct2D 界面版：
+>
+> ```powershell
+> .\build-native.cmd        # 64 位 → build\native-x64\voxel-launcher-native.exe
+> .\build-native.cmd x86    # 32 位 → build\native-x86\voxel-launcher-native.exe
+> .\build-native.cmd debug  # 调试构建（/Od /Zi /RTC1 + pdb）
+> ```
+>
+> 旧的 `build.cmd` 现仅作为兼容入口，会转去调用 `build-native.cmd`。原生版产物同步到 `%LOCALAPPDATA%\VoxelLauncher\voxel-launcher-native.exe`。
+
 ```powershell
 git clone https://github.com/zhl2010/Voxel-MC-Launcher2.git
 cd Voxel-MC-Launcher2
-
-.\build.cmd          # 64 位 → build\x64\voxel-launcher.exe
-.\build.cmd x86      # 32 位 → build\x86\voxel-launcher.exe
+.\build-native.cmd
 ```
 
 `build.cmd` 依次做四件事：

@@ -29,6 +29,7 @@ struct VersionRow {
     std::string releaseTime;
     std::string baseVersion;
     std::string loader;
+    std::string loaderVersion;  // 实例实际使用的加载器版本（如 0.20.1）
     std::string isolation;
     std::string displayName;
     std::string icon;
@@ -43,6 +44,7 @@ struct LoaderRow {
     std::string version;
     std::string detail;
     bool available = false;
+    std::vector<std::string> versions;  // 可选的历史版本（含最新，从新到旧）
 };
 
 struct TaskRow {
@@ -88,6 +90,15 @@ struct PackRow {
     bool fromManifest = false;
 };
 
+struct ModVersionRow {
+    std::string id;
+    std::string name;
+    std::string versionNumber;
+    std::string gameVersions;
+    std::string loaders;
+    std::string datePublished;
+    Json dependencies = Json::array();
+};
 struct SessionRow {
     long long sessionId = 0;
     std::string name;
@@ -142,7 +153,10 @@ class Shell {
     void VerifyVersion(const std::string& id);
     void InstallLoader(const std::string& loaderKey);
     const LoaderRow* SelectedLoader() const;
-    void InstallProject(const SearchRow& row);
+    void InstallProject(const SearchRow& row, const std::string& versionId = std::string());
+    void OpenModVersions(const SearchRow& row);
+    void ConfirmModDependencies();
+    void StartModInstall();
     void ToggleLocalItem(const ContentRow& row, bool enabled);
     void RemoveLocalItem(const ContentRow& row);
     void ImportModpack(const std::string& path);
@@ -164,6 +178,10 @@ class Shell {
     void DrawToasts(nui::Rect content);
     void DrawBoot();
     void DrawDebugOverlay(nui::Rect content);
+    void DrawIconPicker(nui::Rect content);
+    void DrawLoaderVersionPicker(nui::Rect content);
+    void DrawModPicker(nui::Rect content);
+    void ApplyVersionIcon(const std::string& versionId, const std::string& iconKey);
 
     void PageHome(nui::Rect area);
     void PageVersions(nui::Rect area);
@@ -228,6 +246,7 @@ class Shell {
 
     std::vector<VersionRow> versions_;
     std::vector<LoaderRow> loaders_;
+    unsigned loaderRequest_ = 0;  // 丢弃过期的加载器清单响应（连续切换版本时防止旧结果覆盖）
     std::vector<TaskRow> tasks_;
     std::set<std::string> dismissedTaskIds_;  // 用户点过「清除」的任务：忽略后续进度事件，直到重新发起同类任务
     std::vector<ContentRow> content_;
@@ -247,6 +266,8 @@ class Shell {
     nui::Rect fieldRects_[3]{};        // 上一帧三个字段的位置，判断点击是否落在字段上
     // 设置页数字项：输入框缓冲、已落盘的值、拖动中待保存的值
     std::map<std::string, std::string> numberBuf_;
+    std::string accentColorInput_;        // 主题强调色自定义颜色代码输入框
+    std::string accentColorInputSynced_;  // 上次同步到输入框的 accentColor
     std::map<std::string, int> appliedNum_;
     std::string pendingNumKey_;
     int pendingNumValue_ = 0;
@@ -255,6 +276,8 @@ class Shell {
     UINT timerMs_ = 1000;              // 当前重绘定时器间隔，避免每帧重启定时器
     std::string selectedVersion_;
     std::string selectedLoader_ = "vanilla";  // 下载页当前选中的加载器（选项卡片，点主按钮才开始安装）
+    std::string selectedLoaderVersion_;  // 已选加载器具体版本；空 = 默认最新版
+    bool loaderVersionPickerOpen_ = false;  // 加载器版本选择弹窗
     std::string installedSelected_;    // 已安装页右侧面板正在编辑的版本
     std::string panelBufferId_;        // 面板上次同步过的版本，用于刷新名字输入框
     std::string versionFilter_;
@@ -262,7 +285,12 @@ class Shell {
     std::string contentTab_ = "mod";
     std::string contentQuery_;
     std::string contentTarget_;
+    std::string contentLoadedKey_ = "\x01";  // 已加载搜索结果对应的 tab|gameVersion|loader 筛选键
+    std::string contentLoadedQuery_;  // 已加载搜索对应关键词（空 = 默认热门）
+    unsigned searchRequest_ = 0;
     std::string packQuery_;
+    std::string packLoadedQuery_ = "\x01";  // 整合包已加载搜索关键词（空 = 默认热门）
+    unsigned packSearchRequest_ = 0;
     std::string importName_;
     std::string pendingPackPath_;
     std::string offlineName_;
@@ -272,10 +300,24 @@ class Shell {
     std::string deviceUrl_;
     std::string deviceCode_;
     std::string launchPhase_;
+    std::string iconPickerVersion_;  // 正在选择图标的版本 id；空表示弹层关闭
+    // Modrinth 模组版本选择与依赖确认弹窗
+    bool modPickerOpen_ = false;
+    std::string modPickerLoadingProject_;
+    std::string modPickerTitle_;
+    std::string modPickerTarget_;
+    SearchRow modPickerRow_;
+    std::vector<ModVersionRow> modVersions_;
+    std::string modSelectedVersion_;
+    bool modDepsConfirm_ = false;
     std::string toast_;
     bool toastError_ = false;
     ULONGLONG toastAt_ = 0;
     bool versionsLoading_ = false;
+    bool modpacksLoading_ = false;
+    std::string installedInFlightKey_;   // 同一个 版本+类型 的本地内容请求仍在执行时不重复发起
+    unsigned installedRequest_ = 0;
+    std::string loaderInFlightKey_;     // 同一个 mcVersion 的加载器列表请求仍在执行时不重复发起
     bool searchLoading_ = false;
     bool contentLoading_ = false;
     bool authPending_ = false;

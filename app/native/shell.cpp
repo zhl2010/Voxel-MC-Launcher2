@@ -104,6 +104,7 @@ std::string LoaderLabel(const std::string& loader) {
     if (loader == "forge") return "Forge";
     if (loader == "neoforge") return "NeoForge";
     if (loader == "quilt") return "Quilt";
+    if (loader == "liteloader") return "LiteLoader";
     return "原版";
 }
 
@@ -146,8 +147,41 @@ class NativeHost final : public voxel::app::Host {
 
     void Close() override { PostMessageW(hwnd_, WM_CLOSE, 0, 0); }
 
-    bool ToggleFullscreen() override {
-        const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    void ApplyLauncherScale(int percent) override {
+        percent = std::clamp(percent, 70, 150);
+        constexpr double baseW = 1240.0, baseH = 800.0;
+        double w = baseW * percent / 100.0;
+        double h = baseH * percent / 100.0;
+        RECT work{};
+        const HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(monitor, &mi)) work = mi.rcWork;
+        else { work.left = 0; work.top = 0; work.right = GetSystemMetrics(SM_CXSCREEN); work.bottom = GetSystemMetrics(SM_CYSCREEN); }
+        const double workW = std::max(1L, work.right - work.left);
+        const double workH = std::max(1L, work.bottom - work.top);
+        if (w > workW) { w = workW; h = w * baseH / baseW; }
+        if (h > workH) { h = workH; w = h * baseW / baseH; }
+        const int targetW = static_cast<int>(std::lround(w));
+        const int targetH = static_cast<int>(std::lround(h));
+        RECT current{};
+        GetWindowRect(hwnd_, &current);
+        const int cx = (current.left + current.right) / 2;
+        const int cy = (current.top + current.bottom) / 2;
+        int x = cx - targetW / 2;
+        int y = cy - targetH / 2;
+        x = std::clamp(x, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - targetW));
+        y = std::clamp(y, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - targetH));
+        if (fullscreen_) {
+            // 全屏期间只记录普通窗口的新尺寸，退出全屏时恢复
+            windowed_.left = x; windowed_.top = y; windowed_.right = x + targetW; windowed_.bottom = y + targetH;
+            return;
+        }
+        if (IsIconic(hwnd_)) return;
+        SetWindowPos(hwnd_, nullptr, x, y, targetW, targetH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    bool ToggleFullscreen() override {        const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
         if (!fullscreen_) {
             GetWindowRect(hwnd_, &windowed_);
             MONITORINFO mi{};
@@ -236,6 +270,11 @@ void Shell::Bootstrap() {
             return;
         }
         settings_ = JObj(data, "settings");
+        if (hwnd_) {
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            Resize(rc.right - rc.left, rc.bottom - rc.top);
+        }
         account_ = data.contains("account") ? data["account"] : Json();
         gameState_ = JObj(data, "gameState");
         appInfo_ = JObj(data, "appInfo");
@@ -259,6 +298,8 @@ void Shell::Bootstrap() {
 // ------------------------------------------------------------------ 数据加载
 
 void Shell::RefreshVersions(bool force) {
+    // 快速连点按钮/切页时只保留一个在途版本清单请求，避免把后台 worker 占满
+    if (versionsLoading_) return;
     versionsLoading_ = true;
     api_->Call("versions_list", Json{{"force", force}}, [this](bool ok, const Json& data,
                                                               const std::string& error) {
@@ -275,6 +316,7 @@ void Shell::RefreshVersions(bool force) {
             row.releaseTime = JStr(item, "releaseTime");
             row.baseVersion = JStr(item, "baseVersion");
             row.loader = JStr(item, "loader", "vanilla");
+            row.loaderVersion = JStr(item, "loaderVersion");
             row.isolation = JStr(item, "isolation");
             row.displayName = JStr(item, "displayName");
             row.icon = JStr(item, "icon");
@@ -311,29 +353,40 @@ void Shell::RefreshVersions(bool force) {
 }
 
 void Shell::RefreshLoaders() {
-    loaders_.clear();
     const VersionRow* row = CurrentVersion();
-    if (!row) return;
+    if (!row) {
+        ++loaderRequest_;
+        loaders_.clear();
+        return;
+    }
 
     std::string mcVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
     if (mcVersion.empty()) return;
+    // 同一个 mcVersion 的加载器清单请求还在执行时不重复发起（同时允许切换版本后并行各一个）
+    if (loaderInFlightKey_ == mcVersion) return;
+    loaderInFlightKey_ = mcVersion;
+    const unsigned request = ++loaderRequest_;
 
     api_->Call(
         "loaders_list",
         Json{{"mcVersion", mcVersion}, {"versionType", row->type}},
-        [this, mcVersion](bool ok, const Json& data, const std::string& error) {
-            (void)mcVersion;
-            loaders_.clear();
+        [this, request, mcVersion](bool ok, const Json& data, const std::string& error) {
+            if (loaderInFlightKey_ == mcVersion) loaderInFlightKey_.clear();
+            // 连续切版本时，只接受最后一次请求的响应；旧结果直接丢弃
+            if (request != loaderRequest_) return;
             if (!ok || !data.is_object()) {
+                loaders_.clear();
                 ShowToast("加载器信息获取失败：" + error, true);
                 return;
             }
+            std::vector<LoaderRow> nextLoaders;
             struct KeyLabel {
                 const char* key;
                 const char* label;
             };
             const KeyLabel keys[] = {{"vanilla", "原版"}, {"fabric", "Fabric"},
-                                     {"forge", "Forge"}, {"neoforge", "NeoForge"}};
+                                     {"forge", "Forge"}, {"neoforge", "NeoForge"},
+                                     {"quilt", "Quilt"}, {"liteloader", "LiteLoader"}};
             for (const auto& entry : keys) {
                 auto it = data.find(entry.key);
                 if (it == data.end() || !it->is_object()) continue;
@@ -343,8 +396,16 @@ void Shell::RefreshLoaders() {
                 loader.version = JStr(*it, "version");
                 loader.detail = JStr(*it, "detail");
                 loader.available = JBool(*it, "available", false);
-                loaders_.push_back(std::move(loader));
+                for (const auto& verItem : JArr(*it, "versions")) {
+                    const std::string ver = JStr(verItem, "version");
+                    if (!ver.empty()) loader.versions.push_back(ver);
+                }
+                if (!loader.version.empty() && std::find(loader.versions.begin(), loader.versions.end(), loader.version) == loader.versions.end()) {
+                    loader.versions.insert(loader.versions.begin(), loader.version);
+                }
+                nextLoaders.push_back(std::move(loader));
             }
+            loaders_ = std::move(nextLoaders);
             // 保持选中项有效：换版本后若原加载器不可用，回退到第一个可用项（一般是原版）
             const LoaderRow* chosen = nullptr;
             for (const auto& item : loaders_) {
@@ -352,9 +413,13 @@ void Shell::RefreshLoaders() {
             }
             if (!chosen || !chosen->available) {
                 selectedLoader_ = "vanilla";
+                selectedLoaderVersion_.clear();
                 for (const auto& item : loaders_) {
                     if (item.available) { selectedLoader_ = item.key; break; }
                 }
+            } else if (!selectedLoaderVersion_.empty() &&
+                       std::find(chosen->versions.begin(), chosen->versions.end(), selectedLoaderVersion_) == chosen->versions.end()) {
+                selectedLoaderVersion_.clear();
             }
             Invalidate();
         });
@@ -373,10 +438,17 @@ void Shell::RefreshInstalled() {
         content_.clear();
         return;
     }
+    // 同一个实例 + 内容类型已有请求在途：直接复用那次结果，反复点标签/版本不会叠请求
+    const std::string key = contentTab_ + "|" + versionId;
+    if (installedInFlightKey_ == key) return;
+    installedInFlightKey_ = key;
+    const unsigned request = ++installedRequest_;
     contentLoading_ = true;
     api_->Call("mods_local_list",
                Json{{"payload", Json{{"projectType", contentTab_}, {"targetVersionId", versionId}}}},
-               [this](bool ok, const Json& data, const std::string& error) {
+               [this, key, request](bool ok, const Json& data, const std::string& error) {
+        if (installedInFlightKey_ == key) installedInFlightKey_.clear();
+        if (request != installedRequest_) return;  // 已有更新的请求，丢弃过期结果
         contentLoading_ = false;
         if (!ok) {
             ShowToast("读取本地内容失败：" + error, true);
@@ -398,8 +470,11 @@ void Shell::RefreshInstalled() {
 }
 
 void Shell::RefreshModpacks() {
+    if (modpacksLoading_) return;
+    modpacksLoading_ = true;
     api_->Call("modpack_list", Json::object(), [this](bool ok, const Json& data,
                                                       const std::string&) {
+        modpacksLoading_ = false;
         packs_.clear();
         if (!ok || !data.is_array()) return;
         for (const auto& item : data) {
@@ -480,8 +555,8 @@ void Shell::RefreshGameState() {
 }
 
 void Shell::SaveSettings(const Json& patch) {
-    api_->Call("settings_save", Json{{"patch", patch}}, [this](bool ok, const Json& data,
-                                                               const std::string& error) {
+    api_->Call("settings_save", Json{{"patch", patch}}, [this, patch](bool ok, const Json& data,
+                                                                        const std::string& error) {
         if (!ok) {
             ShowToast("配置保存失败：" + error, true);
             return;
@@ -489,6 +564,12 @@ void Shell::SaveSettings(const Json& patch) {
         if (data.is_object()) settings_ = data;
         const bool dark = JStr(settings_, "themeMode", "dark") != "light";
         theme_ = nui::MakeTheme(dark, JStr(settings_, "accentColor"));
+        // 「显示大小/文字大小」变化后重新换算逻辑坐标（窗口物理尺寸保持不变）
+        if ((patch.contains("uiScale") || patch.contains("fontScale")) && hwnd_) {
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            Resize(rc.right - rc.left, rc.bottom - rc.top);
+        }
         // 改完立刻重画，首页仪表盘、卡片里的数值都读同一份 settings_
         Invalidate();
     });
@@ -615,7 +696,7 @@ void Shell::InstallLoader(const std::string& loaderKey) {
     std::string gameVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
     Json payload{{"gameVersion", gameVersion},
                  {"loader", loaderKey},
-                 {"loaderVersion", loader->version},
+                 {"loaderVersion", selectedLoaderVersion_.empty() ? loader->version : selectedLoaderVersion_},
                  {"customName", row->id + "-" + loaderKey}};
 
     dismissedTaskIds_.erase("loader:" + gameVersion);
@@ -634,57 +715,97 @@ void Shell::InstallLoader(const std::string& loaderKey) {
     });
 }
 
-void Shell::InstallProject(const SearchRow& row) {
+void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersionId) {
     if (row.projectId.empty()) return;
     // 内容页可以把「游戏版本 / 加载器 / 安装到实例」改成别的目标，这里以页面选择为准
     const std::string target = ContentTarget();
     const std::string gameVersion = ContentGameVersion();
-    std::string loader = ContentLoader();
-    if (row.projectType != "mod") loader.clear();
+    std::string loader = row.projectType == "mod" ? ContentLoader()
+                         : row.projectType == "shader" ? contentLoader_ : std::string();
     if (loader == "vanilla") loader.clear();
-
+    std::string versionId = fixedVersionId;
+    if (versionId.empty()) {
+        // 兼容旧调用：没有指定版本时走版本选择弹窗（默认最新版等待用户确认）
+        OpenModVersions(row);
+        return;
+    }
     searchLoading_ = true;
+    Json payload{{"projectId", row.projectId},
+                 {"projectType", row.projectType},
+                 {"versionId", versionId},
+                 {"targetVersionId", target},
+                 {"gameVersion", gameVersion},
+                 {"loader", loader}};
+    dismissedTaskIds_.erase("mod:" + row.projectId);
+    api_->Call("mods_install", Json{{"payload", payload}},
+               [this, row](bool installed, const Json&, const std::string& err) {
+        searchLoading_ = false;
+        if (!installed) {
+            ShowToast("安装失败：" + err, true);
+            AddLog("ERROR", "内容安装失败：" + err);
+            return;
+        }
+        ShowToast("已安装 " + row.title);
+        RefreshInstalled();
+    });
+}
+
+
+void Shell::OpenModVersions(const SearchRow& row) {
+    if (row.projectId.empty()) return;
+    modPickerRow_ = row;
+    modPickerTitle_ = row.title.empty() ? row.projectId : row.title;
+    modPickerOpen_ = true;
+    modPickerLoadingProject_ = row.projectId;
+    modVersions_.clear();
+    modSelectedVersion_.clear();
+    modDepsConfirm_ = false;
+    const std::string gameVersion = ContentGameVersion();
+    std::string loader = row.projectType == "mod" ? ContentLoader()
+                         : row.projectType == "shader" ? contentLoader_ : std::string();
+    if (loader == "vanilla") loader.clear();
     api_->Call("mods_versions",
                Json{{"payload", Json{{"projectId", row.projectId},
                                      {"gameVersion", gameVersion},
                                      {"loader", loader}}}},
-               [this, row, target, gameVersion, loader](bool ok, const Json& data,
-                                                        const std::string& error) {
+               [this, projectId = row.projectId](bool ok, const Json& data, const std::string& error) {
+        if (modPickerLoadingProject_ != projectId) return;
+        modPickerLoadingProject_.clear();
         if (!ok) {
-            searchLoading_ = false;
+            modPickerOpen_ = false;
             ShowToast("获取版本列表失败：" + error, true);
+            Invalidate();
             return;
         }
-        std::string versionId;
         for (const auto& item : JArr(data, "versions")) {
-            versionId = JStr(item, "id");
-            if (!versionId.empty()) break;
+            ModVersionRow v;
+            v.id = JStr(item, "id");
+            v.name = JStr(item, "name");
+            v.versionNumber = JStr(item, "versionNumber");
+            v.gameVersions = JStr(item, "gameVersions");
+            v.loaders = JStr(item, "loaders");
+            v.datePublished = JStr(item, "datePublished");
+            v.dependencies = JArr(item, "dependencies");
+            if (!v.id.empty()) modVersions_.push_back(std::move(v));
         }
-        if (versionId.empty()) {
-            searchLoading_ = false;
-            ShowToast("该项目没有适配当前版本的文件", true);
-            return;
-        }
-
-        Json payload{{"projectId", row.projectId},
-                     {"projectType", row.projectType},
-                     {"versionId", versionId},
-                     {"targetVersionId", target},
-                     {"gameVersion", gameVersion},
-                     {"loader", loader}};
-        dismissedTaskIds_.erase("mod:" + row.projectId);
-        api_->Call("mods_install", Json{{"payload", payload}},
-                   [this, row](bool installed, const Json&, const std::string& err) {
-            searchLoading_ = false;
-            if (!installed) {
-                ShowToast("安装失败：" + err, true);
-                AddLog("ERROR", "内容安装失败：" + err);
-                return;
-            }
-            ShowToast("已安装 " + row.title);
-            RefreshInstalled();
-        });
+        if (!modVersions_.empty()) modSelectedVersion_ = modVersions_.front().id;
+        if (modVersions_.empty()) ShowToast("该项目没有适配当前版本的文件", true);
+        Invalidate();
     });
+}
+
+void Shell::ConfirmModDependencies() {
+    modDepsConfirm_ = true;
+    Invalidate();
+}
+
+void Shell::StartModInstall() {
+    const std::string versionId = modSelectedVersion_;
+    const SearchRow row = modPickerRow_;
+    modPickerOpen_ = false;
+    modDepsConfirm_ = false;
+    Invalidate();
+    if (!versionId.empty()) InstallProject(row, versionId);
 }
 
 void Shell::ToggleLocalItem(const ContentRow& row, bool enabled) {

@@ -35,3 +35,10 @@
 118 RCDATA "assets\\vi-emerald-block.png"
 119 RCDATA "assets\\vi-ice.png"
 120 RCDATA "assets\\vi-netherite-block.png"
+
+// 模组加载器图标（可被选作版本图标，也是加载器版本的默认图标）
+121 RCDATA "assets\\forge.png"
+122 RCDATA "assets\\neoforge.png"
+123 RCDATA "assets\\fabric.png"
+124 RCDATA "assets\\quilt.png"
+125 RCDATA "assets\\liteloader.png"

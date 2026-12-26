@@ -9521,6 +9521,7 @@ html[data-theme="light"] .installed-icon-picker {
 .loader-mark-quilt    { color: #cd80d8; }
 .loader-mark-forge    { color: #5b7fc7; }
 .loader-mark-neoforge { color: #e08a3c; }
+.loader-mark-liteloader { color: #c8b98f; }
 
 .loader-option.selected .loader-option-mark {
   color: var(--accent-ink);

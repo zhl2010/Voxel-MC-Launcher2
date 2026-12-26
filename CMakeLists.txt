@@ -92,33 +92,9 @@ endif()
 
 # ---------------------------------------------------------------- GUI
 if(VOXEL_GUI AND WIN32)
-    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-        set(WEBVIEW2_ARCH x64)
-    else()
-        set(WEBVIEW2_ARCH x86)
-    endif()
-
-    add_executable(voxel-launcher WIN32
-        main.cpp
-        app/window.cpp
-        app/webview.cpp
-        app/bridge.cpp
-        app/bridge_win.cpp
-        app/commands.cpp
-        app/assets.cpp
-        resources.rc
-    )
-    target_include_directories(voxel-launcher PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/include)
-    target_link_directories(voxel-launcher PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/lib/${WEBVIEW2_ARCH})
-    target_link_libraries(voxel-launcher PRIVATE voxel-core WebView2LoaderStatic)
-    if(MSVC)
-        target_compile_options(voxel-launcher PRIVATE /utf-8 /EHsc)
-    endif()
-
-    # 原生界面版：Direct2D + 进程内命令桥，不依赖 WebView2 运行时
+    # Windows 只构建原生界面版（Direct2D + 进程内命令桥，不依赖 WebView2 运行时）。
+    # 旧 WebView2 GUI（voxel-launcher / main.cpp / app/webview* / src/ 前端）的源码仍保留在仓库，
+    # 但已不再作为 Windows 构建目标；需要时请查看 git 历史中的旧 CMake/build.cmd 配置。
     add_executable(voxel-launcher-native WIN32
         main_native.cpp
         app/window.cpp

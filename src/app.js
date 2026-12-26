@@ -15,13 +15,14 @@ const TYPE_META = {
   old_alpha: { label: '远古 Alpha', className: 'old_alpha' }
 }
 
-const LOADER_ORDER = ['vanilla', 'fabric', 'forge', 'neoforge']
+const LOADER_ORDER = ['vanilla', 'fabric', 'quilt', 'forge', 'neoforge', 'liteloader']
 const LOADER_NAMES = {
   vanilla: '原版',
   fabric: 'Fabric',
   quilt: 'Quilt',
   forge: 'Forge',
-  neoforge: 'NeoForge'
+  neoforge: 'NeoForge',
+  liteloader: 'LiteLoader'
 }
 
 /**
@@ -39,6 +40,8 @@ const LOADER_LOGOS = {
   forge: `<svg viewBox="0 0 24 24" fill="none"><path d="M5 6h11l3 3-2 1H9v2h7l-1 3H9v3H6v-3H4v-2h3V9H5V6z" fill="currentColor" opacity=".9"/></svg>`,
   // NeoForge：铁砧 + 火焰
   neoforge: `<svg viewBox="0 0 24 24" fill="none"><path d="M12 3c2 3 1 4.5 1 6 0 1 .8 1.6 1.6 1.2.9-.4 1.2-1.4 1-2.3 2 2 3.4 4.2 3.4 6.6A6 6 0 0 1 6 14.5C6 11 8.6 7.4 12 3z" fill="currentColor" opacity=".9"/></svg>`,
+  // LiteLoader：轻量积木
+  liteloader: `<svg viewBox="0 0 24 24" fill="none"><rect x="5" y="5" width="6" height="6" fill="currentColor" opacity=".9"/><rect x="13" y="5" width="6" height="6" fill="currentColor" opacity=".55"/><rect x="9" y="13" width="6" height="6" fill="currentColor" opacity=".8"/></svg>`,
 }
 /**
  * 版本"真身"描述：无论实例被改成什么名字，都始终显示它实际是哪个游戏版本 + 哪个加载器。
@@ -116,12 +119,24 @@ const IMAGE_ICONS = {
   'images/emerald-block': { file: 'vi-emerald-block.png', label: '绿宝石块' },
   'images/ice':           { file: 'vi-ice.png',           label: '冰' },
   'images/netherite-block': { file: 'vi-netherite-block.png', label: '下界合金块' },
+  'images/forge':         { file: 'forge.png',            label: 'Forge' },
+  'images/neoforge':      { file: 'neoforge.png',         label: 'NeoForge' },
+  'images/fabric':        { file: 'fabric.png',           label: 'Fabric' },
+  'images/quilt':         { file: 'quilt.png',            label: 'Quilt' },
+  'images/liteloader':    { file: 'liteloader.png',       label: 'LiteLoader' },
 }
 
 const IMAGE_ICON_ORDER = Object.keys(IMAGE_ICONS)
 
-// 没选图标时的默认值：草方块
+// 没选图标时的默认值：草方块；模组加载器版本按加载器给对应图标
 const DEFAULT_VERSION_ICON = 'images/grass'
+function defaultVersionIcon(version) {
+  const loader = String(version?.loader || '').toLowerCase()
+  if (['fabric','forge','neoforge','quilt','liteloader'].includes(loader)) {
+    if (IMAGE_ICONS['images/' + loader]) return 'images/' + loader
+  }
+  return DEFAULT_VERSION_ICON
+}
 
 /** 图片图标对应的 <img> 标记；key 不是图片图标时返回空串。 */
 function imageIconTag(key) {
@@ -170,7 +185,7 @@ function fillVersionIcon(holder, version, size = 24) {
     applyCustomVersionIcon(img, version.id)
     return
   }
-  const iconKey = version.icon || DEFAULT_VERSION_ICON
+  const iconKey = version.icon || defaultVersionIcon(version)
   holder.innerHTML = IMAGE_ICONS[iconKey] ? imageIconTag(iconKey) : blockIconSvg(iconKey, size)
 }
 
@@ -187,7 +202,7 @@ function renderDetailIcon(version) {
     applyCustomVersionIcon(holder.querySelector('img'), version.id)
     return
   }
-  const iconKey = version.icon || DEFAULT_VERSION_ICON
+  const iconKey = version.icon || defaultVersionIcon(version)
   holder.innerHTML = IMAGE_ICONS[iconKey]
     ? imageIconTag(iconKey)
     : blockIconSvg(iconKey, 24)
@@ -1642,7 +1657,7 @@ function populateContentTargets() {
           toast(error.message, 'error')
         }
       }
-      const currentKey = item.icon || DEFAULT_VERSION_ICON
+      const currentKey = item.icon || defaultVersionIcon(item)
       for (const key of IMAGE_ICON_ORDER) {
         const button = document.createElement('button')
         button.type = 'button'
@@ -2325,7 +2340,7 @@ function updateVersionDetail() {
   const isLocal = Boolean(version.local)
   dom.detailVersion.textContent = isLocal ? version.displayName || version.id : version.id
   renderDetailIcon(isLocal ? version : { ...version, icon: '' })
-  renderIconPicker(isLocal ? version.icon || DEFAULT_VERSION_ICON : DEFAULT_VERSION_ICON)
+  renderIconPicker(isLocal ? version.icon || defaultVersionIcon(version) : DEFAULT_VERSION_ICON)
   if (dom.detailDisplayName) {
     dom.detailDisplayName.value = isLocal ? version.displayName || '' : ''
     delete dom.detailDisplayName.dataset.dirty

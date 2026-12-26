@@ -205,8 +205,8 @@ nlohmann::json Search(const nlohmann::json& settings, const nlohmann::json& payl
     std::vector<std::vector<std::string>> groups;
     groups.push_back({"project_type:" + projectType});
     if (!gameVersion.empty()) groups.push_back({"versions:" + gameVersion});
-    // 资源包和光影包与加载器无关，只对模组加加载器过滤
-    if (projectType == "mod" && !loader.empty() && loader != "vanilla") {
+    // 模组按 loader 过滤；光影包按 iris / optifine 过滤；资源包无加载器筛选
+    if (!loader.empty() && loader != "vanilla" && (projectType == "mod" || projectType == "shader")) {
         groups.push_back({"categories:" + loader});
     }
 
@@ -259,6 +259,18 @@ nlohmann::json Versions(const nlohmann::json& settings, const nlohmann::json& pa
                 {"downloadUrl", StrOf(*file, "url")},
                 {"fileName", StrOf(*file, "filename")},
                 {"fileSize", (*file).value("size", 0)},
+                {"dependencies", [&]() {
+                    nlohmann::json deps = nlohmann::json::array();
+                    if (v.contains("dependencies") && v["dependencies"].is_array()) {
+                        for (const auto& d : v["dependencies"]) {
+                            if (!d.is_object()) continue;
+                            deps.push_back(nlohmann::json{{"projectId", StrOf(d, "project_id")},
+                                                          {"versionId", StrOf(d, "version_id")},
+                                                          {"dependencyType", StrOf(d, "dependency_type")}});
+                        }
+                    }
+                    return deps;
+                }()},
             });
         }
     }

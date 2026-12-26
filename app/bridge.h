@@ -82,7 +82,8 @@ class Bridge : public std::enable_shared_from_this<Bridge> {
         std::shared_ptr<std::atomic<bool>> done;
     };
 
-    static constexpr int kMaxConcurrentWorkers = 8;
+    // 适当放大并发上限：原生界面会并行预取多份加载器元数据，8 太小会被快速点击打满
+    static constexpr int kMaxConcurrentWorkers = 32;
 
     std::mutex queueMutex_;
     std::vector<std::function<void()>> queue_;

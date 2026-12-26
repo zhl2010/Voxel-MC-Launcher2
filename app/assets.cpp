@@ -35,6 +35,12 @@ const AssetEntry kAssets[] = {
     {118, L"vi-emerald-block.png", L"image/png"},
     {119, L"vi-ice.png", L"image/png"},
     {120, L"vi-netherite-block.png", L"image/png"},
+    // 模组加载器图标（版本图标选项 + 加载器版本默认图标）
+    {121, L"forge.png", L"image/png"},
+    {122, L"neoforge.png", L"image/png"},
+    {123, L"fabric.png", L"image/png"},
+    {124, L"quilt.png", L"image/png"},
+    {125, L"liteloader.png", L"image/png"},
 };
 
 bool LoadResourceBytes(int id, std::vector<unsigned char>& data) {

@@ -31,6 +31,8 @@ class Host {
     virtual bool ToggleMaximize() = 0;
     virtual void Close() = 0;
     virtual bool ToggleFullscreen() = 0;
+    // 启动器窗口显示大小（百分比，锁定宽高比；仅原生展示宿主实现）
+    virtual void ApplyLauncherScale(int) {}
 
     // 无边框窗口没有系统标题栏，拖拽由页面 .titlebar-drag 区域触发。
     virtual void BeginDrag(int button, double xRoot, double yRoot) = 0;

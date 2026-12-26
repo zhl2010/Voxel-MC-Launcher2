@@ -42,72 +42,16 @@ bool ParseInt(const std::string& text, int& value) {
 // ------------------------------------------------------------------ 内容下载
 
 void Shell::PageContent(nui::Rect area) {
-    const float headH =
-        PageHead(area, "MODRINTH / CONTENT", L"内容下载",
-                 "按 Modrinth 官方接口搜索；右侧管理目标实例里已安装的文件");
-
-    // 页头右侧：刷新已安装 / 导入整合包 / 打开目录
-    float bx = area.Right();
-    if (ui_.GhostButton("content-open", nui::Rect{bx - 108, area.y + 20, 108, 34}, "打开目录",
-                        false, nui::Icon::Folder)) {
-        api_->Call("mods_open_folder",
-                   Json{{"projectType", contentTab_}, {"targetVersionId", CurrentVersionId()}},
-                   [this](bool ok, const Json&, const std::string& error) {
-            if (!ok) ShowToast(error, true);
-        });
-    }
-    bx -= 118;
-    if (ui_.GhostButton("content-import", nui::Rect{bx - 116, area.y + 20, 116, 34}, "导入整合包",
-                        false, nui::Icon::Package)) {
-        api_->Call("modpack_pick", Json::object(),
-                   [this](bool ok, const Json& data, const std::string& error) {
-            if (!ok) {
-                ShowToast(error, true);
-                return;
-            }
-            if (data.is_string() && !data.get<std::string>().empty()) {
-                ImportModpack(data.get<std::string>());
-            }
-        });
-    }
-    bx -= 126;
-    if (ui_.GhostButton("content-reload", nui::Rect{bx - 112, area.y + 20, 112, 34}, "刷新已安装",
-                        contentLoading_, nui::Icon::Refresh)) {
-        RefreshInstalled();
-    }
-
-    area.y += headH;
-    area.h -= headH;
+    // 页头与操作按钮已由 PageVersions 顶部统一页头绘制；这里直接排版内容
     if (area.h < 160) return;
 
-    // 内容类型标签
-    nui::Rect typeRow = area.CutTop(34);
-    const char* typeKeys[] = {"mod", "resourcepack", "shader", "modpack"};
-    const char* typeLabels[] = {"模组", "资源包", "光影包", "整合包"};
-    float tx = typeRow.x;
-    for (int i = 0; i < 4; ++i) {
-        const float w = gfx_.Measure8(typeLabels[i], 11.0f, true) + 32.0f;
-        nui::Rect cell{tx, typeRow.y, w, 32};
-        if (ui_.Tab(std::string("ctype-") + typeKeys[i], cell, typeLabels[i],
-                    contentTab_ == typeKeys[i])) {
-            if (contentTab_ != typeKeys[i]) {
-                contentTab_ = typeKeys[i];
-                search_.clear();
-                if (contentTab_ == "modpack") {
-                    RefreshModpacks();
-                } else {
-                    RefreshInstalled();
-                }
-            }
-        }
-        tx += w + 6;
-    }
+    // 内容类型标签已移到顶部统一标签栏；这里只显示目标实例
     const std::string target = ContentTarget();
+    nui::Rect targetRow = area.CutTop(20);
     gfx_.Text8("目标实例：" + (target.empty() ? std::string("未选择") : target),
-               nui::Rect{typeRow.Right() - 320, typeRow.y, 320, 32}, theme_.muted, 9.5f, 2);
-
-    area.y += 16;
-    area.h -= 16;
+               nui::Rect{targetRow.Right() - 320, targetRow.y, 320, 20}, theme_.muted, 9.5f, 2);
+    area.y += 6;
+    area.h -= 6;
 
     // 整合包：直接复用整合包面板（导入 / 已安装 / Modrinth 搜索）
     if (contentTab_ == "modpack") {
@@ -117,7 +61,7 @@ void Shell::PageContent(nui::Rect area) {
         return;
     }
 
-    // 目标筛选：三个可点开的下拉（游戏版本 / 加载器 / 安装到实例）
+    // 目标筛选：模组/光影三个可点开的下拉（游戏版本 / 加载器 / 安装到实例）；资源包没有加载器选项
     nui::Rect fields = area.CutTop(52);
     std::vector<std::string> options[3];
     options[0].push_back("");
@@ -129,24 +73,38 @@ void Shell::PageContent(nui::Rect area) {
         options[0].push_back(item.id);
         if (options[0].size() >= 13) break;
     }
-    options[1] = {std::string(), "vanilla", "fabric", "forge", "neoforge"};
+    if (contentTab_ == "shader") {
+        options[1] = {std::string(), "iris", "optifine"};
+        if (!contentLoader_.empty() && contentLoader_ != "iris" && contentLoader_ != "optifine") contentLoader_.clear();
+    } else if (contentTab_ != "resourcepack") {
+        options[1] = {std::string(), "vanilla", "fabric", "quilt", "forge", "neoforge", "liteloader"};
+    }
     options[2].push_back("");
     for (const auto& item : versions_) {
         if (item.installed) options[2].push_back(item.id);
     }
 
     auto fieldLabel = [&](int field, const std::string& value) -> std::string {
-        if (value.empty()) {
-            return field == 0 ? "跟随当前 · " + CurrentGameVersion()
-                   : field == 1 ? "跟随当前 · " + LoaderLabel(CurrentLoader())
-                                : "跟随当前 · " + ContentTarget();
+        if (field == 0) {
+            return value.empty() ? "跟随当前 · " + CurrentGameVersion() : value;
         }
         if (field == 1) {
+            if (contentTab_ == "shader") {
+                if (value.empty()) return "原版可用";
+                if (value == "iris") return "Iris";
+                if (value == "optifine") return "OptiFine";
+                return value;
+            }
+            if (value.empty()) return "跟随当前 · " + LoaderLabel(CurrentLoader());
             return value == "vanilla" ? "不限 / 原版" : LoaderLabel(value);
         }
-        return value;
+        return value.empty() ? "跟随当前 · " + ContentTarget() : value;
     };
-    // 点在下拉面板和三个字段之外时收起
+    // 资源包没有加载器筛选：只渲染游戏版本与安装到实例两列
+    const bool hideLoaderField = contentTab_ == "resourcepack";
+    const std::vector<int> fieldIds = hideLoaderField ? std::vector<int>{0, 2} : std::vector<int>{0, 1, 2};
+    if (hideLoaderField) fieldRects_[1] = nui::Rect{};
+    // 点在下拉面板和字段之外时收起
     if (contentField_ >= 0 && input_.pressed && !popupRect_.In(input_.mx, input_.my)) {
         bool onField = false;
         for (int i = 0; i < 3; ++i) {
@@ -157,26 +115,27 @@ void Shell::PageContent(nui::Rect area) {
     {
         std::string values[3] = {contentGameVersion_, contentLoader_, contentTarget_};
         const char* captions[3] = {"游戏版本", "加载器", "安装到实例"};
-        const float fw = (fields.w - 24) / 3.0f;
-        for (int i = 0; i < 3; ++i) {
-            nui::Rect box{fields.x + (fw + 12) * static_cast<float>(i), fields.y, fw, 46};
-            fieldRects_[i] = box;
+        const float colCount = static_cast<float>(fieldIds.size());
+        const float fw = (fields.w - 12.0f * (colCount - 1.0f)) / colCount;
+        for (size_t n = 0; n < fieldIds.size(); ++n) {
+            const int field = fieldIds[n];
+            nui::Rect box{fields.x + (fw + 12.0f) * static_cast<float>(n), fields.y, fw, 46};
+            fieldRects_[field] = box;
             const bool hover = box.In(input_.mx, input_.my);
-            const bool open = contentField_ == i;
-            const float hk = ui_.Animate("cf-hover-" + std::to_string(i), hover ? 1.0f : 0.0f);
+            const bool open = contentField_ == field;
+            const float hk = ui_.Animate("cf-hover-" + std::to_string(field), hover ? 1.0f : 0.0f);
             gfx_.Fill(box, open ? theme_.panelSoft : theme_.panel);
             gfx_.Frame(box, open ? theme_.accent : nui::Mix(theme_.line, theme_.lineStrong, hk));
-            gfx_.Text8(captions[i], nui::Rect{box.x + 12, box.y + 7, box.w - 40, 12}, theme_.muted2,
+            gfx_.Text8(captions[field], nui::Rect{box.x + 12, box.y + 7, box.w - 40, 12}, theme_.muted2,
                        7.5f, 0, false, false, true);
-            gfx_.Text8(fieldLabel(i, values[i]),
+            gfx_.Text8(fieldLabel(field, values[field]),
                        nui::Rect{box.x + 12, box.y + 22, box.w - 40, 18}, theme_.text, 11.0f, 0,
                        true);
-            // 下拉箭头
             const float ax = box.Right() - 17;
             const float ay = box.y + 22;
             gfx_.FillPoly({{ax - 4, ay}, {ax + 4, ay}, {ax, ay + 5}}, theme_.muted);
-            if (ui_.ClickArea("cf-" + std::to_string(i), box)) {
-                contentField_ = open ? -1 : i;
+            if (ui_.ClickArea("cf-" + std::to_string(field), box)) {
+                contentField_ = open ? -1 : field;
             }
         }
     }
@@ -197,23 +156,33 @@ void Shell::PageContent(nui::Rect area) {
     area.y += 12;
     area.h -= 12;
 
-    if (triggerSearch) {
-        std::string gameVersion = ContentGameVersion();
-        std::string loader = ContentLoader();
-        if (contentTab_ != "mod") loader.clear();
-        if (loader == "vanilla") loader.clear();
-
+    // 未输入关键词时自动展示下载量最高的结果（后端固定 index=downloads）；切分类/筛选或清空搜索框都会刷新
+    const std::string searchGameVersion = ContentGameVersion();
+    std::string searchLoader = contentTab_ == "resourcepack" ? std::string()
+        : contentTab_ == "shader" ? contentLoader_ : ContentLoader();
+    if (searchLoader == "vanilla") searchLoader.clear();
+    if (contentTab_ == "shader" && searchLoader != "iris" && searchLoader != "optifine") searchLoader.clear();
+    const std::string searchKey = contentTab_ + "|" + searchGameVersion + "|" + searchLoader;
+    const bool autoPopular = contentQuery_.empty() && !searchLoading_ &&
+        (contentLoadedKey_ != searchKey || !contentLoadedQuery_.empty());
+    if (triggerSearch || autoPopular) {
         Json payload{{"query", contentQuery_}, {"projectType", contentTab_},
                      {"limit", 20},         {"offset", 0}};
-        if (!gameVersion.empty()) payload["gameVersion"] = gameVersion;
-        if (!loader.empty()) payload["loader"] = loader;
-
+        if (!searchGameVersion.empty()) payload["gameVersion"] = searchGameVersion;
+        if (!searchLoader.empty()) payload["loader"] = searchLoader;
+        const std::string query = contentQuery_;
+        const unsigned request = ++searchRequest_;
+        contentLoadedKey_ = searchKey;
+        contentLoadedQuery_ = query;
         searchLoading_ = true;
         api_->Call("mods_search", Json{{"payload", payload}},
-                   [this](bool ok, const Json& data, const std::string& error) {
+                   [this, request, query](bool ok, const Json& data, const std::string& error) {
+            if (request != searchRequest_) return;  // 已有更新搜索，丢弃旧回包
             searchLoading_ = false;
             if (!ok) {
+                if (query.empty()) search_.clear();
                 ShowToast("搜索失败：" + error, true);
+                Invalidate();
                 return;
             }
             search_.clear();
@@ -229,7 +198,8 @@ void Shell::PageContent(nui::Rect area) {
                 row.downloads = JInt(item, "downloads");
                 search_.push_back(std::move(row));
             }
-            if (search_.empty()) ShowToast("没有搜到结果，换个关键词试试", true);
+            if (search_.empty() && !query.empty()) ShowToast("没有搜到结果，换个关键词试试", true);
+            Invalidate();
         });
     }
 
@@ -405,7 +375,7 @@ void Shell::PageContent(nui::Rect area) {
     }
 
     if (installIndex >= 0 && installIndex < static_cast<int>(search_.size())) {
-        InstallProject(search_[static_cast<size_t>(installIndex)]);
+        OpenModVersions(search_[static_cast<size_t>(installIndex)]);
     }
     if (toggleIndex >= 0 && toggleIndex < static_cast<int>(content_.size())) {
         const ContentRow row = content_[static_cast<size_t>(toggleIndex)];
@@ -531,15 +501,21 @@ void Shell::PageModpacks(nui::Rect area) {
                    theme_.muted, 9.5f);
     }
 
-    if (triggerSearch) {
+    const bool packAutoPopular = packQuery_.empty() && !searchLoading_ && packLoadedQuery_ != "";
+    if (triggerSearch || packAutoPopular) {
+        const std::string query = packQuery_;
+        const unsigned request = ++packSearchRequest_;
+        packLoadedQuery_ = query;
         searchLoading_ = true;
         api_->Call("mods_search",
-                   Json{{"payload", Json{{"query", packQuery_}, {"projectType", "modpack"},
+                   Json{{"payload", Json{{"query", query}, {"projectType", "modpack"},
                                          {"limit", 20}, {"offset", 0}}}},
-                   [this](bool ok, const Json& data, const std::string& error) {
+                   [this, request](bool ok, const Json& data, const std::string& error) {
+            if (request != packSearchRequest_) return;
             searchLoading_ = false;
             if (!ok) {
                 ShowToast("搜索失败：" + error, true);
+                Invalidate();
                 return;
             }
             search_.clear();
@@ -554,6 +530,7 @@ void Shell::PageModpacks(nui::Rect area) {
                 row.downloads = JInt(item, "downloads");
                 search_.push_back(std::move(row));
             }
+            Invalidate();
         });
     }
 
@@ -810,7 +787,7 @@ void Shell::PageSettings(nui::Rect area) {
     if (area.h < 160) return;
 
     // 七个分组，高度固定，整页一起滚动
-    const float heights[] = {118, 188, 232, 188, 144, 188, 84};
+    const float heights[] = {118, 188, 232, 144, 144, 188, 84};
     const float gap = 14.0f;
     float total = 8.0f;
     for (float h : heights) total += h + gap;
@@ -941,11 +918,49 @@ void Shell::PageSettings(nui::Rect area) {
                                                                       376, r2.h},
                    theme_.muted, 9.0f, 2);
         nui::Rect r3 = row(body, 2, "主题强调色");
-        // 主题强调色：六个可选色块（与 WebView 同一套配色），点击保存 accentColor 并即时生效
+        // 主题强调色：六个预设色块 + 自定义颜色代码输入（支持 #RRGGBB / RRGGBB / #RGB），点击或输入即保存 accentColor 并即时生效
         struct SwatchDef { const char* hex; const char* name; };
         const SwatchDef swatches[] = {{"#eef0ea", "骨白"}, {"#d7b06a", "黄铜"}, {"#8fb8d4", "冰蓝"},
                                       {"#d58b7c", "赤铜"}, {"#88b49b", "苔绿"}, {"#b3a6c9", "紫灰"}};
         const std::string currentAccent = JStr(settings_, "accentColor", "#eef0ea");
+        if (accentColorInputSynced_ != currentAccent) {
+            accentColorInputSynced_ = currentAccent;
+            accentColorInput_ = currentAccent;
+        }
+        // 颜色代码规范化：去空白、可选 #、支持 3 位缩写，统一成小写 #rrggbb；非法返回空串
+        auto normalizeHexColor = [](const std::string& raw) -> std::string {
+            std::string text;
+            for (char ch : raw) {
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+                text.push_back(ch);
+            }
+            if (!text.empty() && text[0] == '#') text.erase(text.begin());
+            if (text.size() == 3) {
+                std::string expanded;
+                for (char ch : text) { expanded.push_back(ch); expanded.push_back(ch); }
+                text = expanded;
+            }
+            if (text.size() != 6) return std::string();
+            std::string hex = "#";
+            for (char ch : text) {
+                if (ch >= '0' && ch <= '9') hex.push_back(ch);
+                else if (ch >= 'a' && ch <= 'f') hex.push_back(ch);
+                else if (ch >= 'A' && ch <= 'F') hex.push_back(static_cast<char>(ch - 'A' + 'a'));
+                else return std::string();
+            }
+            return hex;
+        };
+        // 自定义颜色输入框（位于色块左侧）
+        nui::Rect inputRect{r3.Right() - 300 - 178, r3.y + 6, 166, 28};
+        ui_.InputText("set-accent-hex", inputRect, accentColorInput_, "#RRGGBB");
+        const std::string parsedAccent = normalizeHexColor(accentColorInput_);
+        // 输入框左侧的当前主题色预览
+        nui::Rect previewRect{inputRect.x - 36, r3.y + 8, 28, 24};
+        gfx_.Fill(previewRect, theme_.accent);
+        gfx_.Frame(previewRect, theme_.lineStrong);
+        if (!parsedAccent.empty() && parsedAccent != currentAccent) {
+            SaveSetting("accentColor", parsedAccent);
+        }
         for (int i = 0; i < 6; ++i) {
             nui::Rect sw{r3.Right() - 300 + i * 42.0f, r3.y + 8, 28, 24};
             const unsigned rgb = static_cast<unsigned>(std::stoul(swatches[i].hex + 1, nullptr, 16));
@@ -999,19 +1014,13 @@ void Shell::PageSettings(nui::Rect area) {
     }
     y += heights[2] + gap;
 
-    // 4 启动窗口
+    // 4 显示：文字大小与启动器窗口显示大小（窗口大小按固定比例缩放）
     {
-        nui::Rect body = section(y, heights[3], "启动窗口", "游戏窗口尺寸与语言", "WINDOW");
-        numberRow(body, 0, "窗口宽度", "windowWidth",
-                  static_cast<int>(JInt(settings_, "windowWidth", 1280)), 640, 7680, 64, 8, "px");
-        numberRow(body, 1, "窗口高度", "windowHeight",
-                  static_cast<int>(JInt(settings_, "windowHeight", 720)), 480, 4320, 64, 8, "px");
-        nui::Rect r2 = row(body, 2, "启动时全屏");
-        bool fullscreen = JBool(settings_, "fullscreen");
-        if (ui_.SwitchRow("set-fullscreen", nui::Rect{r2.Right() - 240, r2.y + 6, 240, 28},
-                          fullscreen)) {
-            SaveSetting("fullscreen", fullscreen);
-        }
+        nui::Rect body = section(y, heights[3], "显示", "显示文字大小和显示大小", "DISPLAY");
+        numberRow(body, 0, "显示文字大小", "fontScale",
+                  static_cast<int>(JInt(settings_, "fontScale", 100)), 70, 150, 5, 5, "%");
+        numberRow(body, 1, "显示大小", "uiScale",
+                  static_cast<int>(JInt(settings_, "uiScale", 100)), 70, 150, 5, 5, "%");
     }
     y += heights[3] + gap;
 
@@ -1451,6 +1460,338 @@ void Shell::DrawDebugOverlay(nui::Rect content) {
         gfx_.Text8(line, nui::Rect{box.x + 10, y, panelW - 20, lineH}, nui::Rgb(0x8ff0b0), 9.0f, 0,
                    false, false, true);
         y += lineH;
+    }
+}
+
+
+// ------------------------------------------------------------------ 版本图标选择器
+
+void Shell::ApplyVersionIcon(const std::string& versionId, const std::string& iconKey) {
+    if (versionId.empty()) return;
+    // 传给 versions_rename 的 icon 字段：空串表示恢复自动默认（普通版本草方块、加载器版本对应图）
+    api_->Call("versions_rename", Json{{"versionId", versionId}, {"icon", iconKey}},
+               [this, versionId, iconKey](bool ok, const Json& data, const std::string& error) {
+        if (!ok) {
+            ShowToast(error, true);
+            return;
+        }
+        for (auto& row : versions_) {
+            if (row.id == versionId) row.icon = iconKey;
+        }
+        iconPickerVersion_.clear();
+        ShowToast(iconKey.empty() ? "已恢复默认图标" : "图标已更新");
+        RefreshVersions(false);
+        Invalidate();
+    });
+}
+
+void Shell::DrawIconPicker(nui::Rect content) {
+    struct Choice { const char* key; const char* label; int res; };
+    const Choice choices[] = {
+        {"images/grass", "草方块", 108}, {"images/dirt", "泥土", 109},
+        {"images/cobblestone", "圆石", 110}, {"images/coal-ore", "煤矿石", 111},
+        {"images/iron-ore", "铁矿石", 112}, {"images/diamond-ore", "钻石矿石", 113},
+        {"images/copper-ore", "铜矿石", 114}, {"images/iron-block", "铁块", 115},
+        {"images/gold-block", "金块", 116}, {"images/lapis-block", "青金石块", 117},
+        {"images/emerald-block", "绿宝石块", 118}, {"images/ice", "冰", 119},
+        {"images/netherite-block", "下界合金块", 120}, {"images/forge", "Forge", 121},
+        {"images/neoforge", "NeoForge", 122}, {"images/fabric", "Fabric", 123},
+        {"images/quilt", "Quilt", 124}, {"images/liteloader", "LiteLoader", 125},
+    };
+    const int total = static_cast<int>(sizeof(choices) / sizeof(choices[0]));
+    // 模态遮罩 + 面板
+    gfx_.Fill(content, nui::Color{0.05f, 0.06f, 0.055f, theme_.dark ? 0.62f : 0.45f});
+    if (ui_.ClickArea("icon-picker-mask", content)) {
+        iconPickerVersion_.clear();
+        return;
+    }
+    const float cols = 6.0f;
+    const float gap = 10.0f;
+    const float cellW = 72.0f;
+    const float cellH = 78.0f;
+    const int rows = (total + 5) / 6;
+    const float w = cols * cellW + (cols - 1) * gap + 36.0f;
+    const float h = static_cast<float>(rows) * cellH + (rows - 1) * gap + 122.0f;
+    nui::Rect card{content.x + (content.w - w) / 2, content.y + (content.h - h) / 2, w, h};
+    gfx_.Fill(card, theme_.panel);
+    gfx_.Frame(card, theme_.lineStrong);
+    gfx_.Text8("选择版本图标", nui::Rect{card.x + 18, card.y + 12, 260, 22}, theme_.text, 13.0f, 0, true);
+    const nui::Rect close{card.Right() - 38, card.y + 10, 26, 26};
+    const bool closeHover = close.In(input_.mx, input_.my);
+    if (closeHover) gfx_.Fill(close, theme_.hover);
+    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(7), closeHover ? theme_.text : theme_.muted, 1.6f);
+    if (ui_.ClickArea("icon-picker-close", close)) {
+        iconPickerVersion_.clear();
+        return;
+    }
+    const std::string targetId = iconPickerVersion_;
+    const std::string currentIcon = [&]() {
+        for (const auto& row : versions_) {
+            if (row.id == targetId) return row.icon;
+        }
+        return std::string();
+    }();
+    std::string pickedKey;
+    bool pickedDefault = false;
+    const float gridX = card.x + 18.0f;
+    const float gridY = card.y + 50.0f;
+    for (int i = 0; i < total; ++i) {
+        const int col = i % 6, row = i / 6;
+        nui::Rect cell{gridX + static_cast<float>(col) * (cellW + gap),
+                       gridY + static_cast<float>(row) * (cellH + gap), cellW, cellH};
+        const bool selected = currentIcon == choices[i].key;
+        const bool hover = cell.In(input_.mx, input_.my);
+        gfx_.Fill(cell, selected ? theme_.selected : (hover ? theme_.hover : theme_.panelSoft));
+        gfx_.Frame(cell, selected ? theme_.accent : (hover ? theme_.lineStrong : theme_.line));
+        if (ID2D1Bitmap* bmp = gfx_.ResourceImage(choices[i].res)) {
+            nui::Rect box{cell.x + 13, cell.y + 5, 46, 46};
+            const D2D1_SIZE_F bs = bmp->GetSize();
+            if (bs.width > 0 && bs.height > 0) {
+                const float k = std::min(box.w / bs.width, box.h / bs.height);
+                const float bw = bs.width * k, bh = bs.height * k;
+                box = nui::Rect{box.x + (box.w - bw) / 2, box.y + (box.h - bh) / 2, bw, bh};
+            }
+            gfx_.Image(bmp, box);
+        }
+        gfx_.Text8(choices[i].label, nui::Rect{cell.x + 2, cell.y + 55, cell.w - 4, 18},
+                   selected ? theme_.text : theme_.textSoft, 9.0f, 1, selected);
+        if (ui_.ClickArea(std::string("icon-choice-") + std::to_string(i), cell)) {
+            pickedKey = choices[i].key;
+        }
+    }
+    float footerY = gridY + static_cast<float>(rows) * cellH + static_cast<float>(rows - 1) * gap + 12.0f;
+    if (ui_.GhostButton("icon-picker-default", nui::Rect{gridX, footerY, 132, 30},
+                        currentIcon.empty() ? "当前：自动默认" : "恢复自动默认")) {
+        pickedDefault = true;
+    }
+    if (ui_.GhostButton("icon-picker-upload", nui::Rect{gridX + 142, footerY, 130, 30}, "上传自定义 PNG")) {
+        iconPickerVersion_.clear();
+        api_->Call("versions_set_icon", Json{{"versionId", targetId}},
+                   [this](bool ok, const Json& data, const std::string& error) {
+            if (!ok) {
+                ShowToast(error, true);
+                return;
+            }
+            if (JBool(data, "cancelled")) return;
+            ShowToast("图标已更新");
+            RefreshVersions(false);
+        });
+        return;
+    }
+    gfx_.Text8("未选择时：普通版本为草方块，加载器版本为对应加载器图标",
+               nui::Rect{gridX, footerY + 36, w - 36, 18}, theme_.muted2, 8.5f);
+    if (pickedDefault) {
+        ApplyVersionIcon(targetId, "");
+    } else if (!pickedKey.empty()) {
+        ApplyVersionIcon(targetId, pickedKey);
+    }
+}
+
+
+void Shell::DrawLoaderVersionPicker(nui::Rect content) {
+    const LoaderRow* loader = SelectedLoader();
+    if (!loader) { loaderVersionPickerOpen_ = false; return; }
+    gfx_.Fill(content, nui::Color{0.05f, 0.06f, 0.055f, theme_.dark ? 0.62f : 0.45f});
+    const float w = std::min(440.0f, content.w - 60.0f);
+    const float h = std::min(480.0f, content.h - 48.0f);
+    nui::Rect card{content.x + (content.w - w) / 2, content.y + (content.h - h) / 2, w, h};
+    bool closeByMask = false;
+    const nui::Rect strips[] = {
+        nui::Rect{content.x, content.y, content.w, card.y - content.y},
+        nui::Rect{content.x, card.Bottom(), content.w, content.Bottom() - card.Bottom()},
+        nui::Rect{content.x, card.y, card.x - content.x, card.h},
+        nui::Rect{card.Right(), card.y, content.Right() - card.Right(), card.h},
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("lver-mask-" + std::to_string(i), strips[i])) closeByMask = true;
+    }
+    if (closeByMask) { loaderVersionPickerOpen_ = false; return; }
+    gfx_.Fill(card, theme_.panel);
+    gfx_.Frame(card, theme_.lineStrong);
+    gfx_.Text8("选择 " + loader->label + " 版本", nui::Rect{card.x + 18, card.y + 12, w - 80, 24},
+               theme_.text, 13.0f, 0, true);
+    const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
+    const bool ch = close.In(input_.mx, input_.my);
+    if (ch) gfx_.Fill(close, theme_.hover);
+    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8), ch ? theme_.text : theme_.muted, 1.6f);
+    if (ui_.ClickArea("lver-close", close)) { loaderVersionPickerOpen_ = false; return; }
+    gfx_.Text8("未选择时默认使用最新稳定版", nui::Rect{card.x + 18, card.y + 36, w - 36, 16},
+               theme_.muted2, 8.5f);
+    nui::Rect view{card.x + 12, card.y + 58, w - 24, h - 70};
+    const float rowH = 32.0f;
+    const int count = 1 + static_cast<int>(loader->versions.size());
+    const float top = ui_.BeginScroll("loader-version-list", view, rowH * static_cast<float>(count) + 4);
+    std::string picked;
+    bool pickedDefault = false;
+    bool hasPick = false;
+    for (int i = 0; i < count; ++i) {
+        nui::Rect r{view.x, top + rowH * static_cast<float>(i), view.w - 8, rowH};
+        const bool isDefault = i == 0;
+        const std::string versionText = isDefault ? (loader->version.empty() ? std::string("最新版") : loader->version) : loader->versions[static_cast<size_t>(i - 1)];
+        const bool selected = isDefault ? selectedLoaderVersion_.empty() : (!selectedLoaderVersion_.empty() && loader->versions[static_cast<size_t>(i - 1)] == selectedLoaderVersion_);
+        const bool hover = r.In(input_.mx, input_.my);
+        if (selected) gfx_.Fill(r, theme_.selected);
+        else if (hover) gfx_.Fill(r, theme_.hover);
+        if (i > 0) gfx_.HLine(r.x, r.Right(), r.y, theme_.line);
+        gfx_.Text8(isDefault ? "默认（最新版）  " + versionText : versionText,
+                   nui::Rect{r.x + 10, r.y, r.w - 20, r.h}, selected ? theme_.text : theme_.textSoft,
+                   10.5f, 0, selected);
+        if (selected) {
+            nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{r.Right() - 24, r.y + 9, 14, 14},
+                          theme_.accent, 1.8f);
+        }
+        if (ui_.ClickArea("lver-item-" + std::to_string(i), r)) {
+            if (isDefault) pickedDefault = true;
+            else { picked = versionText; }
+            hasPick = true;
+        }
+    }
+    ui_.EndScroll();
+    if (hasPick) {
+        selectedLoaderVersion_ = pickedDefault ? std::string() : picked;
+        loaderVersionPickerOpen_ = false;
+    }
+}
+
+
+void Shell::DrawModPicker(nui::Rect content) {
+    if (!modPickerOpen_) return;
+    gfx_.Fill(content, nui::Color{0.05f, 0.06f, 0.055f, theme_.dark ? 0.62f : 0.45f});
+    const float w = std::min(720.0f, content.w - 70.0f);
+    const float h = std::min(580.0f, content.h - 48.0f);
+    nui::Rect card{content.x + (content.w - w) / 2, content.y + (content.h - h) / 2, w, h};
+    bool maskClick = false;
+    const nui::Rect strips[] = {
+        nui::Rect{content.x, content.y, content.w, card.y - content.y},
+        nui::Rect{content.x, card.Bottom(), content.w, content.Bottom() - card.Bottom()},
+        nui::Rect{content.x, card.y, card.x - content.x, card.h},
+        nui::Rect{card.Right(), card.y, content.Right() - card.Right(), card.h},
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("modpk-mask-" + std::to_string(i), strips[i])) maskClick = true;
+    }
+    if (maskClick) { modPickerOpen_ = false; modDepsConfirm_ = false; return; }
+    gfx_.Fill(card, theme_.panel);
+    gfx_.Frame(card, theme_.lineStrong);
+    gfx_.Text8("选择 " + modPickerTitle_ + " 版本", nui::Rect{card.x + 18, card.y + 12, w - 80, 24},
+               theme_.text, 13.0f, 0, true);
+    const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
+    const bool ch = close.In(input_.mx, input_.my);
+    if (ch) gfx_.Fill(close, theme_.hover);
+    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8), ch ? theme_.text : theme_.muted, 1.6f);
+    if (ui_.ClickArea("modpk-close", close)) { modPickerOpen_ = false; modDepsConfirm_ = false; return; }
+    if (!modPickerLoadingProject_.empty()) {
+        gfx_.Text8("正在获取可用版本…", nui::Rect{card.x + 18, card.y + 70, w - 36, 24}, theme_.muted, 10.5f);
+        return;
+    }
+    if (modVersions_.empty()) {
+        gfx_.Text8("没有找到适配当前筛选的版本", nui::Rect{card.x + 18, card.y + 70, w - 36, 24}, theme_.muted, 10.5f);
+        if (ui_.GhostButton("modpk-cancel-empty", nui::Rect{card.Right() - 110, card.Bottom() - 44, 92, 30}, "关闭")) {
+            modPickerOpen_ = false;
+        }
+        return;
+    }
+    const ModVersionRow* selected = nullptr;
+    for (const auto& v : modVersions_) {
+        if (v.id == modSelectedVersion_) { selected = &v; break; }
+    }
+    if (!selected) selected = &modVersions_.front();
+    int action = 0;
+    if (!modDepsConfirm_) {
+        // 版本列表
+        gfx_.Text8("版本（默认最新版）：", nui::Rect{card.x + 18, card.y + 36, w - 36, 16}, theme_.muted2, 8.5f);
+        nui::Rect listView{card.x + 14, card.y + 54, w - 28, 200.0f};
+        const float rowH = 42.0f;
+        const float top = ui_.BeginScroll("modpk-list", listView, rowH * static_cast<float>(modVersions_.size()) + 4);
+        for (size_t i = 0; i < modVersions_.size(); ++i) {
+            const ModVersionRow& v = modVersions_[i];
+            nui::Rect r{listView.x, top + rowH * static_cast<float>(i), listView.w - 8, rowH - 2};
+            const bool sel = v.id == selected->id;
+            const bool hov = r.In(input_.mx, input_.my);
+            if (sel) gfx_.Fill(r, theme_.selected);
+            else if (hov) gfx_.Fill(r, theme_.hover);
+            if (i > 0) gfx_.HLine(r.x, r.Right(), r.y, theme_.line);
+            gfx_.Text8(v.versionNumber.empty() ? v.name : v.versionNumber,
+                       nui::Rect{r.x + 10, r.y + 5, r.w - 260, 16}, theme_.text, 10.5f, 0, true);
+            std::string meta = "MC " + v.gameVersions + " · " + v.loaders;
+            if (!v.datePublished.empty()) meta += " · " + v.datePublished.substr(0, 10);
+            gfx_.Text8(meta, nui::Rect{r.x + 10, r.y + 22, r.w - 260, 14}, theme_.muted, 8.5f);
+            if (i == 0) gfx_.Text8("最新", nui::Rect{r.Right() - 48, r.y + 5, 38, 16}, theme_.accent, 8.5f, 2);
+            if (sel) nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{r.Right() - 30, r.y + 13, 14, 14},
+                                   theme_.accent, 1.8f);
+            if (ui_.ClickArea("modpk-ver-" + std::to_string(i), r)) action = static_cast<int>(i) + 1;
+        }
+        ui_.EndScroll();
+        // 已选版本信息 + 依赖列表
+        float infoY = card.y + 264.0f;
+        gfx_.HLine(card.x + 18, card.Right() - 18, infoY, theme_.line);
+        infoY += 10;
+        gfx_.Text8("已选版本：" + (selected->versionNumber.empty() ? selected->name : selected->versionNumber),
+                   nui::Rect{card.x + 18, infoY, w - 36, 20}, theme_.text, 11.0f, 0, true);
+        infoY += 24;
+        if (selected->dependencies.is_array() && !selected->dependencies.empty()) {
+            gfx_.Text8("依赖提示（安装时自动处理必需前置）：", nui::Rect{card.x + 18, infoY, w - 36, 18},
+                       theme_.textSoft, 10.0f, 0, true);
+            infoY += 20;
+            for (const auto& d : selected->dependencies) {
+                if (!d.is_object()) continue;
+                if (infoY > card.Bottom() - 56) break;
+                const std::string type = JStr(d, "dependencyType");
+                const std::string label = type == "required" ? "必需" : type == "optional" ? "可选" : type == "incompatible" ? "不兼容" : type;
+                std::string desc = label + " · 项目 " + JStr(d, "projectId");
+                const std::string ver = JStr(d, "versionId");
+                if (!ver.empty()) desc += " · 版本 " + ver;
+                gfx_.Text8(desc, nui::Rect{card.x + 26, infoY, w - 52, 16},
+                           type == "required" ? theme_.text : theme_.muted, 9.0f);
+                infoY += 17;
+            }
+        } else {
+            gfx_.Text8("该版本没有声明依赖", nui::Rect{card.x + 18, infoY, w - 36, 18}, theme_.muted, 9.5f);
+        }
+        if (ui_.Primary("modpk-install", nui::Rect{card.Right() - 190, card.Bottom() - 44, 172, 32},
+                        selected->dependencies.empty() ? "安装" : "安装（自动安装必需前置）")) {
+            const bool hasDeps = selected->dependencies.is_array() && !selected->dependencies.empty();
+            if (hasDeps) modDepsConfirm_ = true;
+            else action = 1000;
+        }
+        if (ui_.GhostButton("modpk-cancel", nui::Rect{card.Right() - 282, card.Bottom() - 44, 82, 32}, "取消")) {
+            action = 1001;
+        }
+    } else {
+        gfx_.Text8("确认安装 " + (selected->versionNumber.empty() ? selected->name : selected->versionNumber),
+                   nui::Rect{card.x + 18, card.y + 48, w - 36, 22}, theme_.text, 12.0f, 0, true);
+        gfx_.Text8("该模组版本声明了以下依赖，安装时将自动下载并安装“必需”前置：",
+                   nui::Rect{card.x + 18, card.y + 74, w - 36, 20}, theme_.textSoft, 10.0f);
+        float dy = card.y + 102;
+        for (const auto& d : selected->dependencies) {
+            if (!d.is_object()) continue;
+            const std::string type = JStr(d, "dependencyType");
+            const std::string label = type == "required" ? "必需" : type == "optional" ? "可选" : type == "incompatible" ? "不兼容" : type == "embedded" ? "已内置" : type;
+            std::string desc = "[" + label + "] 项目 " + JStr(d, "projectId");
+            const std::string ver = JStr(d, "versionId");
+            if (!ver.empty()) desc += "  版本 " + ver;
+            gfx_.Text8(desc, nui::Rect{card.x + 26, dy, w - 52, 18}, theme_.text, 9.5f);
+            dy += 20;
+            if (dy > card.Bottom() - 70) break;
+        }
+        if (ui_.Primary("modpk-confirm", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32}, "确认安装")) {
+            action = 1000;
+        }
+        if (ui_.GhostButton("modpk-back", nui::Rect{card.Right() - 298, card.Bottom() - 44, 82, 32}, "返回")) {
+            modDepsConfirm_ = false;
+        }
+        if (ui_.GhostButton("modpk-cancel2", nui::Rect{card.x + 18, card.Bottom() - 44, 82, 32}, "取消")) {
+            action = 1001;
+        }
+    }
+    if (action >= 1 && action <= static_cast<int>(modVersions_.size())) {
+        modSelectedVersion_ = modVersions_[static_cast<size_t>(action - 1)].id;
+        modDepsConfirm_ = false;
+    } else if (action == 1000) {
+        StartModInstall();
+    } else if (action == 1001) {
+        modPickerOpen_ = false;
+        modDepsConfirm_ = false;
     }
 }
 

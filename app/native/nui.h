@@ -13,6 +13,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -145,6 +146,9 @@ class Gfx {
     void Shutdown();
     void Resize(UINT width, UINT height);
     void SetDpi(float dpi);
+    void SetFontScale(float scale) { fontScale_ = std::clamp(scale, 0.6f, 1.8f); }
+    // 「显示大小」：缩放启动器内部所有元素/图片（逻辑坐标整体缩放，不改变窗口物理尺寸）
+    void SetUiScale(float scale) { uiScale_ = std::clamp(scale, 0.5f, 2.0f); }
 
     void Begin();
     bool End();  // false = 设备丢失，需要重建 RenderTarget
@@ -197,6 +201,8 @@ class Gfx {
     void DiscardTarget();
     IDWriteTextFormat* Format(float size, int align, bool bold, bool mono, bool wrap);
     ID2D1SolidColorBrush* Brush(Color c);
+    float fontScale_ = 1.0f;  // 设置里的「显示文字大小」(fontScale %)
+    float uiScale_ = 1.0f;    // 设置里的「显示大小」(uiScale %)
     void DrawTextImpl(const std::wstring& s, Rect r, Color c, float size, int align, bool bold,
                       bool wrap, bool mono);
 

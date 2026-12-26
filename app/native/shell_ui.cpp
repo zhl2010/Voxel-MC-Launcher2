@@ -33,6 +33,7 @@ nui::Rect RowAt(nui::Rect view, float contentTop, int index, float rowH) {
 
 // 版本图标：icon 字段存的是 images/xxx 键，对应 resources.rc 里的 108..120
 int IconResOf(const std::string& key) {
+    if (key == "images/grass") return 108;
     if (key == "images/dirt") return 109;
     if (key == "images/cobblestone") return 110;
     if (key == "images/coal-ore") return 111;
@@ -45,7 +46,23 @@ int IconResOf(const std::string& key) {
     if (key == "images/emerald-block") return 118;
     if (key == "images/ice") return 119;
     if (key == "images/netherite-block") return 120;
+    if (key == "images/forge") return 121;
+    if (key == "images/neoforge") return 122;
+    if (key == "images/fabric") return 123;
+    if (key == "images/quilt") return 124;
+    if (key == "images/liteloader") return 125;
     return 108;  // 默认草方块
+}
+
+// 未显式选择图标时的默认：普通版本草方块，模组加载器版本用对应加载器图片
+int VersionIconRes(const VersionRow& row) {
+    if (!row.icon.empty()) return IconResOf(row.icon);
+    if (row.loader == "fabric") return 123;
+    if (row.loader == "forge") return 121;
+    if (row.loader == "neoforge") return 122;
+    if (row.loader == "quilt") return 124;
+    if (row.loader == "liteloader") return 125;
+    return 108;
 }
 
 // 内存按 GB 显示：整 GB 不带小数，否则保留一位（2.5 GB），避免 2560MB 显示成 2GB 看不出变化
@@ -63,8 +80,11 @@ std::string GbText(int mb) {
 void Shell::Resize(int width, int height) {
     const float scale = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
     const float safe = scale <= 0 ? 1.0f : scale;
-    width_ = std::max(320, static_cast<int>(width / safe));
-    height_ = std::max(240, static_cast<int>(height / safe));
+    // 「显示大小」缩放逻辑坐标：窗口不变，但界面元素/图片在逻辑坐标下按 1/uiScale 换算，再经 Gfx 变换放大显示
+    const int uiPercent = std::clamp(static_cast<int>(JInt(settings_, "uiScale", 100)), 70, 150);
+    const float ui = static_cast<float>(uiPercent) / 100.0f;
+    width_ = std::max(240, static_cast<int>(width / safe / ui));
+    height_ = std::max(180, static_cast<int>(height / safe / ui));
     gfx_.Resize(static_cast<UINT>(width), static_cast<UINT>(height));
     Invalidate();
 }
@@ -72,8 +92,10 @@ void Shell::Resize(int width, int height) {
 void Shell::Mouse(UINT message, WPARAM wparam, LPARAM lparam) {
     const float scale = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
     const float safe = scale <= 0 ? 1.0f : scale;
-    const float x = static_cast<float>(GET_X_LPARAM(lparam)) / safe;
-    const float y = static_cast<float>(GET_Y_LPARAM(lparam)) / safe;
+    const int uiPercent = std::clamp(static_cast<int>(JInt(settings_, "uiScale", 100)), 70, 150);
+    const float unit = safe * static_cast<float>(uiPercent) / 100.0f;
+    const float x = static_cast<float>(GET_X_LPARAM(lparam)) / unit;
+    const float y = static_cast<float>(GET_Y_LPARAM(lparam)) / unit;
 
     switch (message) {
         case WM_MOUSEMOVE:
@@ -86,7 +108,7 @@ void Shell::Mouse(UINT message, WPARAM wparam, LPARAM lparam) {
             input_.down = true;
             input_.pressed = true;
             // 标题栏空白处按住即拖动窗口；四个窗口按钮区域留给自绘按钮
-            if (y < kTitleH && x < width_ - 4 * 45.0f) {
+            if (y < kTitleH && x < width_ - 3 * 45.0f) {
                 input_.pressed = false;
                 ReleaseCapture();
                 SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
@@ -213,6 +235,12 @@ void Shell::Paint() {
 
     const float scale = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
     gfx_.SetDpi(96.0f * (scale <= 0 ? 1.0f : scale));
+    int fontPercent = static_cast<int>(JInt(settings_, "fontScale", 100));
+    fontPercent = std::clamp(fontPercent, 70, 150);
+    gfx_.SetFontScale(static_cast<float>(fontPercent) / 100.0f);
+    int uiPercent = static_cast<int>(JInt(settings_, "uiScale", 100));
+    uiPercent = std::clamp(uiPercent, 70, 150);
+    gfx_.SetUiScale(static_cast<float>(uiPercent) / 100.0f);
     gfx_.Begin();
     gfx_.caretVisible = false;
     gfx_.Fill(nui::Rect{0, 0, static_cast<float>(width_), static_cast<float>(height_)}, theme_.bg);
@@ -257,6 +285,9 @@ void Shell::Paint() {
         case Page::Logs: debugPage_ = "logs"; PageLogs(content); break;
     }
 
+    if (!iconPickerVersion_.empty()) DrawIconPicker(content);
+    if (loaderVersionPickerOpen_) DrawLoaderVersionPicker(content);
+    if (modPickerOpen_) DrawModPicker(content);
     DrawTasks(content);
     DrawToasts(content);
     if (debug_ && debugOverlay_) DrawDebugOverlay(content);
@@ -347,9 +378,9 @@ void Shell::DrawTitlebar(nui::Rect bar) {
                   false, false, true);
     }
 
-    // 右：登录来源（网页版是 ▪ LITTLESKIN 这样的大写小字）+ 四个窗口按钮
+    // 右：登录来源（网页版是 ▪ LITTLESKIN 这样的大写小字）+ 三个窗口按钮（最小化 / 全屏 / 关闭）
     const float btnW = 45.0f;
-    const float controlsX = bar.Right() - 4 * btnW;
+    const float controlsX = bar.Right() - 3 * btnW;
     const bool online = account_.is_object() && account_.contains("type") &&
                         JStr(account_, "type") != "crack";
     const std::string accountType = JStr(account_, "type");
@@ -363,14 +394,11 @@ void Shell::DrawTitlebar(nui::Rect bar) {
     ui_.Dot(controlsX - 24 - chipW - 13, bar.y + kTitleH / 2, 3.0f,
             online ? theme_.accent : theme_.muted2);
 
-    const bool maximized = IsZoomed(hwnd_) != 0;
-    const nui::Icon icons[4] = {nui::Icon::Minimize,
-                                maximized ? nui::Icon::Restore : nui::Icon::Maximize,
-                                nui::Icon::Expand, nui::Icon::Close};
-    for (int i = 0; i < 4; ++i) {
+    const nui::Icon icons[3] = {nui::Icon::Minimize, nui::Icon::Expand, nui::Icon::Close};
+    for (int i = 0; i < 3; ++i) {
         nui::Rect rect{controlsX + i * btnW, bar.y, btnW, kTitleH};
         const bool hover = rect.In(input_.mx, input_.my);
-        const bool closeButton = i == 3;
+        const bool closeButton = i == 2;
         if (hover) gfx_.Fill(rect, closeButton ? theme_.danger : (theme_.dark ? theme_.accent
                                                                             : nui::Rgb(0x151714)));
         gfx_.VLine(rect.x, rect.y + 1, rect.Bottom() - 1, theme_.line);
@@ -384,8 +412,6 @@ void Shell::DrawTitlebar(nui::Rect bar) {
             if (i == 0) {
                 if (host_) host_->Minimize();
             } else if (i == 1) {
-                if (host_) host_->ToggleMaximize();
-            } else if (i == 2) {
                 if (host_) host_->ToggleFullscreen();
             } else {
                 PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -527,7 +553,10 @@ void Shell::PageHome(nui::Rect area) {
 
     const VersionRow* row = CurrentVersion();
     const std::string title = row ? DisplayNameOf(*row) : "尚未选择版本";
-    const std::string loaderLabel = row ? LoaderLabel(row->loader) : "原版";
+    std::string loaderLabel = row ? LoaderLabel(row->loader) : "原版";
+    if (row && row->loader != "vanilla" && !row->loaderVersion.empty()) {
+        loaderLabel += " " + row->loaderVersion;
+    }
     const bool running = !sessions_.empty();
     const bool online = account_.is_object() && account_.contains("type") &&
                         JStr(account_, "type") != "crack";
@@ -659,7 +688,8 @@ void Shell::PageHome(nui::Rect area) {
     gfx_.Text8(versionLabel, nui::Rect{side.x, side.y + 18, side.w - 70, 34}, theme_.text, 24.0f,
                0, true);
     const float vw = std::min(gfx_.Measure8(versionLabel, 24.0f, true), side.w - 70);
-    nui::Rect pill{side.x + vw + 10, side.y + 26, 46, 18};
+    const float pillW = std::max(46.0f, gfx_.Measure8(loaderLabel, 8.5f, false) + 18.0f);
+    nui::Rect pill{side.x + vw + 10, side.y + 26, pillW, 18};
     gfx_.Frame(pill, theme_.lineStrong);
     gfx_.Text8(loaderLabel, pill, theme_.textSoft, 8.5f, 1, false, false, true);
 
@@ -860,26 +890,100 @@ float Shell::PageHead(nui::Rect area, const std::string& eyebrow, const std::wst
 void Shell::PageVersions(nui::Rect area) {
     area = area.Pad(kSidePad, kPad, kSidePad, 30);
 
-    const float headH = PageHead(area, "VERSION DOWNLOAD", L"版本下载", "");
-    if (ui_.GhostButton("versions-refresh", nui::Rect{area.Right() - 114, area.y + 20, 114, 34},
-                        versionsLoading_ ? "刷新中…" : "刷新清单", versionsLoading_,
-                        nui::Icon::Refresh)) {
-        RefreshVersions(true);
+    // 顶部页头随当前标签变化：下载/已安装显示“版本下载”，其余标签单独显示对应名称
+    const bool contentView = versionsTab_ == 2;
+    std::wstring headTitle = L"版本下载";
+    std::string headEyebrow = "VERSION DOWNLOAD";
+    std::string headSubtitle;
+    if (contentView) {
+        headEyebrow = "MODRINTH / CONTENT";
+        headSubtitle = "按 Modrinth 官方接口搜索；右侧管理目标实例里已安装的文件";
+        if (contentTab_ == "resourcepack") headTitle = L"资源包";
+        else if (contentTab_ == "shader") headTitle = L"光影包";
+        else if (contentTab_ == "modpack") headTitle = L"整合包";
+        else headTitle = L"模组";
+    }
+    const float headH = PageHead(area, headEyebrow, headTitle, headSubtitle);
+    if (!contentView) {
+        if (ui_.GhostButton("versions-refresh", nui::Rect{area.Right() - 114, area.y + 20, 114, 34},
+                            versionsLoading_ ? "刷新中…" : "刷新清单", versionsLoading_,
+                            nui::Icon::Refresh)) {
+            RefreshVersions(true);
+        }
+    } else {
+        // 内容页页头右侧动作：刷新已安装 / 导入整合包 / 打开目录
+        float bx = area.Right();
+        if (ui_.GhostButton("content-open", nui::Rect{bx - 108, area.y + 20, 108, 34}, "打开目录",
+                            false, nui::Icon::Folder)) {
+            api_->Call("mods_open_folder",
+                       Json{{"projectType", contentTab_}, {"targetVersionId", CurrentVersionId()}},
+                       [this](bool ok, const Json&, const std::string& error) {
+                if (!ok) ShowToast(error, true);
+            });
+        }
+        bx -= 118;
+        if (ui_.GhostButton("content-import", nui::Rect{bx - 116, area.y + 20, 116, 34}, "导入整合包",
+                            false, nui::Icon::Package)) {
+            api_->Call("modpack_pick", Json::object(),
+                       [this](bool ok, const Json& data, const std::string& error) {
+                if (!ok) {
+                    ShowToast(error, true);
+                    return;
+                }
+                if (data.is_string() && !data.get<std::string>().empty()) {
+                    ImportModpack(data.get<std::string>());
+                }
+            });
+        }
+        bx -= 126;
+        if (ui_.GhostButton("content-reload", nui::Rect{bx - 112, area.y + 20, 112, 34}, "刷新已安装",
+                            contentLoading_, nui::Icon::Refresh)) {
+            RefreshInstalled();
+        }
     }
     area.y += headH;
     area.h -= headH;
 
-    // 三个大标签：版本下载 / 已安装 / 内容
+    // 顶部统一标签：下载 / 已安装 / 模组 / 资源包 / 光影包 / 整合包
     nui::Rect tabRow = area.CutTop(40);
-    std::vector<std::string> tabs{"版本下载", "已安装", "内容"};
-    const int previousTab = versionsTab_;
-    ui_.TabStrip("download-tabs", tabRow, tabs, versionsTab_);
-    if (versionsTab_ != previousTab) {
-        if (versionsTab_ == 1) RefreshVersions(false);
-        if (versionsTab_ == 2) {
-            if (contentTarget_.empty()) contentTarget_ = CurrentVersionId();
-            RefreshInstalled();
+    const std::vector<std::string> tabs{"下载", "已安装", "模组", "资源包", "光影包", "整合包"};
+    int activeTab = versionsTab_;
+    if (activeTab == 2) {
+        if (contentTab_ == "resourcepack") activeTab = 3;
+        else if (contentTab_ == "shader") activeTab = 4;
+        else if (contentTab_ == "modpack") activeTab = 5;
+        else activeTab = 2;
+    }
+    float tabX = tabRow.x;
+    for (int i = 0; i < static_cast<int>(tabs.size()); ++i) {
+        const float tabW = gfx_.Measure8(tabs[static_cast<size_t>(i)], 12.0f, true) + 34.0f;
+        nui::Rect cell{tabX, tabRow.y, tabW, tabRow.h};
+        if (ui_.Tab("download-tabs-" + std::to_string(i), cell, tabs[static_cast<size_t>(i)], activeTab == i)) {
+            if (i == 0) {
+                const bool changed = versionsTab_ != 0;
+                versionsTab_ = 0;
+                if (changed) RefreshVersions(false);
+            } else if (i == 1) {
+                const bool changed = versionsTab_ != 1;
+                versionsTab_ = 1;
+                if (changed) RefreshVersions(false);
+            } else {
+                const char* keys[] = {"mod", "resourcepack", "shader", "modpack"};
+                const std::string key = keys[i - 2];
+                const bool changed = versionsTab_ != 2 || contentTab_ != key;
+                versionsTab_ = 2;
+                contentTab_ = key;
+                if (changed) {
+                    search_.clear();
+                    contentField_ = -1;
+                    popupRect_ = nui::Rect{};
+                    if (contentTarget_.empty()) contentTarget_ = CurrentVersionId();
+                    if (contentTab_ == "modpack") RefreshModpacks();
+                    else RefreshInstalled();
+                }
+            }
         }
+        tabX += tabW + 6.0f;
     }
     area.y += 18;
     area.h -= 18;
@@ -950,7 +1054,7 @@ void Shell::PageVersions(nui::Rect area) {
             nui::Rect icon{r.x + 14, r.y + (r.h - 34) / 2, 34, 34};
             gfx_.Fill(icon, theme_.panelSoft);
             gfx_.Frame(icon, theme_.line);
-            ID2D1Bitmap* block = gfx_.ResourceImage(IconResOf(row.icon));
+            ID2D1Bitmap* block = gfx_.ResourceImage(VersionIconRes(row));
             if (block) {
                 gfx_.Image(block, icon);
             } else {
@@ -961,6 +1065,7 @@ void Shell::PageVersions(nui::Rect area) {
                        theme_.text, 12.5f, 0, true);
             std::string sub = "Minecraft " + (row.baseVersion.empty() ? row.id : row.baseVersion);
             sub += " · " + LoaderLabel(row.loader);
+            if (row.loader != "vanilla" && !row.loaderVersion.empty()) sub += " " + row.loaderVersion;
             sub += row.isolated ? " · 已隔离（全局策略）" : " · 未隔离";
             gfx_.Text8(sub, nui::Rect{icon.Right() + 14, r.y + 31, r.w - 108, 16}, theme_.muted,
                        9.5f);
@@ -1057,7 +1162,18 @@ void Shell::PageVersions(nui::Rect area) {
     const float rowH = 52.0f;
     const float top =
         ui_.BeginScroll("version-list", view, rowH * static_cast<float>(visible.size()) + 8);
-    const std::string selectedId = CurrentVersionId();
+    // 下载列表里只显示官方条目（本地实例行 row.local 已过滤）；如果当前设置选中的是上次安装的本地实例，
+    // 或者不在筛选结果中，右侧不应继续显示它，而是回退到当前可见列表的第一项
+    const std::string configuredId = CurrentVersionId();
+    const VersionRow* panelRow = CurrentVersion();
+    bool visibleSelected = false;
+    for (int index : visible) {
+        if (versions_[static_cast<size_t>(index)].id == configuredId) { visibleSelected = true; break; }
+    }
+    if (!panelRow || panelRow->local || !visibleSelected) {
+        panelRow = visible.empty() ? nullptr : &versions_[static_cast<size_t>(visible.front())];
+    }
+    const std::string selectedId = panelRow ? panelRow->id : std::string();
     int clickedRow = -1;
     if (versionsLoading_ && visible.empty()) {
         ui_.Skeleton(nui::Rect{view.x + 6, view.y + 6, view.w - 24, view.h - 12}, 7, 44.0f, 8.0f);
@@ -1097,7 +1213,7 @@ void Shell::PageVersions(nui::Rect area) {
     }
 
     // ---- 右侧详情：与已安装页共用同一个编辑面板
-    VersionPanel(right, CurrentVersion(), false);
+    VersionPanel(right, panelRow, false);
 
 
     if (clickedRow >= 0 && clickedRow < static_cast<int>(versions_.size())) {
@@ -1111,27 +1227,20 @@ void Shell::PageVersions(nui::Rect area) {
 void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool installedMode) {
     ui_.Card(right);
     nui::Rect d = right.Deflate(1).Pad(16, 14, 16, 12);
-    std::string iconPickId;
-    auto applyIconPick = [this](const std::string& versionId) {
-        api_->Call("versions_set_icon", Json{{"versionId", versionId}},
-                   [this](bool ok, const Json& data, const std::string& error) {
-            if (!ok) {
-                ShowToast(error, true);
-                return;
-            }
-            if (JBool(data, "cancelled")) return;
-            ShowToast("图标已更新");
-            RefreshVersions(false);
-        });
-    };
-
     nui::Rect iconBox{d.x, d.y + 2, 40, 40};
     gfx_.Fill(iconBox, theme_.panelSoft);
     gfx_.Frame(iconBox, theme_.line);
     if (current) {
         // 换了图标的版本显示方块贴图，没设置时就是草方块
-        if (ID2D1Bitmap* block = gfx_.ResourceImage(IconResOf(current->icon))) {
-            gfx_.Image(block, iconBox.Deflate(1));
+        if (ID2D1Bitmap* block = gfx_.ResourceImage(VersionIconRes(*current))) {
+            nui::Rect fit = iconBox.Deflate(3);
+            const D2D1_SIZE_F bs = block->GetSize();
+            if (bs.width > 0 && bs.height > 0) {
+                const float k = std::min(fit.w / bs.width, fit.h / bs.height);
+                const float w = bs.width * k, h = bs.height * k;
+                fit = nui::Rect{fit.x + (fit.w - w) / 2, fit.y + (fit.h - h) / 2, w, h};
+            }
+            gfx_.Image(block, fit);
         }
         // 换图标集成进方框本身：悬停高亮 + 框内提示，点击打开图标选择
         const bool iconHover = iconBox.In(input_.mx, input_.my);
@@ -1141,7 +1250,7 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
             gfx_.Fill(tag, nui::WithAlpha(theme_.panel, 0.92f));
             gfx_.Text8("换图标", tag, theme_.accent, 6.0f, 1, false, false, true);
         }
-        if (ui_.ClickArea("panel-icon", iconBox)) iconPickId = current->id;
+        if (ui_.ClickArea("panel-icon", iconBox)) iconPickerVersion_ = current->id;
     } else {
         nui::DrawIcon(gfx_, nui::Icon::Cube, iconBox.Deflate(9), theme_.muted2, 1.5f);
     }
@@ -1179,7 +1288,7 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
     nui::Rect body{d.x, d.y + 60, d.w, d.Bottom() - d.y - 60};
     if (current && body.h > 120) {
         // 面板默认不滚动：内容排进一屏；只有窗口被压得极矮时才退回滚动
-        const float needed = installedMode ? 324.0f : 430.0f;
+        const float needed = installedMode ? 324.0f : 530.0f;
         const bool scrollable = body.h < needed;
         const float top2 = scrollable ? ui_.BeginScroll("version-detail", body, needed) : body.y;
         const float cx = body.x;
@@ -1206,6 +1315,8 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
         }
         y += 50;
 
+        // 下载/安装页不展示版本隔离选项；仅已安装实例的编辑面板保留
+        if (installedMode) {
         gfx_.Text8("版本隔离", nui::Rect{cx, y, 200, 14}, theme_.muted, 8.0f, 0, false, false,
                    true);
         {
@@ -1222,17 +1333,30 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 if (ui_.Tab(std::string("iso-") + modes[i], cell, labels[i], active)) {
                     const std::string versionId = current->id;
                     const std::string mode = modes[i];
+                    // 立即在本地列表中回显选中状态（乐观更新），不依赖列表刷新是否被合并/延迟
+                    const std::string normalized = mode == "default" ? std::string() : mode;
+                    for (auto& row : versions_) {
+                        if (row.id == versionId) row.isolation = normalized;
+                    }
                     api_->Call("versions_set_isolation",
                                Json{{"versionId", versionId}, {"mode", mode}},
-                               [this](bool ok, const Json&, const std::string& error) {
+                               [this, versionId, mode](bool ok, const Json& data, const std::string& error) {
                         if (!ok) {
-                            ShowToast(error, true);
+                            ShowToast("保存版本隔离设置失败：" + error, true);
+                            RefreshVersions(false);
                             return;
                         }
+                        const std::string saved = data.is_object() ? JStr(data, "isolation") : std::string();
+                        const std::string fallback = mode == "default" ? std::string() : mode;
+                        for (auto& row : versions_) {
+                            if (row.id == versionId) row.isolation = data.is_object() && data.contains("isolation") ? saved : fallback;
+                        }
+                        Invalidate();
                         RefreshVersions(false);
                     });
                 }
             }
+        }
         }
         y += 50;
 
@@ -1255,7 +1379,7 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
             y += 34;
 
             const float cellW2 = (cw - 8) / 2.0f;
-            const size_t loaderCount = std::min<size_t>(loaders_.size(), 4);
+            const size_t loaderCount = std::min<size_t>(loaders_.size(), 6);
             for (size_t i = 0; i < loaderCount; ++i) {
                 const float col = static_cast<float>(i % 2);
                 const float rowIdx = static_cast<float>(i / 2);
@@ -1289,6 +1413,23 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 y += 52.0f * static_cast<float>((loaderCount + 1) / 2) + 6.0f;
             }
 
+            const LoaderRow* pickLoader = SelectedLoader();
+            if (pickLoader && pickLoader->available && pickLoader->key != "vanilla") {
+                const std::string shownVersion = selectedLoaderVersion_.empty()
+                    ? (pickLoader->version.empty() ? std::string("最新版") : "最新版 " + pickLoader->version)
+                    : selectedLoaderVersion_;
+                nui::Rect verBox{cx, y, cw, 30};
+                const bool vhover = verBox.In(input_.mx, input_.my);
+                gfx_.Fill(verBox, vhover ? theme_.hover : theme_.panelSoft);
+                gfx_.Frame(verBox, vhover ? theme_.lineStrong : theme_.line);
+                gfx_.Text8("版本：" + shownVersion, nui::Rect{verBox.x + 10, verBox.y, cw - 40, verBox.h},
+                           theme_.text, 9.5f, 0, false, false, true);
+                nui::DrawIcon(gfx_, nui::Icon::Chevron, nui::Rect{verBox.Right() - 22, verBox.y + 9, 12, 12},
+                              theme_.muted, 1.5f);
+                if (ui_.ClickArea("loader-version-open", verBox)) loaderVersionPickerOpen_ = true;
+                y += 36;
+            }
+
             nui::DrawIcon(gfx_, nui::Icon::Shield, nui::Rect{cx, y + 2, 13, 13}, theme_.muted,
                           1.4f);
             gfx_.Text8("首次使用某个版本时，启动器会校验文件并自动安装匹配的 Java 运行时。",
@@ -1303,7 +1444,8 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
             if (chosenKey == "vanilla") {
                 primaryLabel = current->installed ? "重新下载此版本" : "下载此版本";
             } else {
-                primaryLabel = "安装 " + loaderName + (chosen && !chosen->version.empty() ? " " + chosen->version : "");
+                const std::string showVer = selectedLoaderVersion_.empty() ? (chosen ? chosen->version : std::string()) : selectedLoaderVersion_;
+                primaryLabel = "安装 " + loaderName + (showVer.empty() ? "" : " " + showVer);
             }
             if (ui_.Primary("ver-install", nui::Rect{cx, y, cw, 36}, primaryLabel, !chosenAvailable)) {
                 loaderIndex = static_cast<int>(100);
@@ -1344,7 +1486,7 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 ui_.SetFocus("ver-rename");
             }
             if (ui_.GhostButton("inst-icon", cell(2), "改图标", false, nui::Icon::None, 10.5f)) {
-                applyIconPick(versionId);
+                iconPickerVersion_ = versionId;
             }
             if (ui_.GhostButton("inst-folder", cell(3), "打开版本目录", false, nui::Icon::Folder,
                                 10.5f)) {
@@ -1404,8 +1546,13 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 // 主按钮：按当前选中项开始；原版走 InstallSelected（InstallLoader 内部分流），加载器走 InstallLoader
                 InstallLoader(selectedLoader_);
             } else if (static_cast<size_t>(loaderIndex) < loaders_.size()) {
-                // 选项卡片：仅切换选中项，不开始下载
-                selectedLoader_ = loaders_[static_cast<size_t>(loaderIndex)].key;
+                // 选项卡片：仅切换选中项，不开始下载；切到别的加载器时版本选择恢复默认最新版
+                const std::string picked = loaders_[static_cast<size_t>(loaderIndex)].key;
+                if (picked != selectedLoader_) {
+                    selectedLoader_ = picked;
+                    selectedLoaderVersion_.clear();
+                    loaderVersionPickerOpen_ = false;
+                }
             }
         }
         if (!contentVersionId.empty()) {
@@ -1423,7 +1570,6 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                                  : "从左侧列表中选择版本，查看安装信息。",
                    nui::Rect{body.x, body.y + 4, body.w, 20}, theme_.textSoft, 10.5f);
     }
-    if (!iconPickId.empty()) applyIconPick(iconPickId);
 }
 
 }  // namespace voxel::native

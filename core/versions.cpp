@@ -45,12 +45,69 @@ std::string InferLoader(const std::wstring& id) {
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(::tolower(c)); });
     if (lower.find("neoforge") != std::string::npos) return "neoforge";
+    if (lower.find("liteloader") != std::string::npos) return "liteloader";
     if (lower.find("forge") != std::string::npos) return "forge";
     if (lower.find("quilt") != std::string::npos) return "quilt";
     if (lower.find("fabric") != std::string::npos) return "fabric";
     return "vanilla";
 }
 
+// 解析实例实际使用的加载器版本：优先取实例合并清单里的加载器运行库坐标（自定义实例名也能准确拿到），
+// 取不到时再从实例 id 的 -<loader>- 后缀兜底。
+std::string InferLoaderVersion(const nlohmann::json& manifest, const std::string& loader,
+                               const std::string& id, const std::string& baseVersion) {
+    if (loader.empty() || loader == "vanilla") return std::string();
+    for (const char* key : {"voxelLoaderVersion", "loaderVersion"}) {
+        if (manifest.contains(key) && manifest[key].is_string()) {
+            const std::string value = manifest[key].get<std::string>();
+            if (!value.empty()) return value;
+        }
+    }
+    auto versionAfterPrefix = [&](const std::string& name, const std::string& prefix) -> std::string {
+        if (name.rfind(prefix, 0) != 0) return std::string();
+        const std::string rest = name.substr(prefix.size());
+        const size_t colon = rest.find(':');
+        return colon == std::string::npos ? rest : rest.substr(0, colon);
+    };
+    const std::string fabricPrefix = "net.fabricmc:fabric-loader:";
+    const std::string quiltPrefix = "org.quiltmc:quilt-loader:";
+    const std::string neoPrefix = "net.neoforged:neoforge:";
+    const std::string forgePrefix = "net.minecraftforge:forge:";
+    const std::string litePrefix = "com.mumfrey:liteloader:";
+    if (manifest.contains("libraries") && manifest["libraries"].is_array()) {
+        for (const auto& library : manifest["libraries"]) {
+            if (!library.is_object() || !library.contains("name") || !library["name"].is_string()) continue;
+            const std::string name = library["name"].get<std::string>();
+            std::string found;
+            if (loader == "fabric") found = versionAfterPrefix(name, fabricPrefix);
+            else if (loader == "quilt") found = versionAfterPrefix(name, quiltPrefix);
+            else if (loader == "neoforge") found = versionAfterPrefix(name, neoPrefix);
+            else if (loader == "forge") found = versionAfterPrefix(name, forgePrefix);
+            else if (loader == "liteloader") found = versionAfterPrefix(name, litePrefix);
+            if (found.empty()) continue;
+            // Forge maven 坐标把原版前缀拼进版本里（1.21.1-52.1.0），展示时去掉原版前缀
+            if (loader == "forge" && !baseVersion.empty()) {
+                const std::string mcPrefix = baseVersion + "-";
+                if (found.rfind(mcPrefix, 0) == 0 && found.size() > mcPrefix.size()) {
+                    found = found.substr(mcPrefix.size());
+                }
+            }
+            return found;
+        }
+    }
+    const std::string lower = [&]() {
+        std::string value = id;
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+        return value;
+    }();
+    const std::string marker = "-" + loader + "-";
+    const size_t pos = lower.find(marker);
+    if (pos != std::string::npos && pos + marker.size() < id.size()) {
+        return id.substr(pos + marker.size());
+    }
+    return std::string();
+}
 // 从 id 里剥离加载器后缀拿原版号：1.21.1-fabric-0.20.1 → 1.21.1
 std::string InferBaseVersion(const std::wstring& id) {
     std::string text = WideToUtf8(id);
@@ -86,14 +143,18 @@ nlohmann::json ScanLocalVersions(const std::wstring& gameDir, const nlohmann::js
             releaseTime = manifest["time"].get<std::string>();
         }
 
+        const std::string scannedId = WideToUtf8(name);
+        const std::string scannedBase = InferBaseVersion(name);
+        const std::string scannedLoader = InferLoader(name);
         nlohmann::json entry = {
             {"id", WideToUtf8(name)},
             {"type", type},
             {"releaseTime", releaseTime.empty() ? nlohmann::json(nullptr) : nlohmann::json(releaseTime)},
             {"installed", true},
             {"local", true},
-            {"baseVersion", InferBaseVersion(name)},
-            {"loader", InferLoader(name)},
+            {"baseVersion", scannedBase},
+            {"loader", scannedLoader},
+            {"loaderVersion", InferLoaderVersion(manifest, scannedLoader, scannedId, scannedBase)},
             {"isolated", InstanceIsolated(settings, gameDir, WideToUtf8(name))},
             {"isolation", vmeta::Load(WideToUtf8(name)).isolation},
         };
@@ -189,6 +250,7 @@ nlohmann::json ListVersions(const nlohmann::json& settings, bool force) {
         if (hit != localById.end()) {
             entry["isolated"] = hit->second.value("isolated", false);
             entry["isolation"] = hit->second.value("isolation", std::string());
+            entry["loaderVersion"] = hit->second.value("loaderVersion", std::string());
         }
         official.push_back(entry);
     }

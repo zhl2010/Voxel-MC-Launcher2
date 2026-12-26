@@ -309,7 +309,11 @@ void Gfx::Begin() {
             return;
         }
     }
-    if (target_) target_->BeginDraw();
+    if (target_) {
+        target_->BeginDraw();
+        // 统一放大/缩小所有界面元素与图片：后续绘制全部走逻辑坐标，由 D2D 变换缩放
+        target_->SetTransform(D2D1::Matrix3x2F::Scale(uiScale_, uiScale_));
+    }
 }
 
 bool Gfx::End() {
@@ -390,6 +394,7 @@ IDWriteTextFormat* Gfx::Format(float size, int align, bool bold, bool mono, bool
 void Gfx::DrawTextImpl(const std::wstring& s, Rect r, Color c, float size, int align, bool bold,
                        bool wrap, bool mono) {
     if (!target_ || !dwrite_ || s.empty() || r.w <= 1 || r.h <= 1) return;
+    size = std::clamp(size * fontScale_, 4.0f, 160.0f);
     IDWriteTextFormat* format = Format(size, align, bold, mono, wrap);
     if (!format) return;
     auto* brush = Brush(c);
@@ -429,6 +434,7 @@ void Gfx::Text8(const std::string& s, Rect r, Color c, float size, int align, bo
 
 float Gfx::Measure(const std::wstring& s, float size, bool bold, bool mono) {
     if (!dwrite_ || s.empty()) return 0;
+    size = std::clamp(size * fontScale_, 4.0f, 160.0f);
     IDWriteTextFormat* format = Format(size, 0, bold, mono, false);
     if (!format) return 0;
     IDWriteTextLayout* layout = nullptr;
@@ -449,6 +455,7 @@ float Gfx::Measure8(const std::string& s, float size, bool bold, bool mono) {
 
 float Gfx::MeasureWrapped8(const std::string& s, float width, float size, bool mono) {
     if (!dwrite_ || s.empty() || width <= 1.0f) return 0;
+    size = std::clamp(size * fontScale_, 4.0f, 160.0f);
     IDWriteTextFormat* format = Format(size, 0, false, mono, true);
     if (!format) return 0;
     IDWriteTextLayout* layout = nullptr;
