@@ -321,7 +321,9 @@ class Shell {
     ULONGLONG toastAt_ = 0;
     bool versionsLoading_ = false;
     bool versionsReloadPending_ = false;  // 版本清单在途时又收到强制刷新（如删除当前版本），本轮结束后补刷一次
+    bool installedReloadPending_ = false; // 本地内容列表同 key 请求在途时又发生启停/安装，完成后补拉一次
     bool modpacksLoading_ = false;
+    bool modpacksReloadPending_ = false;  // 整合包列表在途时又发生导入/安装，完成后补拉一次
     std::string installedInFlightKey_;   // 同一个 版本+类型 的本地内容请求仍在执行时不重复发起
     unsigned installedRequest_ = 0;
     std::string loaderInFlightKey_;     // 同一个 mcVersion 的加载器列表请求仍在执行时不重复发起

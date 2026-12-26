@@ -449,12 +449,23 @@ const LoaderRow* Shell::SelectedLoader() const {
 void Shell::RefreshInstalled() {
     const std::string versionId = contentTarget_.empty() ? CurrentVersionId() : contentTarget_;
     if (versionId.empty()) {
+        // 当前版本被删除/清空时让旧请求失效，避免它晚到后把上一个版本的内容重新灌回列表
+        ++installedRequest_;
+        installedInFlightKey_.clear();
+        installedReloadPending_ = false;
+        contentLoading_ = false;
         content_.clear();
+        Invalidate();
         return;
     }
-    // 同一个实例 + 内容类型已有请求在途：直接复用那次结果，反复点标签/版本不会叠请求
+    // 同一个实例 + 内容类型已有请求在途：复用那次结果，反复点标签/版本不会叠请求；
+    // 但若期间发生启停/安装等写操作，必须标记补拉，否则复用的旧响应会把刚改的状态覆盖回去。
     const std::string key = contentTab_ + "|" + versionId;
-    if (installedInFlightKey_ == key) return;
+    if (installedInFlightKey_ == key) {
+        installedReloadPending_ = true;
+        return;
+    }
+    installedReloadPending_ = false;
     installedInFlightKey_ = key;
     const unsigned request = ++installedRequest_;
     contentLoading_ = true;
@@ -464,11 +475,16 @@ void Shell::RefreshInstalled() {
         if (installedInFlightKey_ == key) installedInFlightKey_.clear();
         if (request != installedRequest_) return;  // 已有更新的请求，丢弃过期结果
         contentLoading_ = false;
+        content_.clear();
         if (!ok) {
+            Invalidate();
             ShowToast("读取本地内容失败：" + error, true);
+            if (installedReloadPending_) {
+                installedReloadPending_ = false;
+                RefreshInstalled();
+            }
             return;
         }
-        content_.clear();
         for (const auto& item : JArr(data, "items")) {
             ContentRow row;
             row.name = JStr(item, "name");
@@ -480,27 +496,45 @@ void Shell::RefreshInstalled() {
             row.size = JInt(item, "size");
             content_.push_back(std::move(row));
         }
+        // 关键：异步列表结果回来后必须立即重绘，关联的本地内容/按钮状态才不用等用户移动鼠标或 1s Tick
+        Invalidate();
+        if (installedReloadPending_) {
+            installedReloadPending_ = false;
+            RefreshInstalled();
+        }
     });
 }
 
 void Shell::RefreshModpacks() {
-    if (modpacksLoading_) return;
+    if (modpacksLoading_) {
+        // 导入/安装完成可能在上一轮 modpack_list 尚未返回时触发刷新：记下来，本轮结束后补拉
+        modpacksReloadPending_ = true;
+        return;
+    }
     modpacksLoading_ = true;
+    modpacksReloadPending_ = false;
     api_->Call("modpack_list", Json::object(), [this](bool ok, const Json& data,
                                                       const std::string&) {
         modpacksLoading_ = false;
         packs_.clear();
-        if (!ok || !data.is_array()) return;
-        for (const auto& item : data) {
-            PackRow row;
-            row.id = JStr(item, "id");
-            row.name = JStr(item, "name", row.id);
-            row.gameVersion = JStr(item, "gameVersion");
-            row.loader = JStr(item, "loader");
-            row.source = JStr(item, "source");
-            row.files = static_cast<int>(JInt(item, "files"));
-            row.fromManifest = JBool(item, "fromManifest");
-            packs_.push_back(std::move(row));
+        if (ok && data.is_array()) {
+            for (const auto& item : data) {
+                PackRow row;
+                row.id = JStr(item, "id");
+                row.name = JStr(item, "name", row.id);
+                row.gameVersion = JStr(item, "gameVersion");
+                row.loader = JStr(item, "loader");
+                row.source = JStr(item, "source");
+                row.files = static_cast<int>(JInt(item, "files"));
+                row.fromManifest = JBool(item, "fromManifest");
+                packs_.push_back(std::move(row));
+            }
+        }
+        // 列表更新/清空后立即重绘整合包卡片与首页相关计数
+        Invalidate();
+        if (modpacksReloadPending_) {
+            modpacksReloadPending_ = false;
+            RefreshModpacks();
         }
     });
 }
@@ -565,6 +599,8 @@ void Shell::RefreshGameState() {
             row.status = JStr(item, "status");
             sessions_.push_back(std::move(row));
         }
+        // game_state 异步返回后立即重绘：首页运行状态、侧栏指示与启动按钮都与 sessions_ 关联
+        Invalidate();
     });
 }
 
