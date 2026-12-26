@@ -788,7 +788,7 @@ void Shell::PageSettings(nui::Rect area) {
     if (area.h < 160) return;
 
     // 七个分组，高度固定，整页一起滚动
-    const float heights[] = {118, 188, 232, 144, 144, 188, 84, 654};
+    const float heights[] = {118, 188, 232, 144, 144, 188, 84, 762};
     const float gap = 14.0f;
     float total = 8.0f;
     for (float h : heights) total += h + gap;
@@ -1267,7 +1267,7 @@ void Shell::PageSettings(nui::Rect area) {
             SaveSettings(Json{{gradKey, ngrad}, {"bgFollowAccent", false}});
         }
         numberRow(body, 8, "方框透明度", opKey, static_cast<int>(JInt(settings_, opKey.c_str(), 100)), 20, 100, 5, 1, "%");
-        numberRow(body, 9, "玻璃模糊", "glassBlur", static_cast<int>(JInt(settings_, "glassBlur", 0)), 0, 40, 4, 1, "px");
+        numberRow(body, 9, "玻璃模糊（越大越糊）", "glassBlur", static_cast<int>(JInt(settings_, "glassBlur", 0)), 0, 40, 4, 1, "px");
         numberRow(body, 10, "玻璃染色", "glassTint", static_cast<int>(JInt(settings_, "glassTint", 0)), 0, 100, 5, 1, "%");
         numberRow(body, 11, "折射强度", "glassRefraction", static_cast<int>(JInt(settings_, "glassRefraction", 0)), 0, 100, 5, 1, "%");
         numberRow(body, 12, "边缘高光", "glassHighlight", static_cast<int>(JInt(settings_, "glassHighlight", 60)), 0, 100, 5, 1, "%");
@@ -1278,7 +1278,12 @@ void Shell::PageSettings(nui::Rect area) {
                 put("glassPerformanceMode", perf);
             }
         }
-        if (ui_.GhostButton("appearance-reset", nui::Rect{body.x + 4, body.y + 4 + 44.0f * 14 + 2, 158, 32}, "恢复默认外观")) {
+        // 白话提示：真模糊只作用于方框后的背景；要看到效果必须同时调低方框透明度
+        gfx_.Text8("提示：玻璃模糊只作用于方框后的背景，文字、图标、按钮始终清晰；要看到模糊，请同时调低上方的「方框透明度」（越低越明显）。",
+                   nui::Rect{body.x + 4, body.y + 4 + 44.0f * 14 + 4, body.w - 8, 16}, theme_.muted, 8.5f);
+        gfx_.Text8("仅在窗口位于前台时计算；最小化、失焦或开启性能模式时不算模糊，自动回退为现有的半透明乳白玻璃。",
+                   nui::Rect{body.x + 4, body.y + 4 + 44.0f * 14 + 22, body.w - 8, 16}, theme_.muted2, 8.5f);
+        if (ui_.GhostButton("appearance-reset", nui::Rect{body.x + 4, body.y + 4 + 44.0f * 14 + 50, 158, 32}, "恢复默认外观")) {
             SaveSettings(Json{
                 {"wallpaperModeLight", "off"}, {"wallpaperModeDark", "off"},
                 {"wallpaperSceneLight", "morning"}, {"wallpaperSceneDark", "dusk"},
@@ -1601,6 +1606,9 @@ void Shell::DrawDebugOverlay(nui::Rect content) {
     snprintf(intervalBuf, sizeof(intervalBuf), "%.0f", frameIntervalMs_);
     const std::vector<std::string> lines = {
         std::string("FRAME  paint ") + frameBuf + " ms  interval " + intervalBuf + " ms",
+        std::string("GLASS  blur ") + (glassBackdropUsed_ ? "on  " : "off ") + std::to_string(glassBlurPx_) +
+            "px  compute " + std::to_string(static_cast<int>(glassBlurMs_ + 0.5)) + " ms" +
+            (glassFallbackLogged_ ? "  FALLBACK" : ""),
         "CANVAS " + std::to_string(width_) + " x " + std::to_string(height_) + "  DPI " +
             std::to_string(GetDpiForWindow(hwnd_)),
         "PAGE   " + (debugPage_.empty() ? std::string("unknown") : debugPage_) + "  tab " + std::to_string(versionsTab_) +
@@ -1969,6 +1977,9 @@ void Shell::ApplyGlassTheme() {
     const int blurPx = std::clamp(liveNum("glassBlur", 0), 0, 40);
     const int refractPct = std::clamp(liveNum("glassRefraction", 0), 0, 100);
     const bool performance = JBool(settings_, "glassPerformanceMode", false);
+    // 供 Paint 判断是否启用真模糊：只有强度 >0 且方框确实半透明（能透出背景）时才有意义
+    glassBlurPx_ = blurPx;
+    glassTranslucent_ = opacity < 0.999f;
     // 默认外观保持原版：不透明面板 + 原配色；只有用户调过任一玻璃参数（或开性能模式）才切换为半透明液态玻璃主题
     if (opacity >= 0.999f && tint <= 0.0001f && blurPx == 0 && refractPct == 0 && std::fabs(highlight - 0.60f) < 0.001f && !performance) return;
     // 玻璃底色：浅色为暖白，深色为深靛紫；tint 越高越多地混入当前主题强调色

@@ -35,7 +35,8 @@ Windows 最新原生桌面版请使用 `build-native.cmd` 从本仓库源码构�
   - 壁纸模式按浅色/深色分别保存：关闭 / 静态 / 动态；默认关闭以保持原版观感；
   - 场景：清晨、黄昏、夜晚、雨天；动态效果包括云、分带落日、星点、萤火虫、霓虹雨；速度 50%～200%；
   - 关闭壁纸后可使用三色标渐变背景、预设配色、十六进制颜色与 HSV 调节；
-  - 方框（卡片/侧栏/标题栏/弹层）半透明、染色、模糊观感、边缘高光、性能模式等可调；默认不透明、无额外效果；
+  - 方框（卡片/侧栏/标题栏/弹层）半透明、染色、真实背景模糊、边缘高光、性能模式等可调；默认不透明、无额外效果；
+  - **玻璃模糊（H-1a，真模糊）**：强度 0～40px，默认 0 关闭；只模糊方框背后的背景，文字、图标、按钮始终清晰。强度与方框透明度独立，需同时把「方框透明度」调到 100% 以下才能透出模糊背景（建议 45%～70%）。仅当前台窗口、模糊 >0、方框可透背景且未开性能模式时计算；最小化、失焦或性能模式自动跳过并回退为原有半透明乳白玻璃。实现为低分辨率离屏渲染 + CPU 三次盒式高斯近似 + 双线性放大，失败会自动回退并写入日志；
   - 主题强调色支持预设色块和十六进制代码输入。
 - **显示**：显示文字大小、显示大小（只缩放启动器内部元素和图片）；标题栏仅保留最小化 / 全屏 / 关闭；窗口拖拽锁定 1240:800 比例。
 - **稳定性**：后台请求同键去重、过期响应丢弃；旧版 Java 输出按本地代码页转到 UTF-8 后写日志；同一加载器实例的并发安装互斥，安装期间 Launch/重下/校验会被友好拦截；所有下载按目标路径单飞复用、独占临时文件、保存失败三次重试并给出系统原因；校验缓存读写与 natives 解压串行保护；版本隔离点击即时生效并持久化。
@@ -67,6 +68,12 @@ build-native.cmd debug      :: x64 Debug（/Od /Zi，不做 LTCG）
 ### 下载并发回归测试
 
 Windows 上可构建并运行 `tools/download_race_test.cpp`（CMake 目标 `voxel-download-race-test`）：本地回环 HTTP 服务器、不依赖外网，验证「同一目标 8 线程并发只真正下载一次」「不同目标互不阻塞」「负责人失败后等待者接手且无临时文件残留」。
+
+### 液态玻璃真模糊回归测试
+
+- `tools/glass_blur_test.cpp`（CMake 目标 `voxel-glass-blur-test`，纯 CPU、不依赖 GUI）：验证模糊核心的常量保持、对称性、亮块能量守恒（8bit 输出舍入内）、强度越大峰值越低/扩散越宽，并报告生产取样尺寸下的耗时。
+- `tools/glass_gfx_test.cpp`：真实走 `Gfx::BeginGlassCapture → 离屏绘制 → EndGlassCapture → EnableGlassBackdrop → Fill` 全链路，从测试窗口读回像素对比：方框内高频背景对比度大幅下降、方框外保持清晰、后画的不透明图标/按钮保持原色，并统计抓取+模糊+上传耗时；输出 `build\glass_gfx_test.bmp` 供目视检查。构建命令见该文件头部注释（链接 `app/native/nui.cpp` 与 d2d1/dwrite/windowscodecs）。
+- `voxel-launcher-native.exe --debug` 启动后按 F12：诊断叠层 `GLASS` 行实时显示 blur on/off、当前强度与计算耗时；日志 `%TEMP%\voxel-native.log` 记录首次启用、前 10 帧真实耗时及回退原因。
 
 ### 命令行版与自检
 
@@ -137,13 +144,13 @@ cmake --build build-cli --target voxel-cli
 | `wallpaperSceneLight/Dark` | `morning` / `dusk` / `night` / `rain` |
 | `animationSpeed` | 动态壁纸速度 50–200（默认 100） |
 | `bgGradientLight/Dark`, `bgFollowAccent` | 关闭壁纸时的三段渐变色标；空数组时保持原版背景 |
-| `glassOpacityLight/Dark`, `glassTint`, `glassBlur`, `glassRefraction`, `glassHighlight`, `glassPerformanceMode` | 方框液态玻璃参数；默认 100 / 0 / 0 / 0 / 60 / false 时保持原版不透明外观 |
+| `glassOpacityLight/Dark`, `glassTint`, `glassBlur`, `glassRefraction`, `glassHighlight`, `glassPerformanceMode` | 方框液态玻璃参数；默认 100 / 0 / 0 / 0 / 60 / false 时保持原版不透明外观。`glassBlur` 为真模糊强度 0～40（逻辑像素，0=关闭），需 `glassOpacity*` <100 且非性能模式、窗口在前台才生效；`glassRefraction` 仍为旧版外观近似，真实折射待 H-1b |
 | `appearanceDefaultsVersion` | 外观默认值迁移标记（旧配置加载时自动重置为原版默认外观） |
 
 ## 已知限制
 
 - 原生桌面版仅支持 Windows x64/x86；Linux/macOS 当前只有 CLI，跨平台桌面 GUI 尚未实现。
-- 液态玻璃目前是半透明底色、染色、乳白磨砂与高光边缘的近似效果，未实现逐像素背景采样模糊/真实折射。
+- 液态玻璃的真模糊（H-1a）已实现；折射样式/折射范围（H-1b）尚未实现，`glassRefraction` 目前仍只影响旧版乳白/染色观感。模糊走 CPU 低分辨率路径，未在 750 Ti 等老显卡实机验证，只保留统一回退。
 - LiteLoader 官方下载源不稳定且较老构建可能缺失；元数据、实例 JSON、依赖与启动参数已接入，但本体 jar 下载依赖可用镜像。
 - Modrinth 安装的必需前置由后端递归自动安装，仅对 `required` 生效；可选/不兼容/已内置依赖只展示提示。
 - 旧 WebView 源码仅存档参考，与新原生功能不同步。

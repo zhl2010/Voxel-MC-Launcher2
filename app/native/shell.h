@@ -333,6 +333,15 @@ class Shell {
     ULONGLONG lastPaintAt_ = 0;   // 上一帧绘制结束时间，算帧间隔
     double frameMs_ = 0;          // 最近一次 Paint 耗时（毫秒）
     double frameIntervalMs_ = 0;  // 最近两次 Paint 的间隔（毫秒）
+    // 液态玻璃真模糊（H-1a）：由 ApplyGlassTheme 按当前设置刷新，Paint 据此决定是否抓取背景
+    int glassBlurPx_ = 0;          // 当前模糊强度 0..40（0=关闭）
+    bool glassTranslucent_ = false; // 方框是否真的能透出背景（透明度 <100%）
+    bool glassBackdropUsed_ = false; // 本帧是否用上了模糊底图（供 F12 诊断叠层显示）
+    double glassBlurMs_ = 0;       // 最近一次背景抓取+模糊+上传耗时（毫秒）
+    bool glassFallbackLogged_ = false; // 回退日志只写一次，避免每帧刷日志
+    bool glassActiveLogged_ = false;   // 本进程首次真正启用真模糊时写一条诊断日志
+    bool glassDiagLogged_ = false;     // --debug 下记录一次玻璃状态判定依据
+    int glassPerfSamples_ = 0;         // --debug 下采样前几帧真实耗时（帧总耗时 / 其中玻璃计算）
 };
 
 }  // namespace voxel::native

@@ -87,6 +87,24 @@ if(WIN32 AND VOXEL_GUI)
     endif()
 endif()
 
+# ---------------------------------------------------------------- 液态玻璃真模糊回归测试（H-1a）
+# 纯 CPU 模糊核心：跨平台、无 GUI 依赖
+add_executable(voxel-glass-blur-test tools/glass_blur_test.cpp)
+target_include_directories(voxel-glass-blur-test PRIVATE app/native)
+if(MSVC)
+    target_compile_options(voxel-glass-blur-test PRIVATE /utf-8 /EHsc)
+endif()
+# Gfx 全链路（离屏抓取 → CPU 模糊 → 上传 → 玻璃填充），仅 Windows 原生目标可用
+if(WIN32 AND VOXEL_GUI)
+    add_executable(voxel-glass-gfx-test tools/glass_gfx_test.cpp app/native/nui.cpp)
+    target_include_directories(voxel-glass-gfx-test PRIVATE app/native)
+    target_link_libraries(voxel-glass-gfx-test PRIVATE d2d1 dwrite windowscodecs ole32 user32 gdi32)
+    if(MSVC)
+        target_compile_options(voxel-glass-gfx-test PRIVATE /utf-8 /EHsc)
+        target_compile_definitions(voxel-glass-gfx-test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
+    endif()
+endif()
+
 # ---------------------------------------------------------------- 命令行启动器
 # 与 GUI 版共用 core/launch，仅终端呈现不同；Windows/macOS/Linux 同源。
 add_executable(voxel-cli

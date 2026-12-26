@@ -32,6 +32,7 @@ Voxel-MC-Launcher2/
 │   └── native/                     ★ Windows 原生界面
 │       ├── nui.{h,cpp}             Gfx：D2D 绘制、图像/图标解码、文字排版与字体缩放、UI 缩放变换、玻璃主题；
 │       │                           Ui：立即模式控件（按钮/输入/下拉/Slider/Tab/Scroll/Skeleton…）
+│       ├── glass_blur.h             H-1a 真模糊 CPU 核心：float 精度三次盒式滤波逼近高斯，供 nui.cpp 与回归测试共用
 │       ├── shell.h / shell.cpp     Shell 状态与数据：版本、加载器、本地内容、账户、皮肤、设置、任务、日志；
 │       │                           Refresh*（带请求去重/过期丢弃）、Launch/Install/Login 等动作、OnEvent/OnGameEvent
 │       ├── shell_ui.cpp            主绘制 Paint、输入/DPI、首页、标题栏/侧栏、下载列表/已安装列表、VersionPanel、DrawScenery
@@ -61,6 +62,8 @@ Voxel-MC-Launcher2/
 ├── tools/
 │   ├── selftest.cpp                核心自测
 │   ├── download_race_test.cpp      下载并发回归测试（本地回环 HTTP；CMake: voxel-download-race-test）
+│   ├── glass_blur_test.cpp         真模糊 CPU 核心回归（对称/能量/强度单调/耗时；CMake: voxel-glass-blur-test）
+│   ├── glass_gfx_test.cpp          Gfx 真模糊全链路离线回归（离屏→模糊→上传→填充→读回像素；CMake: voxel-glass-gfx-test）
 │   └── promo/                      宣传片录制/生成脚本（成片与临时目录忽略）
 ├── legacy/webview/                旧 WebView GUI 存档（旧 main.cpp、app/webview*、app/linux、src、webview2 SDK、gen_assets）
 ├── docs/PROJECT_STRUCTURE.md       本文件
@@ -90,12 +93,13 @@ Win32 消息 → main_native.cpp UiProc（尺寸/DPI/鼠标/键盘/IME/绘制/�
 - `RefreshVersions/RefreshLoaders/RefreshInstalled/RefreshModpacks` 有在途去重与序号防旧响应覆盖；界面高频点击不累积后台任务。
 - `LoaderGetText` 按 URL+代理缓存 10 分钟；首次 `ListLoaders` 并行预取 5 个加载器端点。
 - `Shell::Paint` 每帧同步字体比例（fontScale）、UI 缩放（uiScale，D2D 整体变换，不改窗口大小）与玻璃主题参数；动画时 UI 定时器 33ms，空闲 1s；失焦/系统减少动画/静态壁纸时停帧。
+- 真模糊（H-1a）只在「`glassBlur`>0 + 方框透明度<100% + 非性能模式 + 前台且未最小化」时计算：`Gfx::BeginGlassCapture` 临时把 `DrawScenery` 重定向到 WIC 软件离屏目标（至少 1/6 取样，上限约 480×320），`Gfx::EndGlassCapture` 在 CPU 上做三次盒式高斯近似并上传 D2D 底图；随后主目标照常画清晰背景，`Gfx::Fill` 遇到与 `theme_.panel` 同 RGB 的染色时先画对应区域的模糊底图再叠染色。任何环节失败只回退并写日志一次。F12 的 `GLASS` 行与 `--debug` 日志给出真实耗时。
 
 ### 关键状态（app/native/shell.h）
 
 - 数据：`versions_`、`loaders_`、`content_`、`search_`、`packs_`、`sessions_`、`tasks_`、`logs_`、`settings_`、`account_`、`appInfo_`。
 - 下载/安装：`selectedLoader_`/`selectedLoaderVersion_`、`modVersions_`/`modSelectedVersion_`、`loaderInstallPendingId_`。
-- 外观：配置键见 README；`ApplyGlassTheme` 在默认参数时不改原主题，用户调参后覆盖 panel/side/chrome 等 alpha/色值。
+- 外观：配置键见 README；`ApplyGlassTheme` 在默认参数时不改原主题，用户调参后覆盖 panel/side/chrome 等 alpha/色值，并记录 `glassBlurPx_` / `glassTranslucent_` 供真模糊判定；`glassBackdropUsed_`/`glassBlurMs_`/`glassFallbackLogged_` 供 F12 与诊断日志。
 
 ## 4. 主要命令（app/commands.cpp）
 
@@ -123,7 +127,7 @@ Win32 消息 → main_native.cpp UiProc（尺寸/DPI/鼠标/键盘/IME/绘制/�
 ## 7. 已知技术债 / 后续方向
 
 1. Linux/macOS 原生桌面 GUI 未实现（需要抽象窗口/渲染/输入/字体/图片/对话框层）。
-2. 液态玻璃为半透明+染色+磨砂底色+高光近似，非真实背景像素模糊/折射。
+2. 液态玻璃 H-1a 真模糊已完成；折射（H-1b：强度/样式/范围）尚未实现，目前仍为旧版乳白/染色近似。
 3. LiteLoader 上游下载源不稳定；旧版本 jar 在镜像可能缺失。
 4. 旧 WebView 存档与宣传片脚本仅保留资料价值，可后续评估彻底清理。
 5. Release 发布流水线尚未覆盖新版原生桌面版自动打包与网页下载链接同步。

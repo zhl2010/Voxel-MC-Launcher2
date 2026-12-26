@@ -193,6 +193,18 @@ class Gfx {
     void ImagePart(ID2D1Bitmap* bmp, Rect src, Rect dst);
     bool HasTarget() const { return target_ != nullptr; }
 
+    // ---- 液态玻璃真模糊（H-1a）
+    // 把接下来的绘制（仅背景 DrawScenery）重定向到低分辨率软件离屏目标，不打扰主渲染目标。
+    bool BeginGlassCapture();
+    // 结束离屏绘制，对背景做 CPU 可分离高斯近似模糊（三次盒式滤波），并把结果上传为玻璃底图。
+    // blurPx 为逻辑像素强度（0=关闭，0 也视为不需要底图）；失败返回 false，由调用方回退到原半透明玻璃。
+    bool EndGlassCapture(int blurPx);
+    // 开启/关闭玻璃填充拦截：RGB 与 key 相同的 Fill 先铺模糊底图，再叠加原染色透明度。
+    void EnableGlassBackdrop(float logicalWidth, float logicalHeight, Color tintKey);
+    void DisableGlassBackdrop();
+    bool GlassBackdropActive() const { return glassBackdrop_; }
+    float GlassCaptureScale() const { return captureScaleX_; }
+
     // IME 候选窗定位用：最近一次绘制的输入光标矩形（客户区坐标）
     Rect caret{};
     bool caretVisible = false;
@@ -206,12 +218,25 @@ class Gfx {
     void DrawTextImpl(const std::wstring& s, Rect r, Color c, float size, int align, bool bold,
                       bool wrap, bool mono);
 
+    void DrawGlassBackdrop(Rect r);
+    bool GlassTintMatches(Color c) const;
+
     HWND hwnd_ = nullptr;
     ID2D1Factory* factory_ = nullptr;
-    ID2D1HwndRenderTarget* target_ = nullptr;
+    ID2D1HwndRenderTarget* hwndTarget_ = nullptr;
+    ID2D1RenderTarget* target_ = nullptr;   // 平时 == hwndTarget_；抓取背景时临时指向离屏目标
+    ID2D1RenderTarget* offscreenTarget_ = nullptr;
+    IWICBitmap* captureBitmap_ = nullptr;
+    ID2D1Bitmap* backdrop_ = nullptr;       // 模糊后的背景底图（归主目标所有）
+    float captureScaleX_ = 1.0f, captureScaleY_ = 1.0f;
+    float backdropLogicalW_ = 1.0f, backdropLogicalH_ = 1.0f;
+    bool glassBackdrop_ = false;
+    Color glassTint_{};
+    bool glassTintSet_ = false;
     IDWriteFactory* dwrite_ = nullptr;
     IWICImagingFactory* wic_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
+    ID2D1RenderTarget* brushOwner_ = nullptr;
     float dpi_ = 96.0f;
     unsigned width_ = 0, height_ = 0;
     bool resizePending_ = false;

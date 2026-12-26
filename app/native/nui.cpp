@@ -1,4 +1,5 @@
 #include "nui.h"
+#include "glass_blur.h"
 
 #include <algorithm>
 #include <cmath>
@@ -251,13 +252,30 @@ void Gfx::DiscardTarget() {
         if (kv.second) kv.second->Release();
     }
     images_.clear();
+    if (backdrop_) {
+        backdrop_->Release();
+        backdrop_ = nullptr;
+    }
+    glassBackdrop_ = false;
+    glassTintSet_ = false;
     if (brush_) {
         brush_->Release();
         brush_ = nullptr;
     }
-    if (target_) {
-        target_->Release();
-        target_ = nullptr;
+    brushOwner_ = nullptr;
+    if (offscreenTarget_) {
+        offscreenTarget_->Release();
+        offscreenTarget_ = nullptr;
+    }
+    if (captureBitmap_) {
+        captureBitmap_->Release();
+        captureBitmap_ = nullptr;
+    }
+    if (target_ && target_ != hwndTarget_) target_->Release();
+    target_ = nullptr;
+    if (hwndTarget_) {
+        hwndTarget_->Release();
+        hwndTarget_ = nullptr;
     }
 }
 
@@ -290,7 +308,8 @@ void Gfx::Begin() {
                                          dpi_, dpi_);
         factory_->CreateHwndRenderTarget(
             props, D2D1::HwndRenderTargetProperties(hwnd_, D2D1::SizeU(width_, height_)),
-            &target_);
+            &hwndTarget_);
+        target_ = hwndTarget_;
         if (target_) {
             target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
@@ -300,7 +319,7 @@ void Gfx::Begin() {
         const D2D1_SIZE_U current = target_->GetPixelSize();
         if (current.width == width_ && current.height == height_) {
             resizePending_ = false;
-        } else if (SUCCEEDED(target_->Resize(D2D1::SizeU(width_, height_)))) {
+        } else if (hwndTarget_ && SUCCEEDED(hwndTarget_->Resize(D2D1::SizeU(width_, height_)))) {
             resizePending_ = false;
         } else {
             // 极端情况下（设备刚丢失、尺寸尚未稳定）重建目标，绝不让旧缓冲被拉伸
@@ -328,9 +347,16 @@ bool Gfx::End() {
 
 ID2D1SolidColorBrush* Gfx::Brush(Color c) {
     if (!target_) return nullptr;
-    if (!brush_) {
+    // 画刷与创建它的渲染目标绑定：抓取背景时目标会临时切到离屏目标，必须各自重建
+    if (!brush_ || brushOwner_ != target_) {
+        if (brush_) {
+            brush_->Release();
+            brush_ = nullptr;
+        }
+        brushOwner_ = nullptr;
         if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(c.r, c.g, c.b, c.a), &brush_)))
             return nullptr;
+        brushOwner_ = target_;
     } else {
         brush_->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a));
     }
@@ -339,9 +365,155 @@ ID2D1SolidColorBrush* Gfx::Brush(Color c) {
 
 void Gfx::Fill(Rect r, Color c) {
     if (!target_ || r.w <= 0 || r.h <= 0 || c.a <= 0) return;
+    // 液态玻璃真模糊：玻璃方框先铺上对应区域的模糊背景，再按原颜色/透明度染色，
+    // 文字、图标等后续绘制仍直接画在清晰图层上。
+    if (glassBackdrop_ && GlassTintMatches(c)) DrawGlassBackdrop(r);
     auto* brush = Brush(c);
     if (!brush) return;
     target_->FillRectangle(D2D1::RectF(r.x, r.y, r.Right(), r.Bottom()), brush);
+}
+
+void Gfx::DisableGlassBackdrop() {
+    glassBackdrop_ = false;
+    glassTintSet_ = false;
+}
+
+bool Gfx::GlassTintMatches(Color c) const {
+    if (!glassTintSet_) return false;
+    return std::fabs(c.r - glassTint_.r) < 1e-4f && std::fabs(c.g - glassTint_.g) < 1e-4f &&
+           std::fabs(c.b - glassTint_.b) < 1e-4f;
+}
+
+void Gfx::EnableGlassBackdrop(float logicalWidth, float logicalHeight, Color tintKey) {
+    if (!backdrop_ || logicalWidth <= 0.0f || logicalHeight <= 0.0f) {
+        DisableGlassBackdrop();
+        return;
+    }
+    backdropLogicalW_ = logicalWidth;
+    backdropLogicalH_ = logicalHeight;
+    glassTint_ = tintKey;
+    glassTintSet_ = true;
+    glassBackdrop_ = true;
+}
+
+void Gfx::DrawGlassBackdrop(Rect r) {
+    if (!backdrop_ || !target_) return;
+    // 只裁出方框覆盖的那一块模糊背景，方框外的清晰背景保持不动
+    const float x0 = std::max(r.x, 0.0f);
+    const float y0 = std::max(r.y, 0.0f);
+    const float x1 = std::min(r.Right(), backdropLogicalW_);
+    const float y1 = std::min(r.Bottom(), backdropLogicalH_);
+    if (x1 <= x0 || y1 <= y0) return;
+    const D2D1_SIZE_U bp = backdrop_->GetPixelSize();
+    if (bp.width == 0 || bp.height == 0) return;
+    const float sx = static_cast<float>(bp.width) / backdropLogicalW_;
+    const float sy = static_cast<float>(bp.height) / backdropLogicalH_;
+    const D2D1_RECT_F clipboard = D2D1::RectF(x0, y0, x1, y1);
+    const D2D1_RECT_F source = D2D1::RectF(x0 * sx, y0 * sy, x1 * sx, y1 * sy);
+    target_->PushAxisAlignedClip(clipboard, D2D1_ANTIALIAS_MODE_ALIASED);
+    target_->DrawBitmap(backdrop_, &clipboard, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+    target_->PopAxisAlignedClip();
+}
+
+bool Gfx::BeginGlassCapture() {
+    if (!hwndTarget_ || !wic_ || target_ != hwndTarget_ || offscreenTarget_ || captureBitmap_) return false;
+    if (width_ == 0 || height_ == 0 || dpi_ <= 0.0f) return false;
+    // 低分辨率取样：至少每 6 个物理像素取一个样（1280×800 → 214×134），大窗口再按比例加大降采样倍数，
+    // 把抓取位图限制在约 480×320 以内（软件渲染与 CPU 模糊面积只有全尺寸的 1/36 左右），
+    // 随后双线性放大回全尺寸——模糊本来就是低频信息，低分辨率取样不影响观感，却能稳住帧耗时。
+    int ds = 6;
+    ds = std::max(ds, static_cast<int>((width_ + 479) / 480));
+    ds = std::max(ds, static_cast<int>((height_ + 319) / 320));
+    const UINT bw = std::max(1u, (width_ + ds - 1) / ds);
+    const UINT bh = std::max(1u, (height_ + ds - 1) / ds);
+    captureScaleX_ = static_cast<float>(bw) / static_cast<float>(width_);
+    captureScaleY_ = static_cast<float>(bh) / static_cast<float>(height_);
+    HRESULT hr = wic_->CreateBitmap(bw, bh, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
+                                    &captureBitmap_);
+    if (FAILED(hr) || !captureBitmap_) return false;
+    // 离屏目标与主目标使用同一套逻辑坐标：按缩放比例降低 DPI，使整幅背景恰好落入 bw×bh
+    const D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        dpi_ * captureScaleX_, dpi_ * captureScaleY_, D2D1_RENDER_TARGET_USAGE_NONE,
+        D2D1_FEATURE_LEVEL_DEFAULT);
+    ID2D1RenderTarget* rt = nullptr;
+    hr = factory_->CreateWicBitmapRenderTarget(captureBitmap_, rtProps, &rt);
+    if (FAILED(hr) || !rt) {
+        if (rt) rt->Release();
+        captureBitmap_->Release();
+        captureBitmap_ = nullptr;
+        return false;
+    }
+    offscreenTarget_ = rt;
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+    rt->BeginDraw();
+    rt->SetTransform(D2D1::Matrix3x2F::Scale(uiScale_, uiScale_));
+    target_ = offscreenTarget_;
+    return true;
+}
+
+bool Gfx::EndGlassCapture(int blurPx) {
+    if (!offscreenTarget_ || target_ != offscreenTarget_) return false;
+    const HRESULT endHr = offscreenTarget_->EndDraw();
+    if (brush_ && brushOwner_ == offscreenTarget_) {
+        brush_->Release();
+        brush_ = nullptr;
+        brushOwner_ = nullptr;
+    }
+    offscreenTarget_->Release();
+    offscreenTarget_ = nullptr;
+    target_ = hwndTarget_;
+    bool ok = SUCCEEDED(endHr) && captureBitmap_ != nullptr && hwndTarget_ != nullptr && blurPx > 0;
+    std::vector<unsigned char> pixels;
+    UINT bw = 0, bh = 0;
+    if (ok) {
+        captureBitmap_->GetSize(&bw, &bh);
+        ok = bw > 0 && bh > 0;
+    }
+    IWICBitmapLock* lock = nullptr;
+    if (ok && SUCCEEDED(captureBitmap_->Lock(nullptr, WICBitmapLockRead, &lock)) && lock) {
+        UINT stride = 0, bytes = 0;
+        BYTE* data = nullptr;
+        if (SUCCEEDED(lock->GetStride(&stride)) && SUCCEEDED(lock->GetDataPointer(&bytes, &data)) &&
+            data && stride >= bw * 4 && bytes >= static_cast<UINT64>(stride) * bh) {
+            pixels.resize(static_cast<size_t>(bw) * bh * 4);
+            for (UINT y = 0; y < bh; ++y) {
+                std::memcpy(pixels.data() + static_cast<size_t>(y) * bw * 4,
+                            data + static_cast<size_t>(y) * stride, static_cast<size_t>(bw) * 4);
+            }
+        } else {
+            ok = false;
+        }
+        lock->Release();
+    } else {
+        ok = false;
+    }
+    if (captureBitmap_) {
+        captureBitmap_->Release();
+        captureBitmap_ = nullptr;
+    }
+    if (!ok) {
+        DisableGlassBackdrop();
+        return false;
+    }
+    // 滑杆单位是逻辑像素，换算到低分辨率取样空间后做高斯近似模糊
+    const float sigmaLow = static_cast<float>(blurPx) * captureScaleX_;
+    GaussianBlurRgba(pixels, static_cast<int>(bw), static_cast<int>(bh), sigmaLow);
+    if (backdrop_) {
+        backdrop_->Release();
+        backdrop_ = nullptr;
+    }
+    const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    const HRESULT createHr = hwndTarget_->CreateBitmap(D2D1::SizeU(bw, bh), pixels.data(), bw * 4, props,
+                                                       &backdrop_);
+    if (FAILED(createHr) || !backdrop_) {
+        DisableGlassBackdrop();
+        return false;
+    }
+    return true;
 }
 
 void Gfx::Frame(Rect r, Color c, float width) {
