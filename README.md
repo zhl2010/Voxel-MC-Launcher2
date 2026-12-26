@@ -4,8 +4,6 @@
 
 > 当前主线是「Windows 原生桌面版 + 全平台 CLI」。旧 WebView 界面只作存档保留，不再参与 Windows 构建，详见 [legacy/webview](legacy/webview/README.md)。
 
-**在线介绍页**：<http://192.168.31.185/voxel.html>（由服务器单独维护，不在本仓库内）
-
 ---
 
 ## 目录
@@ -303,7 +301,7 @@ VOXEL\
 - [旧 WebView 存档说明](legacy/webview/README.md)
 - [下载并发回归测试源码](tools/download_race_test.cpp)
 - [真模糊 CPU 回归](tools/glass_blur_test.cpp) / [Gfx 全链路回归](tools/glass_gfx_test.cpp)
-- [GitHub 仓库](https://github.com/zhl2010/Voxel-MC-Launcher2) · [Releases](https://github.com/zhl2010/Voxel-MC-Launcher2/releases) · [在线介绍页](http://192.168.31.185/voxel.html)
+- [GitHub 仓库](https://github.com/zhl2010/Voxel-MC-Launcher2) · [Releases](https://github.com/zhl2010/Voxel-MC-Launcher2/releases)
 
 ---
 
