@@ -1,7 +1,7 @@
 // Windows 传输层：WebView2 ↔ Bridge。
 #pragma once
 
-#include "bridge.h"
+#include "../../../app/bridge.h"
 
 #include <windows.h>
 #include <WebView2.h>

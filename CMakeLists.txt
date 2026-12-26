@@ -93,8 +93,8 @@ endif()
 # ---------------------------------------------------------------- GUI
 if(VOXEL_GUI AND WIN32)
     # Windows 只构建原生界面版（Direct2D + 进程内命令桥，不依赖 WebView2 运行时）。
-    # 旧 WebView2 GUI（voxel-launcher / main.cpp / app/webview* / src/ 前端）的源码仍保留在仓库，
-    # 但已不再作为 Windows 构建目标；需要时请查看 git 历史中的旧 CMake/build.cmd 配置。
+    # 旧 WebView GUI 源码已归档到 legacy/webview/，Windows 不再构建该目标；
+    # Linux 的 legacy WebKitGTK 目标仍可选构建（见下方 legacy/webview/app/linux）。
     add_executable(voxel-launcher-native WIN32
         main_native.cpp
         app/window.cpp
@@ -130,33 +130,34 @@ elseif(VOXEL_GUI AND UNIX AND NOT APPLE)
     set(GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
     set(ASSETS_CPP ${GENERATED_DIR}/assets_data.cpp)
     file(GLOB ASSET_INPUTS
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/src/*
         ${CMAKE_CURRENT_SOURCE_DIR}/assets/*.png)
     add_custom_command(
         OUTPUT ${ASSETS_CPP}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
         COMMAND ${CMAKE_COMMAND}
             "-DOUT=${ASSETS_CPP}"
-            "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/src"
             "-DASSETS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets"
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_assets.cmake
-        DEPENDS ${ASSET_INPUTS} ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_assets.cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/tools/gen_assets.cmake
+        DEPENDS ${ASSET_INPUTS} ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview/tools/gen_assets.cmake
         COMMENT "Generating embedded frontend assets"
         VERBATIM)
 
     add_executable(voxel-launcher
-        app/linux/main_linux.cpp
-        app/linux/window_gtk.cpp
-        app/linux/webview_webkit.cpp
-        app/linux/bridge_gtk.cpp
-        app/linux/dialogs_gtk.cpp
-        app/linux/assets_linux.cpp
+        legacy/webview/app/linux/main_linux.cpp
+        legacy/webview/app/linux/window_gtk.cpp
+        legacy/webview/app/linux/webview_webkit.cpp
+        legacy/webview/app/linux/bridge_gtk.cpp
+        legacy/webview/app/linux/dialogs_gtk.cpp
+        legacy/webview/app/linux/assets_linux.cpp
         app/bridge.cpp
         app/commands.cpp
         ${ASSETS_CPP}
     )
     target_include_directories(voxel-launcher PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview
         ${GENERATED_DIR}
         ${GTK3_INCLUDE_DIRS}
         ${WEBKIT_41_INCLUDE_DIRS}

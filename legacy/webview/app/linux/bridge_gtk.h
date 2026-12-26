@@ -1,7 +1,7 @@
 // Linux 传输层：WebKitGTK ↔ Bridge。
 #pragma once
 
-#include "../bridge.h"
+#include "../../../../app/bridge.h"
 
 #include <webkit2/webkit2.h>
 #if WEBKIT_CHECK_VERSION(2, 40, 0)

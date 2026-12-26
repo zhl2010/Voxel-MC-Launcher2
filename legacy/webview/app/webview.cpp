@@ -1,7 +1,7 @@
 #include "webview.h"
 
 #include "assets.h"
-#include "fs.h"
+#include "../../../core/fs.h"
 
 #include <shlobj.h>
 #include <shlwapi.h>

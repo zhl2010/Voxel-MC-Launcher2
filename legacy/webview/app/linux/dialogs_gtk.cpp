@@ -1,8 +1,8 @@
 #include "dialogs_gtk.h"
 
-#include "../../core/dirs.h"
-#include "../../core/fs.h"
-#include "../../core/util.h"
+#include "../../../../core/dirs.h"
+#include "../../../../core/fs.h"
+#include "../../../../core/util.h"
 
 #include <gtk/gtk.h>
 

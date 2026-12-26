@@ -1,0 +1,128 @@
+# Voxel MC Launcher 2 · 项目结构与模块说明
+
+> 更新于 2026-12-26，对应 `main` @ `bbc272f` 之后的仓库整理。构建产物目录 `build/` 不入库。
+
+## 1. 形态与入口
+
+| 形态 | 入口 | 界面技术 | 平台 |
+| --- | --- | --- | --- |
+| **原生桌面版（主线）** | `main_native.cpp` + `app/native/*` + `resources.rc` | Win32 无边框窗口 + Direct2D / DirectWrite / WIC 自绘 | Windows x64/x86 |
+| **命令行版** | `cli/main.cpp` | 自写终端 UI / 纯参数模式 | Windows、Linux、macOS、Termux |
+| **核心自检** | `tools/selftest.cpp` | 无界面 | 跨平台 |
+| 旧 WebView GUI（存档） | `legacy/webview/` | WebView2（Win）/ WebKit2GTK（Linux）+ 旧 HTML/CSS/JS | 不参与 Windows 构建，未维护 |
+
+所有形态共用 `voxel-core`（`core/`、`net/`、`launch/`、`platform/`）。原生界面和 CLI 不各自实现下载/安装/登录，只调用核心函数或命令表。
+
+## 2. 目录总览
+
+```text
+Voxel-MC-Launcher2/
+├── main_native.cpp                 原生 GUI 入口：WinMain、单实例互斥、崩溃 dump、UiProc 窗口消息、--debug
+├── resources.rc                    图标/内嵌 PNG（ID 101..125）
+├── CMakeLists.txt                  voxel-core / voxel-selftest / voxel-cli / voxel-launcher-native
+├── build-native.cmd                原生桌面版独立构建脚本（当前发布入口）
+├── build-cli.cmd / build-cli.sh    CLI 构建脚本
+├── build-selftest.cmd              自检构建脚本
+├── build.cmd                       兼容入口 → build-native.cmd
+│
+├── app/                            桌面宿主与进程内命令层
+│   ├── commands.{h,cpp}            平台无关命令表（同步 Register / 异步 RegisterAsync）
+│   ├── bridge.{h,cpp}              Bridge 消息分发、Reply 信封、Event emit；异步 worker 上限 32
+│   ├── window.{h,cpp}              无边框窗口基类；WM_GETMINMAXINFO/WM_NCCALCSIZE 等
+│   └── native/                     ★ Windows 原生界面
+│       ├── nui.{h,cpp}             Gfx：D2D 绘制、图像/图标解码、文字排版与字体缩放、UI 缩放变换、玻璃主题；
+│       │                           Ui：立即模式控件（按钮/输入/下拉/Slider/Tab/Scroll/Skeleton…）
+│       ├── shell.h / shell.cpp     Shell 状态与数据：版本、加载器、本地内容、账户、皮肤、设置、任务、日志；
+│       │                           Refresh*（带请求去重/过期丢弃）、Launch/Install/Login 等动作、OnEvent/OnGameEvent
+│       ├── shell_ui.cpp            主绘制 Paint、输入/DPI、首页、标题栏/侧栏、下载列表/已安装列表、VersionPanel、DrawScenery
+│       ├── shell_ui2.cpp           内容/整合包/设置/日志/账户页、DrawModPicker/DrawLoaderVersionPicker/DrawIconPicker、
+│       │                           DrawScenery 像素场景、DrawPlainBackground、ApplyGlassTheme
+│       ├── api.h                   原生 Api::Call：字符串 id、pending 回调映射
+│       ├── local_transport.h       进程内 Transport：Bridge → UI 线程任务队列 / WM_APP 唤醒
+│       └── json_util.h             安全 Json 取值、DebugLog（%TEMP%\voxel-native.log）
+│
+├── core/                           业务核心（无界面）
+│   ├── config.cpp / dirs.cpp       默认配置、加载/迁移/保存、目录解析（便携优先）
+│   ├── versions.cpp                官方清单 + 本地实例列表、InferLoader/InferLoaderVersion/InferBaseVersion
+│   ├── manifest.cpp / auth.cpp     Mojang 清单/资源；离线、微软 OAuth、外置 Yggdrasil 登录
+│   ├── installer.cpp               版本解析/依赖合并、下载安装、FlattenInstance、EnsureInstance、校验修补
+│   ├── loader.cpp                  Fabric/Quilt/Forge/NeoForge/LiteLoader 元数据、版本列表、安装；LoaderGetText 缓存+并行预取
+│   ├── mods.cpp                    Modrinth 搜索/版本(含 dependencies 字段)/安装(递归必需前置)/Modrinth 整合包/本地文件管理
+│   ├── modpack.cpp                 整合包导入、实例创建
+│   ├── skin.cpp / oauth.cpp        皮肤/头像与设备码流程
+│   ├── vmeta.cpp                   每版本 meta（displayName/icon/isolation，sha1 文件名）
+│   ├── crypto*.cpp / fs.h / util.h / proc.* / platform/utf.h
+│
+├── net/                            http.{h,cpp}（WinHTTP / libcurl、连接池、分段下载、Text 缓存调用）+ mirror.h（镜像路由）
+├── launch/                         launch.{h,cpp}：清单解析/参数构建、Java 探测与选择、子进程捕获、日志、会话/取消
+├── platform/                       os.h、process_*.cpp、crypto_openssl.cpp、host.h、utf.h
+├── cli/                            main.cpp / ui.* / term.* / i18n.h：TUI、参数解析、多语言
+├── assets/                         icon.png/ico、logo.svg、skin-steve/alex.png、14 个 vi-*.png 方块图标、5 个加载器图标
+├── tools/
+│   ├── selftest.cpp                核心自测
+│   └── promo/                      宣传片录制/生成脚本（成片与临时目录忽略）
+├── legacy/webview/                旧 WebView GUI 存档（旧 main.cpp、app/webview*、app/linux、src、webview2 SDK、gen_assets）
+├── docs/PROJECT_STRUCTURE.md       本文件
+├── README.md                       面向使用者/贡献者的总览
+└── third_party/nlohmann/json.hpp   单头 JSON 库
+```
+
+## 3. 原生界面调用链
+
+```text
+Win32 消息 → main_native.cpp UiProc（尺寸/DPI/鼠标/键盘/IME/绘制/定时器）
+   → Shell::Mouse/Key/Characters/Ime/Tick
+   → Shell::Paint:
+        gfx_.Begin → ApplyGlassTheme() → DrawScenery()/DrawPlainBackground()
+        → DrawTitlebar + DrawSidebar + 当前 Page（首页/下载/内容/设置/日志/账户）
+        → 图标/版本/Mod 选择弹层 → DrawTasks → DrawToasts → gfx_.End
+   → 控件点击：Shell::Xxx 动作 → api_->Call("cmd", args, callback)
+        → LocalTransport → Bridge::Dispatch
+            ├ 同步命令：直接执行 → SendJson(reply) → Api::OnMessage → 回调
+            └ 异步命令：工作线程 handler → Reply::Ok/Fail → Post 回 UI → SendJson
+   → 事件：Bridge::Emit("game:event") → LocalTransport PostToUi → Shell::OnEvent/OnGameEvent → 更新状态 → Invalidate
+```
+
+### 线程与性能约定
+
+- 网络/安装等耗时操作在 Bridge worker；UI 仅在 Paint/回调更新数据。
+- `RefreshVersions/RefreshLoaders/RefreshInstalled/RefreshModpacks` 有在途去重与序号防旧响应覆盖；界面高频点击不累积后台任务。
+- `LoaderGetText` 按 URL+代理缓存 10 分钟；首次 `ListLoaders` 并行预取 5 个加载器端点。
+- `Shell::Paint` 每帧同步字体比例（fontScale）、UI 缩放（uiScale，D2D 整体变换，不改窗口大小）与玻璃主题参数；动画时 UI 定时器 33ms，空闲 1s；失焦/系统减少动画/静态壁纸时停帧。
+
+### 关键状态（app/native/shell.h）
+
+- 数据：`versions_`、`loaders_`、`content_`、`search_`、`packs_`、`sessions_`、`tasks_`、`logs_`、`settings_`、`account_`、`appInfo_`。
+- 下载/安装：`selectedLoader_`/`selectedLoaderVersion_`、`modVersions_`/`modSelectedVersion_`、`loaderInstallPendingId_`。
+- 外观：配置键见 README；`ApplyGlassTheme` 在默认参数时不改原主题，用户调参后覆盖 panel/side/chrome 等 alpha/色值。
+
+## 4. 主要命令（app/commands.cpp）
+
+- 引导配置：`app_bootstrap/settings_save/game_state/app_info/dialog_*`
+- 版本：`versions_list/versions_install/versions_delete/versions_rename/versions_set_icon/versions_set_isolation/versions_open_folder`
+- 加载器：`loaders_list/loader_versions/loader_install`（同一实例并发安装互斥）
+- 游戏：`game_launch/game_verify/game_cancel/...`
+- 模组内容：`mods_search/mods_versions/mods_install/mods_local_list/mods_remove/mods_set_enabled/mods_open_folder`
+- 整合包：`modpack_list/modpack_import/modpack_select/...`
+- 账户/皮肤：`auth_offline/auth_microsoft/auth_yggdrasil/auth_logout/skin_get/skin_face/...`
+
+## 5. 跨平台现状
+
+- `voxel-core` 在 Windows 用 WinHTTP/bcrypt/Win32 进程，在 Linux/macOS/Termux 用 libcurl/OpenSSL/POSIX；CLI 已有 Linux/macOS/Windows CI（`.github/workflows/cli.yml`）。
+- 原生 GUI 完全依赖 Win32/Direct2D/DirectWrite/WIC，尚无 Linux/macOS 移植。
+- `legacy/webview/` 保留旧 GTK+WebKit Linux 分支源码，仅作历史参考；新原生功能未同步到旧 `src/` 前端。
+
+## 6. 构建与验证要点
+
+- Windows 原生：`build-native.cmd [x64|x86|debug]`；源码清单在脚本中显式列出，新增 .cpp 需同步加入脚本和 CMake。
+- 自检：`build-selftest.cmd` / `voxel-selftest`。
+- CLI：`build-cli.cmd` 或 `bash build-cli.sh`；也可 `cmake -DVOXEL_GUI=OFF`。
+- 修改资源需同步 `resources.rc`（原生嵌入 PNG/ICO 的资源 ID）。
+
+## 7. 已知技术债 / 后续方向
+
+1. Linux/macOS 原生桌面 GUI 未实现（需要抽象窗口/渲染/输入/字体/图片/对话框层）。
+2. 液态玻璃为半透明+染色+磨砂底色+高光近似，非真实背景像素模糊/折射。
+3. LiteLoader 上游下载源不稳定；旧版本 jar 在镜像可能缺失。
+4. 旧 WebView 存档与宣传片脚本仅保留资料价值，可后续评估彻底清理。
+5. Release 发布流水线尚未覆盖新版原生桌面版自动打包与网页下载链接同步。

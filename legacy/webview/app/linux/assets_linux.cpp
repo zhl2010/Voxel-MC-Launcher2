@@ -2,7 +2,7 @@
 
 #include "assets_data.h"
 
-#include "../../core/util.h"
+#include "../../../../core/util.h"
 
 bool EmbeddedAsset(const std::wstring& name, std::vector<unsigned char>& data,
                    std::wstring& mime) {

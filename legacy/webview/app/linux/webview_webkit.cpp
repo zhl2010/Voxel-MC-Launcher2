@@ -2,8 +2,8 @@
 
 #include "../assets.h"
 
-#include "../../core/fs.h"
-#include "../../core/util.h"
+#include "../../../../core/fs.h"
+#include "../../../../core/util.h"
 
 #include <gdk/gdk.h>
 #include <gtk/gtk.h>

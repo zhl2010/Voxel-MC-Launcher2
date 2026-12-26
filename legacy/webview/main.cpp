@@ -16,12 +16,12 @@
 #include <memory>
 #include <string>
 
-#include "app/bridge.h"
+#include "../../app/bridge.h"
 #include "app/bridge_win.h"
-#include "app/commands.h"
+#include "../../app/commands.h"
 #include "app/webview.h"
-#include "app/window.h"
-#include "launch/launch.h"
+#include "../../app/window.h"
+#include "../../launch/launch.h"
 
 #pragma comment(lib, "shell32.lib")
 

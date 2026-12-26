@@ -1,6 +1,6 @@
 #include "bridge_win.h"
 
-#include "../core/util.h"
+#include "../../../core/util.h"
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")

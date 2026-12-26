@@ -1,16 +1,14 @@
 // 前端资源内嵌脚本。
 //
 // 目的是让发布产物成为单个 exe：不再需要 exe 旁边放一个 src/ 目录。
-// 这些资源以 RT_RCDATA 形式编进 PE，运行时由 WebView2 的 WebResourceRequested
-// 从内存直接应答（见 app/webview.cpp）。
-//
-// 资源 ID 与 app/assets.cpp 里的表一一对应，改这里必须同步改那边。
+// 101~104 是旧 WebView 前端的 RT_RCDATA 资源，现指向 legacy/webview/src 存档（原生版不使用）；
+// 105 起是原生版与图标资源：原生版通过 WIC 直接解码下面内嵌的 PNG，改 ID 时同步 app/native。
 #include <windows.h>
 
-101 RCDATA "src\\index.html"
-102 RCDATA "src\\styles.css"
-103 RCDATA "src\\app.js"
-104 RCDATA "src\\voxel-api.js"
+101 RCDATA "legacy\\webview\\src\\index.html"
+102 RCDATA "legacy\\webview\\src\\styles.css"
+103 RCDATA "legacy\\webview\\src\\app.js"
+104 RCDATA "legacy\\webview\\src\\voxel-api.js"
 
 // 应用图标：exe 图标用 ICO（Windows 按尺寸自动挑选），界面里用 PNG。
 // 编号 1 是 ICON 资源的最低 ID，任务栏/资源管理器都认这个。
