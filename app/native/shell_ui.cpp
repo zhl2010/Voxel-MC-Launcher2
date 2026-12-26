@@ -245,6 +245,8 @@ void Shell::Paint() {
     gfx_.caretVisible = false;
     // 先按液态玻璃设置刷新主题色，再绘制背景（壁纸关闭时为纯色/多段渐变+网格）
     ApplyGlassTheme();
+    // 每帧只推进一次壁纸时钟：本帧的离屏模糊底图与主画面共享同一时刻，暂停时冻结
+    AdvanceSceneryClock();
     glassBackdropUsed_ = false;
     glassBlurMs_ = 0;
     gfx_.DisableGlassBackdrop();
@@ -365,15 +367,9 @@ void Shell::Paint() {
     // 有动画在跑就把重绘定时器压到 33ms，停下来回到 1s 省电
     const bool animating = ui_.Animating();
     ui_.EndFrame();
-    // 场景动画：窗口在前台且当前主题壁纸模式为 dynamic 时约 30fps 流畅刷新；失焦/静态/关闭或系统减少动画时停帧省电
-    bool sceneryAnimating = GetForegroundWindow() == hwnd_;
-    if (sceneryAnimating) {
-        const std::string modeKey = theme_.dark ? "wallpaperModeDark" : "wallpaperModeLight";
-        if (JStr(settings_, modeKey.c_str(), "dynamic") != "dynamic") sceneryAnimating = false;
-        BOOL sysAnim = TRUE;
-        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &sysAnim, 0) && !sysAnim) sceneryAnimating = false;
-    }
-    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 33 : (sceneryAnimating ? 33 : 1000);
+    // 场景动画：仅当 AdvanceSceneryClock 判定前台/未最小化/dynamic/允许动画时用 33ms 刷新；
+    // 失焦、最小化、静态/关闭或系统减少动画时只保留 1s 的普通重绘，且绘制使用冻结的时钟。
+    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 33 : (sceneryAnimating_ ? 33 : 1000);
     if (nextTimer != timerMs_) {
         timerMs_ = nextTimer;
         SetTimer(hwnd_, kRepaintTimer, timerMs_, nullptr);
@@ -1586,10 +1582,27 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                         ShowToast(error, true);
                         return;
                     }
+                    // 当前选中可能来自 selectedVersion_，也可能尚未写入而来自 settings.version；两者都按当前实际版本判断
+                    const bool wasCurrent = CurrentVersionId() == versionId;
                     if (installedSelected_ == versionId) installedSelected_.clear();
-                    if (selectedVersion_ == versionId) selectedVersion_.clear();
                     if (contentTarget_ == versionId) contentTarget_.clear();
                     if (renameBuffer_ == versionId) renameBuffer_.clear();
+                    if (loaderInstallPendingId_ == versionId) loaderInstallPendingId_.clear();
+                    if (wasCurrent || selectedVersion_ == versionId || JStr(settings_, "version") == versionId) {
+                        // 先本地移除被删条目并立刻选下一个仍安装的版本：不等网络清单返回，
+                        // 也绝不再把官方远端清单里同 id 的未安装条目（installed=false）当成当前版本。
+                        versions_.erase(std::remove_if(versions_.begin(), versions_.end(),
+                                                       [&](const VersionRow& row) { return row.id == versionId; }),
+                                        versions_.end());
+                        selectedVersion_.clear();
+                        for (const auto& candidate : versions_) {
+                            if (candidate.installed) { selectedVersion_ = candidate.id; break; }
+                        }
+                        SaveSetting("version", selectedVersion_);
+                    }
+                    loaders_.clear();
+                    content_.clear();
+                    Invalidate();
                     // 重新扫描版本清单，立即刷新左侧已安装列表与右侧面板
                     RefreshVersions(true);
                     ShowToast("已删除版本");

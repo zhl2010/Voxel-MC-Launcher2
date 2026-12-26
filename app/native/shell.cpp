@@ -298,13 +298,18 @@ void Shell::Bootstrap() {
 // ------------------------------------------------------------------ 数据加载
 
 void Shell::RefreshVersions(bool force) {
-    // 快速连点按钮/切页时只保留一个在途版本清单请求，避免把后台 worker 占满
-    if (versionsLoading_) return;
+    // 快速连点按钮/切页时只保留一个在途版本清单请求，避免把后台 worker 占满；
+    // 但 force 刷新（安装/删除完成）若撞上在途请求，必须在本轮结束后补刷，否则删除的版本会残留在 versions_。
+    if (versionsLoading_) {
+        if (force) versionsReloadPending_ = true;
+        return;
+    }
     versionsLoading_ = true;
     api_->Call("versions_list", Json{{"force", force}}, [this](bool ok, const Json& data,
                                                               const std::string& error) {
         versionsLoading_ = false;
         if (!ok) {
+            versionsReloadPending_ = false;
             ShowToast("版本清单获取失败：" + error, true);
             return;
         }
@@ -328,7 +333,9 @@ void Shell::RefreshVersions(bool force) {
 
         const std::string wanted = selectedVersion_.empty() ? JStr(settings_, "version")
                                                             : selectedVersion_;
-        if (FindVersion(wanted) == nullptr) {
+        if (wanted.empty() || FindVersion(wanted) == nullptr) {
+            // 当前选择已不存在（典型场景：删除了当前选中的已安装版本）：只回退到仍然安装着的版本。
+            // 官方远端清单里同 id 的条目仍存在但 installed=false，不能拿它充数；一个都没装就保持未选择。
             selectedVersion_.clear();
             for (const auto& row : versions_) {
                 if (row.installed) {
@@ -336,9 +343,12 @@ void Shell::RefreshVersions(bool force) {
                     break;
                 }
             }
-            if (selectedVersion_.empty() && !versions_.empty()) selectedVersion_ = versions_[0].id;
         } else {
             selectedVersion_ = wanted;
+        }
+        // 回退结果同步落盘，避免设置里长期残留已删除的版本 id（否则下次刷新又把它当首选）
+        if (selectedVersion_ != JStr(settings_, "version")) {
+            SaveSetting("version", selectedVersion_);
         }
 
         // 已选中的已安装版本若已不在列表里（比如刚被删除），同步清掉，避免面板继续指向旧行
@@ -349,6 +359,10 @@ void Shell::RefreshVersions(bool force) {
         RefreshLoaders();
         RefreshInstalled();
         Invalidate();
+        if (versionsReloadPending_) {
+            versionsReloadPending_ = false;
+            RefreshVersions(true);
+        }
     });
 }
 

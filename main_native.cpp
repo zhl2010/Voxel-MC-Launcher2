@@ -33,6 +33,10 @@ constexpr wchar_t kMutexName[] = L"VoxelMCLauncher2_Native_SingleInstance";
 WNDPROC g_originalProc = nullptr;
 voxel::native::Shell* g_shell = nullptr;
 voxel::native::LocalTransport* g_transport = nullptr;
+// L-1：系统最大化（Win+↑ / 双击标题栏）不能绕过 1240:800 比例锁。这里用“比例锁定的伪最大化”：
+// 记录还原矩形，铺满目标显示器工作区内的最大等比矩形；再次触发或 SC_RESTORE 时还原。
+bool g_aspectZoomed = false;
+RECT g_aspectZoomRect{};
 
 constexpr UINT_PTR kTickTimer = 1;
 
@@ -105,6 +109,41 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
 
 // 启动器窗口锁定 1240:800 的宽高比：无论拖动边框还是设置里的「显示大小」，窗口都按比例缩放
 constexpr double kLockedAspect = 1240.0 / 800.0;
+RECT g_aspectRestoreRect{};
+
+void ToggleAspectLockedZoom(HWND hwnd) {
+    if (!hwnd) return;
+    if (g_aspectZoomed) {
+        g_aspectZoomed = false;
+        SetWindowPos(hwnd, nullptr, g_aspectRestoreRect.left, g_aspectRestoreRect.top,
+                     g_aspectRestoreRect.right - g_aspectRestoreRect.left,
+                     g_aspectRestoreRect.bottom - g_aspectRestoreRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return;
+    }
+    if (IsIconic(hwnd) || IsZoomed(hwnd)) return;
+    RECT current{};
+    if (!GetWindowRect(hwnd, &current)) return;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const RECT work = mi.rcWork;
+    const int workW = std::max(1L, work.right - work.left);
+    const int workH = std::max(1L, work.bottom - work.top);
+    double w = static_cast<double>(workW);
+    double h = w / kLockedAspect;
+    if (h > static_cast<double>(workH)) {
+        h = static_cast<double>(workH);
+        w = h * kLockedAspect;
+    }
+    const int targetW = std::max(1, static_cast<int>(std::lround(w)));
+    const int targetH = std::max(1, static_cast<int>(std::lround(h)));
+    RECT target{work.left + (workW - targetW) / 2, work.top + (workH - targetH) / 2,
+                work.left + (workW - targetW) / 2 + targetW, work.top + (workH - targetH) / 2 + targetH};
+    g_aspectRestoreRect = current;
+    g_aspectZoomRect = target;
+    g_aspectZoomed = true;
+    SetWindowPos(hwnd, nullptr, target.left, target.top, targetW, targetH, SWP_NOZORDER | SWP_NOACTIVATE);
+}
 
 LRESULT CALLBACK UiProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
@@ -153,6 +192,22 @@ LRESULT CALLBACK UiProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
             if (topEdge) rc->top = rc->bottom - targetH; else rc->bottom = rc->top + targetH;
             return TRUE;
         }
+        case WM_ACTIVATE:
+            // 失焦/重新获得焦点立即同步壁纸时钟并重绘，不等下一次定时器；最小化时 WM_PAINT 可能被系统抑制
+            if (g_shell) g_shell->OnWindowActivationChanged();
+            break;
+        case WM_SYSCOMMAND: {
+            const UINT command = static_cast<UINT>(wparam) & 0xFFF0u;
+            if (command == SC_MAXIMIZE) {
+                ToggleAspectLockedZoom(hwnd);
+                return 0;
+            }
+            if (command == SC_RESTORE && g_aspectZoomed) {
+                ToggleAspectLockedZoom(hwnd);
+                return 0;
+            }
+            break;
+        }
         case WM_PAINT:
             if (g_shell) {
                 try {
@@ -173,6 +228,19 @@ LRESULT CALLBACK UiProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
         case WM_SIZE:
             if (g_shell && wparam != SIZE_MINIMIZED) {
                 g_shell->Resize(LOWORD(lparam), HIWORD(lparam));
+            }
+            if (g_shell && (wparam == SIZE_MINIMIZED || wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED)) {
+                // 最小化不重绘也要冻结时钟；还原首帧从当前时刻继续，不补算最小化期间的时长
+                g_shell->OnWindowActivationChanged();
+            }
+            if (g_aspectZoomed && wparam != SIZE_MINIMIZED) {
+                // 用户拖动边框、切换全屏或程序缩放改变了伪最大化尺寸 → 退出伪最大化状态
+                RECT now{};
+                if (GetWindowRect(hwnd, &now) &&
+                    (now.left != g_aspectZoomRect.left || now.top != g_aspectZoomRect.top ||
+                     now.right != g_aspectZoomRect.right || now.bottom != g_aspectZoomRect.bottom)) {
+                    g_aspectZoomed = false;
+                }
             }
             break;
         case WM_DPICHANGED: {

@@ -122,6 +122,7 @@ class Shell {
     void Ime(UINT message, WPARAM wparam, LPARAM lparam);
     void Tick();
     void Invalidate();
+    void OnWindowActivationChanged();  // 失焦/恢复/最小化/还原时立即同步壁纸时钟并重绘
 
     // 诊断模式：启动时由宿主设置（--debug）。界面角落显示 DEBUG 胶囊，F12 开关调试叠层。
     void SetDebugMode(bool enabled);
@@ -172,6 +173,7 @@ class Shell {
     void AddLog(const std::string& level, const std::string& message);
 
     // ---- 绘制
+    void AdvanceSceneryClock();  // 仅在前台/未最小化/允许动画时推进壁纸时钟；暂停时冻结而非跳帧
     void DrawScenery();
     void DrawPlainBackground();  // 关闭壁纸时的纯色/多段渐变背景（跟随强调色或手动色标）
     void ApplyGlassTheme();      // 按液态玻璃设置刷新主题面板的透明度/染色/描边高光  // Horizon 风格像素日落背景（渐变天空/落日/云/山脊/萤火虫）
@@ -318,6 +320,7 @@ class Shell {
     bool toastError_ = false;
     ULONGLONG toastAt_ = 0;
     bool versionsLoading_ = false;
+    bool versionsReloadPending_ = false;  // 版本清单在途时又收到强制刷新（如删除当前版本），本轮结束后补刷一次
     bool modpacksLoading_ = false;
     std::string installedInFlightKey_;   // 同一个 版本+类型 的本地内容请求仍在执行时不重复发起
     unsigned installedRequest_ = 0;
@@ -342,6 +345,15 @@ class Shell {
     bool glassActiveLogged_ = false;   // 本进程首次真正启用真模糊时写一条诊断日志
     bool glassDiagLogged_ = false;     // --debug 下记录一次玻璃状态判定依据
     int glassPerfSamples_ = 0;         // --debug 下采样前几帧真实耗时（帧总耗时 / 其中玻璃计算）
+    // 壁纸动画时钟（M-2）：只累计真正允许动画的帧间隔，暂停时冻结而不是继续读系统时间
+    unsigned long long sceneryTimeMs_ = 0;
+    ULONGLONG sceneryLastTick_ = 0;
+    bool sceneryClockRunning_ = false;
+    bool sceneryAnimating_ = false;
+    // 设置页 HSV 滑杆原始状态（M-3）：S=0 或 V=0 时 RGB 无法表示色相，保留用户拖过的 H/S/V
+    float bgHsvH_ = 0.0f, bgHsvS_ = 0.0f, bgHsvV_ = 0.0f;
+    std::string bgHsvHex_;
+    bool bgHsvValid_ = false;
 };
 
 }  // namespace voxel::native
