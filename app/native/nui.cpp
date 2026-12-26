@@ -630,8 +630,12 @@ float Gfx::MeasureWrapped8(const std::string& s, float width, float size, bool m
     size = std::clamp(size * fontScale_, 4.0f, 160.0f);
     IDWriteTextFormat* format = Format(size, 0, false, mono, true);
     if (!format) return 0;
+    // s 是 UTF-8 字节串，而 CreateTextLayout 的 stringLength 必须是 UTF-16 code unit 数。
+    // 之前误传 s.size()：含中文/emoji 时字节数大于宽字符数，DWrite 会越界读取临时宽串末尾，
+    // 把随机内存当成文字参与折行，量出的行高每帧都可能变化，日志页整屏文字因此上下抽搐。
+    const std::wstring wide = Widen(s);
     IDWriteTextLayout* layout = nullptr;
-    if (FAILED(dwrite_->CreateTextLayout(Widen(s).c_str(), static_cast<UINT32>(s.size()), format,
+    if (FAILED(dwrite_->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), format,
                                          width, 4096.0f, &layout)) ||
         !layout) {
         return 0;
