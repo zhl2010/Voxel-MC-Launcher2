@@ -590,6 +590,11 @@ void Shell::SelectVersion(const std::string& id) {
 }
 
 void Shell::Launch() {
+    if (!loaderInstallPendingId_.empty()) {
+        ShowToast("正在安装加载器 " + loaderInstallPendingId_ + "，请稍候再试", true);
+        return;
+    }
+
     if (!booted_) return;
     if (!account_.is_object() || account_.empty()) {
         ShowToast("请先登录账户", true);
@@ -630,6 +635,11 @@ void Shell::Launch() {
 }
 
 void Shell::InstallSelected() {
+        if (!loaderInstallPendingId_.empty()) {
+        ShowToast("正在安装加载器 " + loaderInstallPendingId_ + "，请稍候再试", true);
+        return;
+    }
+
     const VersionRow* row = CurrentVersion();
     if (!row) return;
     dismissedTaskIds_.erase("install:" + row->id);
@@ -647,6 +657,11 @@ void Shell::InstallSelected() {
 }
 
 void Shell::VerifySelected() {
+        if (!loaderInstallPendingId_.empty()) {
+        ShowToast("正在安装加载器 " + loaderInstallPendingId_ + "，请稍候再试", true);
+        return;
+    }
+
     const VersionRow* row = CurrentVersion();
     if (!row) return;
     VerifyVersion(row->id);
@@ -1039,6 +1054,7 @@ void Shell::UpdateTask(const Json& data) {
     std::string detail;
     if (stage == "download") {
         detail = fileName.empty() ? "下载中" : fileName;
+        if (JBool(data, "waitingForSharedFile", false)) detail = "等待同一文件下载完成…";
         const long long total = JInt(data, "totalBytes");
         if (total > 0) detail += "  " + FormatBytes(JInt(data, "downloadedBytes")) + " / " +
                                  FormatBytes(total);

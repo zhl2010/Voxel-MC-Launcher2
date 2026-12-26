@@ -60,6 +60,7 @@ Voxel-MC-Launcher2/
 ├── assets/                         icon.png/ico、logo.svg、skin-steve/alex.png、14 个 vi-*.png 方块图标、5 个加载器图标
 ├── tools/
 │   ├── selftest.cpp                核心自测
+│   ├── download_race_test.cpp      下载并发回归测试（本地回环 HTTP；CMake: voxel-download-race-test）
 │   └── promo/                      宣传片录制/生成脚本（成片与临时目录忽略）
 ├── legacy/webview/                旧 WebView GUI 存档（旧 main.cpp、app/webview*、app/linux、src、webview2 SDK、gen_assets）
 ├── docs/PROJECT_STRUCTURE.md       本文件

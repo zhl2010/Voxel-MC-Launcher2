@@ -48,7 +48,8 @@ std::wstring LowerKey(const std::wstring& text) {
 //
 // 这里按「路径 + 大小 + 最后修改时间」做 key 缓存校验结果：文件没动过就不再重算。
 // 文件被改写后 mtime/size 必然变化，缓存自动失效，不会漏检。
-std::mutex g_hashCacheMutex;
+std::mutex g_hashCacheMutex;      // 保护内存表 g_hashCache
+std::mutex g_hashCacheDiskMutex;  // 串行化首次加载与落盘，避免多线程同时读写/覆盖记录文件
 std::unordered_map<std::wstring, std::pair<uint64_t, uint64_t>> g_hashCache;  // path -> (stamp, ok)
 bool g_hashCacheLoaded = false;
 std::wstring g_hashCacheFile;
@@ -60,29 +61,41 @@ std::wstring HashCachePath(const std::wstring& gameDir) {
 
 // 首次使用时从磁盘载入缓存，后续 BuildPlan 直接命中，不必重算 SHA-1。
 void LoadHashCacheOnce(const std::wstring& gameDir) {
+    std::lock_guard<std::mutex> diskLock(g_hashCacheDiskMutex);
     if (g_hashCacheLoaded) return;
-    g_hashCacheLoaded = true;
     g_hashCacheFile = HashCachePath(gameDir);
 
+    std::unordered_map<std::wstring, std::pair<uint64_t, uint64_t>> loaded;
     nlohmann::json doc = nlohmann::json::parse(fs::ReadText(g_hashCacheFile), nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) return;
-    for (auto it = doc.begin(); it != doc.end(); ++it) {
-        if (!it.value().is_array() || it.value().size() != 2) continue;
-        const uint64_t stamp = it.value().at(0).get<uint64_t>();
-        const uint64_t okv = it.value().at(1).get<uint64_t>();
-        g_hashCache[LowerKey(Utf8ToWide(it.key()))] = {stamp, okv};
+    if (!doc.is_discarded() && doc.is_object()) {
+        for (auto it = doc.begin(); it != doc.end(); ++it) {
+            if (!it.value().is_array() || it.value().size() != 2) continue;
+            const uint64_t stamp = it.value().at(0).get<uint64_t>();
+            const uint64_t okv = it.value().at(1).get<uint64_t>();
+            loaded[LowerKey(Utf8ToWide(it.key()))] = {stamp, okv};
+        }
     }
+    {
+        std::lock_guard<std::mutex> dataLock(g_hashCacheMutex);
+        g_hashCache.swap(loaded);
+    }
+    g_hashCacheLoaded = true;
 }
 
 // 把内存缓存写回磁盘。失败不影响功能，只是下次要重算。
 void SaveHashCache() {
+    // 先锁磁盘再锁内存，和 LoadHashCacheOnce 保持同一顺序；只写自己的 .tmp 文件并原子替换。
+    std::lock_guard<std::mutex> diskLock(g_hashCacheDiskMutex);
     if (g_hashCacheFile.empty()) return;
     nlohmann::json doc = nlohmann::json::object();
-    std::lock_guard<std::mutex> lock(g_hashCacheMutex);
-    for (const auto& entry : g_hashCache) {
-        doc[WideToUtf8(entry.first)] = nlohmann::json::array({entry.second.first, entry.second.second});
+    {
+        std::lock_guard<std::mutex> lock(g_hashCacheMutex);
+        for (const auto& entry : g_hashCache) {
+            doc[WideToUtf8(entry.first)] = nlohmann::json::array({entry.second.first, entry.second.second});
+        }
     }
-    fs::WriteTextAtomic(g_hashCacheFile, doc.dump());
+    const std::string text = doc.dump();
+    fs::WriteTextAtomic(g_hashCacheFile, text);
 }
 
 uint64_t FileStamp(const std::wstring& path, uint64_t size) {
@@ -844,6 +857,7 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
     struct Shared {
         std::atomic<size_t> next{0};
         std::atomic<uint64_t> bytes{0};
+        std::atomic<int> waiting{0};
         std::atomic<int> done{0};
         std::atomic<bool> failed{false};
         std::mutex errorMutex;
@@ -880,7 +894,12 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
                     localError.clear();
                     ok = net::GetFile(
                         item.url, item.dest, settings, &localError,
-                        [&shared](uint64_t bytes) { shared.bytes.fetch_add(bytes); }, cancel);
+                        [&shared](uint64_t bytes) {
+                            if (bytes == UINT64_MAX) { shared.waiting.fetch_add(1); return; }
+                            if (bytes == UINT64_MAX - 1) { shared.waiting.fetch_sub(1); return; }
+                            shared.bytes.fetch_add(bytes);
+                        },
+                        cancel, /*reportWaiting=*/true);
                     if (!ok && attempt < 2) platform::SleepMs(150 * (attempt + 1));
                 }
                 if (!ok) {
@@ -923,6 +942,7 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
                     : percentEnd;
             progress(nlohmann::json{
                 {"stage", "download"},
+                {"waitingForSharedFile", shared.waiting.load() > 0},
                 {"percent", percent},
                 {"typeLabel", dominantType},
                 {"downloadedBytes", bytes},
@@ -976,6 +996,9 @@ bool DownloadPlan(const VersionPlan& plan, const nlohmann::json& settings,
 bool ExtractNatives(const VersionPlan& plan, const std::wstring& gameDir, const std::string& id,
                     std::vector<std::wstring>* notes, std::atomic<bool>* cancel) {
     if (plan.nativeJars.empty()) return true;
+    // 多个任务可能同时给同一版本补运行库；解压/覆盖 dll 与写 .done 标记必须串行，避免写坏或误删。
+    static std::mutex nativesExtractMutex;
+    std::lock_guard<std::mutex> extractLock(nativesExtractMutex);
 
     const std::wstring nativesDir = NativesDir(gameDir, id);
     if (!fs::EnsureDir(nativesDir)) {

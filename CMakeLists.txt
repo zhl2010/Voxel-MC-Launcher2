@@ -78,6 +78,15 @@ endif()
 add_executable(voxel-selftest tools/selftest.cpp)
 target_link_libraries(voxel-selftest PRIVATE voxel-core)
 
+# ---------------------------------------------------------------- 下载并发回归测试（Windows 本地回环 HTTP）
+if(WIN32 AND VOXEL_GUI)
+    add_executable(voxel-download-race-test tools/download_race_test.cpp)
+    target_link_libraries(voxel-download-race-test PRIVATE voxel-core ws2_32)
+    if(MSVC)
+        target_compile_options(voxel-download-race-test PRIVATE /utf-8 /EHsc)
+    endif()
+endif()
+
 # ---------------------------------------------------------------- 命令行启动器
 # 与 GUI 版共用 core/launch，仅终端呈现不同；Windows/macOS/Linux 同源。
 add_executable(voxel-cli

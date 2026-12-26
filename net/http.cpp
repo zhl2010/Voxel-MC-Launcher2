@@ -6,8 +6,10 @@
 #include "../core/util.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -727,11 +729,195 @@ bool GetText(const std::wstring& url, const nlohmann::json& settings, std::strin
     return false;
 }
 
+// ---------------------------------------------------------------- 并发下载协调
+namespace {
+
+// 进度哨兵：onChunk 收到这两个值表示「开始/结束等待同一目标文件」，不是新增字节数。
+constexpr uint64_t kChunkWaiting = UINT64_MAX;
+constexpr uint64_t kChunkWaitDone = UINT64_MAX - 1;
+
+std::atomic<uint64_t> g_partSerial{0};
+
+// 每次下载独占一个临时文件，绝不与其他线程/任务共用，避免互相覆盖或误删。
+std::wstring UniquePartPath(const std::wstring& dest) {
+    const uint64_t serial = g_partSerial.fetch_add(1) + 1;
+    const size_t threadHash = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    return dest + L".part-" + std::to_wstring(serial) + L"-" + std::to_wstring(threadHash);
+}
+
+// 把下完的临时文件换成正式文件：被杀毒软件等短暂占用时最多重试 3 次；
+// 失败时把系统原因和错误码一并返回，便于用户和日志定位。
+bool CommitDownloadedFile(const std::wstring& from, const std::wstring& dest,
+                          std::wstring* error) {
+    constexpr int kRetries = 3;
+    std::wstring reason;
+    unsigned long code = 0;
+    for (int attempt = 0; attempt <= kRetries; ++attempt) {
+        if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(80 * attempt));
+#ifdef _WIN32
+        if (MoveFileExW(from.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            if (error) error->clear();
+            return true;
+        }
+        code = static_cast<unsigned long>(GetLastError());
+        switch (code) {
+            case ERROR_ACCESS_DENIED: reason = L"没有权限或目标被占用"; break;
+            case ERROR_SHARING_VIOLATION: reason = L"文件正被其他程序占用"; break;
+            case ERROR_DISK_FULL: reason = L"磁盘空间不足"; break;
+            case ERROR_PATH_NOT_FOUND:
+            case ERROR_FILE_NOT_FOUND: reason = L"目标文件夹不存在"; break;
+            case ERROR_ALREADY_EXISTS: reason = L"同名文件已存在且无法覆盖"; break;
+            default: reason = L"系统保存失败"; break;
+        }
+#else
+        std::error_code ec;
+        std::filesystem::rename(fs::ToPath(from), fs::ToPath(dest), ec);
+        if (!ec) {
+            if (error) error->clear();
+            return true;
+        }
+        code = static_cast<unsigned long>(ec.value());
+        reason = L"系统保存失败";
+#endif
+    }
+    if (error) {
+        *error = L"无法保存文件 " + dest + L"（" + reason + L"，错误码 " +
+                 std::to_wstring(code) + L"）";
+    }
+    return false;
+}
+
+struct DownloadGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    bool started = false;
+    bool success = false;
+    std::chrono::steady_clock::time_point completedAt{};
+    std::wstring error;
+};
+
+std::mutex g_downloadGatesMutex;
+std::map<std::wstring, std::shared_ptr<DownloadGate>> g_downloadGates;
+
+// 同一目标路径的单飞协调：第一个任务真正下载；同时来的其他任务等待并复用成功结果。
+// 负责人失败/取消时，等待者中的第一个接手重新下载（每个等待者只重试一次）。
+bool CoordinateDownload(
+    const std::wstring& dest, std::wstring* error,
+    const std::function<void(uint64_t)>& onChunk, bool reportWaiting,
+    const std::atomic<bool>* cancel,
+    const std::function<bool(const std::wstring&, std::wstring*)>& operation) {
+    const std::wstring key = Lower(dest);
+    bool retriedAfterFailure = false;
+    bool announcedWaiting = false;
+    auto announceDone = [&]() {
+        if (announcedWaiting && reportWaiting && onChunk) onChunk(kChunkWaitDone);
+        announcedWaiting = false;
+    };
+    for (;;) {
+        if (cancel && cancel->load()) {
+            announceDone();
+            if (error) *error = L"已取消";
+            return false;
+        }
+        std::shared_ptr<DownloadGate> gate;
+        {
+            std::lock_guard<std::mutex> lock(g_downloadGatesMutex);
+            // 清掉已经完成超过 2 秒的旧记录；2 秒内刚完成的成功结果仍可被晚到一点的任务复用，
+            // 避免「负责人刚下完并删记录，另一个几乎同时启动的任务又重复下载」。
+            const auto now = std::chrono::steady_clock::now();
+            for (auto it = g_downloadGates.begin(); it != g_downloadGates.end();) {
+                const auto& g = it->second;
+                if (g->done && g->success && now - g->completedAt > std::chrono::seconds(2)) it = g_downloadGates.erase(it);
+                else ++it;
+            }
+            auto it = g_downloadGates.find(key);
+            if (it == g_downloadGates.end()) {
+                gate = std::make_shared<DownloadGate>();
+                g_downloadGates[key] = gate;
+            } else {
+                gate = it->second;
+            }
+        }
+        // 先判断这个 gate 是不是已完成（可能是刚刚失败的旧负责人）
+        {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            if (gate->done) {
+                if (gate->success) {
+                    announceDone();
+                    if (error) error->clear();
+                    return true;
+                }
+                if (!retriedAfterFailure) {
+                    retriedAfterFailure = true;
+                    continue;
+                }
+                announceDone();
+                if (error) *error = gate->error;
+                return false;
+            }
+        }
+        // 判断自己是否是这个 gate 的负责人：重新加全局锁确认身份，用 gate.done 标记角色不可靠，
+        // 因此创建者直接持有 owner 标志。
+        bool owner = false;
+        {
+            std::lock_guard<std::mutex> lock(g_downloadGatesMutex);
+            auto it = g_downloadGates.find(key);
+            owner = (it != g_downloadGates.end() && it->second == gate && !gate->started);
+            if (owner) gate->started = true;
+        }
+        if (!owner) {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            if (!gate->done) {
+                if (reportWaiting && onChunk && !announcedWaiting) {
+                    onChunk(kChunkWaiting);
+                    announcedWaiting = true;
+                }
+                gate->cv.wait(lock);
+            }
+            continue;
+        }
+        // 负责人：释放全部锁后执行真正的下载
+        announceDone();
+        std::wstring localError;
+        bool ok = false;
+        try {
+            ok = operation(dest, &localError);
+        } catch (const std::exception&) {
+            localError = L"下载过程出现未知错误";
+        } catch (...) {
+            localError = L"下载过程出现未知错误";
+        }
+        if (!ok && cancel && cancel->load()) localError = L"已取消";
+        // 成功记录留在表中 2 秒供并发晚到者复用；失败/取消立即移除，让等待者接手重下。
+        // 统一加锁顺序：先全局表锁，再单个 gate 锁；清理逻辑在全局锁下读完成状态，避免数据竞争。
+        {
+            std::lock_guard<std::mutex> globalLock(g_downloadGatesMutex);
+            {
+                std::lock_guard<std::mutex> gateLock(gate->mutex);
+                gate->done = true;
+                gate->success = ok;
+                gate->error = localError;
+                gate->completedAt = std::chrono::steady_clock::now();
+            }
+            if (!ok) {
+                auto it = g_downloadGates.find(key);
+                if (it != g_downloadGates.end() && it->second == gate) g_downloadGates.erase(it);
+            }
+        }
+        gate->cv.notify_all();
+        if (error) *error = localError;
+        return ok;
+    }
+}
+
+}  // namespace
+
 bool GetFileOnce(const std::wstring& url, const std::wstring& dest, const std::string& proxy,
                  std::wstring* error, const std::function<void(uint64_t)>& onChunk,
                  const std::atomic<bool>* cancel) {
     fs::EnsureDir(fs::ParentDir(dest));
-    const std::wstring part = dest + L".part";
+    const std::wstring part = UniquePartPath(dest);
     std::ofstream out(fs::ToPath(part), std::ios::binary | std::ios::trunc);
     if (!out) {
         if (error) *error = L"无法写入 " + part;
@@ -744,17 +930,16 @@ bool GetFileOnce(const std::wstring& url, const std::wstring& dest, const std::s
         return false;
     }
     // 下载完整后才替换目标，半个文件不会被下次启动当成"已存在"而跳过
-    if (!fs::MoveFile(part, dest, true)) {
-        if (error) *error = L"无法保存文件 " + dest;
+    if (!CommitDownloadedFile(part, dest, error)) {
         fs::DeleteTree(part);
         return false;
     }
     return true;
 }
 
-bool GetFile(const std::wstring& url, const std::wstring& dest, const nlohmann::json& settings,
-             std::wstring* error, const std::function<void(uint64_t)>& onChunk,
-             const std::atomic<bool>* cancel) {
+static bool GetFileDirect(const std::wstring& url, const std::wstring& dest, const nlohmann::json& settings,
+                          std::wstring* error, const std::function<void(uint64_t)>& onChunk,
+                          const std::atomic<bool>* cancel) {
     const std::string proxy = settings.value("proxyUrl", std::string());
     const std::vector<std::wstring> candidates = Candidates(url, settings);
     std::wstring lastError;
@@ -784,10 +969,10 @@ bool GetFile(const std::wstring& url, const std::wstring& dest, const nlohmann::
     return false;
 }
 
-bool GetFileParallel(const std::wstring& url, const std::wstring& dest,
-                     const nlohmann::json& settings, std::wstring* error,
-                     const std::function<void(uint64_t)>& onChunk,
-                     const std::atomic<bool>* cancel) {
+static bool GetFileParallelDirect(const std::wstring& url, const std::wstring& dest,
+                                  const nlohmann::json& settings, std::wstring* error,
+                                  const std::function<void(uint64_t)>& onChunk,
+                                  const std::atomic<bool>* cancel) {
     const std::string proxy = settings.value("proxyUrl", std::string());
 
     // 先用 1 字节的 Range 请求探出总长度；服务器不支持 Range 或文件太小就退回单连接。
@@ -806,11 +991,11 @@ bool GetFileParallel(const std::wstring& url, const std::wstring& dest,
     }
 
     if (target.empty() || total < kParallelMinBytes) {
-        return GetFile(url, dest, settings, error, onChunk, cancel);
+        return GetFileDirect(url, dest, settings, error, onChunk, cancel);
     }
 
     fs::EnsureDir(fs::ParentDir(dest));
-    const std::wstring part = dest + L".part";
+    const std::wstring part = UniquePartPath(dest);
 
     // 按「每段目标 2MB」动态算段数；2~3MB 的模组包切成 8 段纯属亏本买卖。
     int segmentCount = 1;
@@ -885,12 +1070,30 @@ bool GetFileParallel(const std::wstring& url, const std::wstring& dest,
         }
         return false;
     }
-    if (!fs::MoveFile(part, dest, true)) {
-        if (error) *error = L"无法保存文件 " + dest;
+    if (!CommitDownloadedFile(part, dest, error)) {
         fs::DeleteTree(part);
         return false;
     }
     return true;
+}
+
+bool GetFile(const std::wstring& url, const std::wstring& dest, const nlohmann::json& settings,
+             std::wstring* error, const std::function<void(uint64_t)>& onChunk,
+             const std::atomic<bool>* cancel, bool reportWaiting) {
+    return CoordinateDownload(dest, error, onChunk, reportWaiting, cancel,
+        [&](const std::wstring& target, std::wstring* localError) {
+            return GetFileDirect(url, target, settings, localError, onChunk, cancel);
+        });
+}
+
+bool GetFileParallel(const std::wstring& url, const std::wstring& dest,
+                     const nlohmann::json& settings, std::wstring* error,
+                     const std::function<void(uint64_t)>& onChunk,
+                     const std::atomic<bool>* cancel, bool reportWaiting) {
+    return CoordinateDownload(dest, error, onChunk, reportWaiting, cancel,
+        [&](const std::wstring& target, std::wstring* localError) {
+            return GetFileParallelDirect(url, target, settings, localError, onChunk, cancel);
+        });
 }
 
 }  // namespace voxel::net
