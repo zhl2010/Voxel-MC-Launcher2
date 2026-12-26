@@ -1,156 +1,310 @@
 # Voxel MC Launcher 2
 
-C++20 编写的 Minecraft Java 版启动器：Windows 上使用自绘 **Direct2D / DirectWrite 原生界面**，并内置跨平台命令行版。核心、下载、登录、启动逻辑由桌面版与 CLI 共用。
+一个用 **C++20** 编写的 Minecraft: Java Edition 启动器。Windows 桌面版采用自绘的 **Direct2D / DirectWrite 原生界面**，同时提供跨平台的 **voxel-cli** 命令行版本；版本安装、下载校验、加载器、账户、模组内容与启动逻辑由两者共用。
 
-> 当前主线：**Windows 原生桌面版 + 全平台 CLI**。旧 WebView GUI 已停止 Windows 构建，源码归档在 [legacy/webview/](legacy/webview/README.md)。
+> 当前主线是「Windows 原生桌面版 + 全平台 CLI」。旧 WebView 界面只作存档保留，不再参与 Windows 构建，详见 [legacy/webview](legacy/webview/README.md)。
+
+**在线介绍页**：<http://192.168.31.185/voxel.html>（由服务器单独维护，不在本仓库内）
+
+---
 
 ## 目录
 
-- [下载与发布](#下载与发布)
-- [功能概览](#功能概览)
-- [从源码构建](#从源码构建)
+- [为什么用它](#为什么用它)
+- [功能详解](#功能详解)
+  - [原生桌面版](#原生桌面版)
+  - [壁纸与液态玻璃](#壁纸与液态玻璃)
+  - [命令行版 voxel-cli](#命令行版-voxel-cli)
+- [获取与构建](#获取与构建)
+- [测试与诊断](#测试与诊断)
 - [项目结构](#项目结构)
 - [数据目录与配置](#数据目录与配置)
-- [已知限制](#已知限制)
+- [设计约定与已知限制](#设计约定与已知限制)
+- [延伸阅读](#延伸阅读)
 
-## 下载与发布
+---
 
-- GitHub Releases：<https://github.com/zhl2010/Voxel-MC-Launcher2/releases>
-- 线上介绍页：`http://192.168.31.185/voxel.html`（由服务器维护，不在本仓库内）
+## 为什么用它
 
-Releases 中已有跨平台 CLI（Windows x64/x86、Linux x64/x86/arm64、macOS arm64）。
+- **原生桌面体验**：单文件 exe，界面不依赖 WebView2 或浏览器内核；标题栏、侧栏、下载列表、设置页全部用 Direct2D 绘制。
+- **便携优先**：配置、账户、皮肤、版本元数据都放在 exe 同级的 `VOXEL\`；游戏文件在同级 `.minecraft\`，整个目录拷走即可迁移。
+- **下载可靠**：同一目标路径并发下载会合并为一次真实下载，等待者复用结果；失败能自动接手，保存冲突会重试并说明原因。
+- **内容与加载器齐全**：Vanilla、Fabric、Quilt、Forge、NeoForge、LiteLoader；支持 Modrinth 模组、资源包、光影包与整合包版本选择和依赖确认。
+- **外观不再只是“调透明度”**：像素晨曦/黄昏/夜晚/雨天动态场景、三色标渐变背景，以及 **H-1a 真实背景模糊** 的液态玻璃方框；所有耗性能效果默认关闭。
+- **桌面与终端同源**：同一套核心既服务原生 GUI，也服务支持 Windows、Linux、macOS、Android Termux 的 voxel-cli。
 
-Windows 最新原生桌面版请使用 `build-native.cmd` 从本仓库源码构建；构建产物同时复制到 `%LOCALAPPDATA%\VoxelLauncher\voxel-launcher-native.exe`。
+---
 
-## 功能概览
+## 功能详解
 
-### 桌面端（Windows 原生界面）
+### 原生桌面版
 
-- **首页**：启动面板、当前账户/版本、运行环境与最新正式版列表。
-- **下载页**：统一标签「下载 / 已安装 / 模组 / 资源包 / 光影包 / 整合包」；原版版本浏览、刷新清单、已安装实例管理。
-- **加载器**：Fabric、Forge、NeoForge、Quilt、LiteLoader；可选具体加载器版本，默认最新；元数据并行预取并内存缓存；已安装列表显示加载器实际版本。
-- **内容管理**：本地模组/资源包/光影启用、禁用、删除；安装 Modrinth 内容前可选版本并查看依赖，必需前置自动安装前二次确认；不输入关键词时自动显示下载量最高项目；资源包无加载器筛选，光影包支持原版可用 / Iris / OptiFine。
-- **版本设置**：自定义显示名、版本图标选择（18 个内置图标，加载器有专属默认图标）、已安装实例的版本隔离、重命名、图标、打开目录、重建实例、校验修补、删除等。
-- **外观**：
-  - 壁纸模式按浅色/深色分别保存：关闭 / 静态 / 动态；默认关闭以保持原版观感；
-  - 场景：清晨、黄昏、夜晚、雨天；动态效果包括云、分带落日、星点、萤火虫、霓虹雨；速度 50%～200%；
-  - 关闭壁纸后可使用三色标渐变背景、预设配色、十六进制颜色与 HSV 调节；
-  - 方框（卡片/侧栏/标题栏/弹层）半透明、染色、真实背景模糊、边缘高光、性能模式等可调；默认不透明、无额外效果；
-  - **玻璃模糊（H-1a，真模糊）**：强度 0～40px，默认 0 关闭；只模糊方框背后的背景，文字、图标、按钮始终清晰。强度与方框透明度独立，需同时把「方框透明度」调到 100% 以下才能透出模糊背景（建议 45%～70%）。仅当前台窗口、模糊 >0、方框可透背景且未开性能模式时计算；最小化、失焦或性能模式自动跳过并回退为原有半透明乳白玻璃。实现为低分辨率离屏渲染 + CPU 三次盒式高斯近似 + 双线性放大，失败会自动回退并写入日志；
-  - 主题强调色支持预设色块和十六进制代码输入。
-- **显示**：显示文字大小、显示大小（只缩放启动器内部元素和图片）；标题栏仅保留最小化 / 全屏 / 关闭；窗口拖拽锁定 1240:800 比例。
-- **稳定性**：后台请求同键去重、过期响应丢弃；旧版 Java 输出按本地代码页转到 UTF-8 后写日志；同一加载器实例的并发安装互斥，安装期间 Launch/重下/校验会被友好拦截；所有下载按目标路径单飞复用、独占临时文件、保存失败三次重试并给出系统原因；校验缓存读写与 natives 解压串行保护；版本隔离点击即时生效并持久化。
+| 模块 | 能力 |
+| --- | --- |
+| **首页** | 启动面板、当前账户与版本、运行环境体检、最新正式版列表；「游戏大厅」已更名为「首页」。 |
+| **下载** | 「下载 / 已安装 / 模组 / 资源包 / 光影包 / 整合包」统一标签；原版版本浏览、刷新清单、安装与校验；显示下载速度、进度与等待状态。 |
+| **加载器** | Fabric、Quilt、Forge、NeoForge、LiteLoader 均可选择具体版本，默认最新；元数据并行预取并缓存；已安装实例显示实际加载器版本。 |
+| **内容管理** | Modrinth 搜索与安装；安装前可选版本、查看依赖提示，必需前置在自动安装前二次确认；无关键词时推荐热门项目；资源包无加载器筛选，光影包区分原版 / Iris / OptiFine。本地模组可启用、禁用、删除。 |
+| **版本设置** | 自定义显示名、18 个内置版本图标（含各加载器专属图标）、逐版本隔离、重命名、打开目录、重建实例、校验修补、删除。整合包实例单独管理。 |
+| **账户与皮肤** | 离线账户、Microsoft 正版登录、Littleskin / 外置 Yggdrasil；支持自定义皮肤与默认皮肤头像。 |
+| **显示** | 文字大小与显示大小（70%–150%，只缩放启动器内部元素/图片）；窗口保持 1240:800 比例；标题栏仅保留最小化 / 全屏 / 关闭。 |
+| **运行与诊断** | 启动阶段可视化、运行日志、会话管理；`--debug` 提供 DEBUG 胶囊、F12 诊断叠层与 `%TEMP%\voxel-native.log`。 |
 
-### 命令行版（voxel-cli）
+#### 稳定性与并发
 
-不带参数进入终端菜单；带参数可用于脚本/自动化。支持版本安装与校验、加载器安装、账户登录/离线启动、皮肤、模组内容管理等。详见 `cli/` 与原有 CLI 文档/帮助输出。
+- **H-2 下载单飞**：同一目标路径的第一个任务真正下载，其余等待并复用成功结果（成功结果保留 2 秒供晚到任务复用）；每个下载独占 `.part-<序号>-<线程哈希>` 临时文件，不再共用 `.part`。
+- **失败接手**：负责人失败或取消时，等待者中的第一个接手重下；原负责人如实报错，上层安装器仍会自动重试。保存失败 `MoveFileEx` 重试 3 次（80/160/240 ms），错误包含原因（被占用 / 无权限 / 磁盘满 / 路径不存在）与错误码。
+- **安装互斥**：安装加载器期间，`Launch / InstallSelected / VerifySelected` 会提示稍候并拦截，避免同时写同一实例；`ExtractNatives` 加互斥保护，校验缓存读写串行且保持原子写入。
+- **界面请求去重**：版本、加载器、内容搜索等后台请求同键去重并丢弃过期响应；高频点击不会堆积后台任务。
+- **其它修复**：Java 输出按本地代码页转 UTF-8 后写日志；Forge 并发安装冲突修复；版本隔离即时生效并持久化。
 
-## 从源码构建
+### 壁纸与液态玻璃
 
-### 环境
+所有外观选项按浅色/深色主题分别保存，**默认关闭耗性能特效，不调整时保持原版不透明外观**。
 
-- Windows：Visual Studio 2022 Build Tools（MSVC C++20）与 Windows 10/11 SDK。
-- CLI Linux：CMake ≥ 3.16、g++、`libcurl4-openssl-dev`、`libssl-dev`。
-- CLI macOS：CMake、Homebrew 的 `curl` 与 `openssl@3`，可用 `build-cli.sh`。
+| 设置 | 范围 / 默认 | 说明 |
+| --- | --- | --- |
+| 壁纸模式（浅/深各一份） | 关闭 / 静态 / 动态，默认关闭 | 动态场景包含云、分带落日、星点、萤火虫与三层山脊，雨天另有霓虹细雨。 |
+| 壁纸场景 | 清晨 / 黄昏 / 夜晚 / 雨天 | 轻/深主题各有配色；动态速度 50%–200%。 |
+| 背景颜色 | 6 组预设或自定义三色标 | 关闭壁纸时生效；支持十六进制输入与 HSV 三滑杆调第一色标。 |
+| 方框透明度 | 20%–100%，默认 100% | 面板、侧栏、标题栏、卡片与弹层的玻璃底色透明度。 |
+| 玻璃模糊 | 0–40 px，默认 0（关闭） | **H-1a 真模糊**，数值越大越糊；详见下文。 |
+| 玻璃染色 | 0%–100%，默认 0% | 把玻璃底色向主题强调色混合。 |
+| 折射强度 | 0%–100%，默认 0% | 目前仍为旧版乳白/染色观感；真实折射待 H-1b。 |
+| 边缘高光 | 0%–100%，默认 60% | 控制玻璃边缘亮度。 |
+| 折射样式 / 折射范围 | 规划中 | 属于 H-1b，尚未编码。 |
+| 性能模式 | 默认关闭 | 关闭模糊/折射附加效果，只保留透明与简单描边；不计算真模糊。 |
+| 恢复默认外观 | 按钮 | 一键恢复原版壁纸、渐变与玻璃默认值。 |
+
+#### H-1a 真实背景模糊（已实现，提交 `8c79bbc`）
+
+- **只糊背景，不糊内容**：玻璃方框内先铺一段真实模糊后的背景，再叠加原染色与透明度；文字、图标、按钮始终绘制在清晰层。
+- **触发条件严格**：仅「窗口位于前台且未最小化 + 玻璃模糊 >0 + 方框透明度 <100% + 未开启性能模式」时计算。最小化、失焦、性能模式或模糊为 0 时完全走原路径，不产生额外开销。
+- **透明度与模糊独立**：透明度拉满到 100% 时方框不透明，模糊再高也看不见；设置页已明确提示，建议先把「方框透明度」降到 45%–70% 再调模糊。
+- **实现路径**：`Gfx::BeginGlassCapture` 把 `DrawScenery` 重定向到 WIC 软件离屏目标，至少每 6 个物理像素取样一次（1280×800 窗口为 214×134），大窗口按约 480×320 上限自动增大降采样；`glass_blur.h` 用 float 精度三次盒式滤波逼近高斯，最后双线性放大上传为 D2D 底图。`Gfx::Fill` 只对与 `theme_.panel` 同 RGB 的玻璃染色拦截铺底。
+- **自动回退**：离屏创建、绘制、锁位图或创建底图任一环节失败，自动回退到原有半透明乳白玻璃，并只在 `%TEMP%\voxel-native.log` 写一次原因。
+- **实测参考**（本机，非 750 Ti 实机）：1280×800、强度 24 px、深色动态壁纸 + 45% 透明度下，稳定帧 `paint` 多为 15–16 ms（偶有 31–32 ms），其中抓取+CPU 模糊+上传在合成基准中平均约 6 ms；CPU 模糊核心最大档约 3–4 ms。详见「测试与诊断」。
+
+> H-1b（三种折射样式：边缘玻璃砖 / 整体放大 / 水波错位，默认边缘玻璃砖；折射范围 0%–100% 默认 50%）尚未开始。当前 `glassRefraction` 不是实际像素折射。
+
+### 命令行版 voxel-cli
+
+**交互模式**：不带参数进入终端菜单，支持符号 TUI 或纯文本模式，方向键选择、回车确认、Esc 返回，可切中文 / English。菜单覆盖启动游戏、版本管理、校验修补、离线/Microsoft/外置账户、皮肤、模组与资源包/光影包/整合包、会话与日志。
+
+**非交互模式**：适合脚本与自动化，选项摘要如下（以 `voxel-cli --help` 为准）：
+
+```text
+voxel-cli [选项]
+  --lang zh|en                         界面语言（默认中文）
+  --plain / --tui                      纯文本 / 符号图形模式（非交互终端自动纯文本）
+  --list / --installed                 列出全部版本 / 已安装版本后退出
+  --install <版本>                     安装原版后退出
+  --install-loader <mc>:<loader>[:<版本>]
+  --verify <版本>                      校验并修补文件后退出
+  --launch <版本>                      启动游戏
+  --account <名字>                     使用离线账户
+  --game-dir <路径>                    指定游戏目录
+  --json                               与 --list/--installed 合用输出 JSON
+  --version / --help                   版本号 / 帮助
+```
+
+模组/资源包/光影包/整合包安装、微软与外置账户登录、皮肤设置请在交互菜单中操作。CLI 与桌面版共用配置文件、版本隔离、下载与校验核心。
+
+---
+
+## 获取与构建
+
+### 发布与源码
+
+- GitHub 仓库：<https://github.com/zhl2010/Voxel-MC-Launcher2>
+- GitHub Releases：<https://github.com/zhl2010/Voxel-MC-Launcher2/releases>（现有跨平台 CLI 安装包：Windows x64/x86、Linux x64/x86/arm64、macOS arm64）
+- Windows 原生桌面版目前以源码构建为准；运行 `build-native.cmd` 后会自动把 x64 产物复制到 `%LOCALAPPDATA%\VoxelLauncher\voxel-launcher-native.exe`（x86 为 `VoxelLauncher-x86`）。
+
+### 环境要求
+
+- **Windows 原生版 / CLI**：Visual Studio 2022 Build Tools（MSVC C++20，含 Windows SDK 10.0.22621.0）或等价 CMake + MSVC 环境。
+- **Linux CLI**：CMake ≥ 3.16、g++、`libcurl4-openssl-dev`、`libssl-dev`。
+- **macOS CLI**：CMake、Homebrew 的 `curl` 与 `openssl@3`。
 
 ### Windows 原生桌面版
 
 ```bat
-build-native.cmd            :: x64 Release，约 3 分钟（/LTCG）
-build-native.cmd x86        :: x86，产物复制到 %LOCALAPPDATA%\VoxelLauncher-x86
-build-native.cmd debug      :: x64 Debug（/Od /Zi，不做 LTCG）
+build-native.cmd              :: x64 Release，/O2 /GL /Gw /MD + /LTCG，约数分钟
+build-native.cmd x86          :: x86 Release，产物复制到 %LOCALAPPDATA%\VoxelLauncher-x86
+build-native.cmd debug        :: x64 Debug（/Od /Zi /RTC1，不做 LTCG）
+build.cmd                     :: 兼容入口，转调 build-native.cmd
 ```
 
-- 链接前先结束正在运行的 `voxel-launcher-native.exe`，否则可能 `LNK1104`。
-- `build.cmd` 是兼容入口，直接转调 `build-native.cmd`。
-- 诊断：`voxel-launcher-native.exe --debug`（或 `-D` / `VOXEL_DEBUG=1`），开启 DEBUG 胶囊与 F12 调试叠层；原生日志写入 `%TEMP%\voxel-native.log`。
+- 构建前先退出正在运行的 `voxel-launcher-native.exe`，否则链接阶段可能 `LNK1104`。
+- 脚本默认使用 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\...\14.44.35207` 工具链；其他安装位置请用 CMake 或调整脚本内 `MSVC / WINSDK` 路径。
+- 原生界面源码清单同时维护在 `build-native.cmd` 与 `CMakeLists.txt`；**新增 .cpp 必须两处同步**。
 
-### 下载并发回归测试
+### 通用 CMake
 
-Windows 上可构建并运行 `tools/download_race_test.cpp`（CMake 目标 `voxel-download-race-test`）：本地回环 HTTP 服务器、不依赖外网，验证「同一目标 8 线程并发只真正下载一次」「不同目标互不阻塞」「负责人失败后等待者接手且无临时文件残留」。
+```bash
+# 仅核心 / CLI（无需 GUI 依赖，适合 CI 或 Linux/macOS/Termux）
+cmake -B build-cli -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cli --target voxel-cli voxel-selftest
 
-### 液态玻璃真模糊回归测试
+# Windows 原生桌面及回归目标
+cmake -S . -B build/cmake -DVOXEL_GUI=ON
+cmake --build build/cmake --config Release --target voxel-launcher-native voxel-download-race-test voxel-glass-blur-test voxel-glass-gfx-test
+```
 
-- `tools/glass_blur_test.cpp`（CMake 目标 `voxel-glass-blur-test`，纯 CPU、不依赖 GUI）：验证模糊核心的常量保持、对称性、亮块能量守恒（8bit 输出舍入内）、强度越大峰值越低/扩散越宽，并报告生产取样尺寸下的耗时。
-- `tools/glass_gfx_test.cpp`：真实走 `Gfx::BeginGlassCapture → 离屏绘制 → EndGlassCapture → EnableGlassBackdrop → Fill` 全链路，从测试窗口读回像素对比：方框内高频背景对比度大幅下降、方框外保持清晰、后画的不透明图标/按钮保持原色，并统计抓取+模糊+上传耗时；输出 `build\glass_gfx_test.bmp` 供目视检查。构建命令见该文件头部注释（链接 `app/native/nui.cpp` 与 d2d1/dwrite/windowscodecs）。
-- `voxel-launcher-native.exe --debug` 启动后按 F12：诊断叠层 `GLASS` 行实时显示 blur on/off、当前强度与计算耗时；日志 `%TEMP%\voxel-native.log` 记录首次启用、前 10 帧真实耗时及回退原因。
+也可使用封装脚本：`build-cli.cmd`、`build-cli.sh`、`build-selftest.cmd`。
 
-### 命令行版与自检
+---
+
+## 测试与诊断
+
+### 回归测试一览
+
+| 目标 / 文件 | 覆盖内容 |
+| --- | --- |
+| `tools/selftest.cpp`（`voxel-selftest`） | 无界面核心自检（配置、版本解析、校验等）。 |
+| `tools/download_race_test.cpp`（`voxel-download-race-test`） | 本地回环 HTTP、不依赖外网：同目标 8 线程只发 1 次请求；4 个不同目标并行；负责人失败后等待者接手成功且无 `.part` 残留。 |
+| `tools/glass_blur_test.cpp`（`voxel-glass-blur-test`） | 纯 CPU 模糊核心：sigma=0 字节不变、常量图保持、脉冲四向对称、亮块能量守恒（8bit 舍入 <2%）、强度越大峰值下降且扩散变宽；报告 214×134 生产取样耗时。 |
+| `tools/glass_gfx_test.cpp`（`voxel-glass-gfx-test`） | 真实走 `BeginGlassCapture → 离屏绘制 → EndGlassCapture → EnableGlassBackdrop → Fill`，从测试窗口读回像素：方框外高频条纹保持清晰、框内对比度被抹平、框内后画的不透明图标/按钮保持原色；输出 `build\glass_gfx_test.bmp`。 |
+
+参考结果（2026-12-26，本机 x64 Release）：
+
+- 下载并发：`ALL TESTS PASSED`。
+- 玻璃核心：`ALL GLASS BLUR TESTS PASSED`；214×134、sigma=6.7 最好约 3.4 ms。
+- Gfx 全链路：`ALL GLASS GFX TESTS PASSED`；1280×800、强度 28 px 时抓取+模糊+上传平均约 6.2 ms（20 帧），方框外条纹亮度范围 115.4、框内约 0.1。
+
+> `glass_gfx_test.cpp` 需要链接 `app/native/nui.cpp` 与 `d2d1 / dwrite / windowscodecs / ole32 / user32 / gdi32`；直接使用 `cl` 的完整命令见文件头部注释，CMake 目标已封装好。
+
+### 诊断模式
 
 ```bat
-build-cli.cmd               :: Windows CLI 构建（详见脚本）
-build-selftest.cmd          :: Windows 无界面自检
+voxel-launcher-native.exe --debug
+:: 或 -D / 设置环境变量 VOXEL_DEBUG=1
 ```
 
-```bash
-bash build-cli.sh           # Linux / macOS CLI
-```
+- 界面显示 **DEBUG** 胶囊，按 **F12** 打开/关闭诊断叠层。
+- 叠层字段：`FRAME paint/interval`、`GLASS blur on/off / 强度 / compute`、`CANVAS/DPI`、当前页签、数据条数、输入焦点与任务数。
+- 运行日志：`%TEMP%\voxel-native.log`。玻璃相关记录包括：`glass state`（判定依据）、`glass blur active`（首次真正启用及取样比例）、`glass perf sample N`（`--debug` 下前 10 帧真实 `paint / interval / blurCompute`）、`glass blur unavailable`（自动回退原因）。
+- 未捕获异常会写 `%TEMP%\voxel-native-crash.dmp`，可用 WinDbg / VS 打开。
 
-通用 CMake（仅核心/CLI 可关闭 GUI）：
-
-```bash
-cmake -B build-cli -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build build-cli --target voxel-cli
-```
-
-> 旧 Linux GTK/WebKit GUI 分支仍挂在 CMake 的 `VOXEL_GUI=ON`（非 Apple UNIX）下，源在 `legacy/webview/`，未随新功能维护；macOS GUI 尚未实现。它们不是当前桌面主线。
+---
 
 ## 项目结构
 
-详细的模块职责、调用链与文件说明见 [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md)。
+更详细的模块职责、调用链和状态说明见 [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md)。
 
 ```text
 .
-├── main_native.cpp           Windows 原生 GUI 入口（Win32 窗口、单实例、崩溃转储、--debug）
+├── main_native.cpp                 Windows 原生 GUI 入口：Win32 窗口、单实例、崩溃转储、--debug、F12 消息
 ├── app/
-│   ├── commands.{h,cpp}      平台无关命令表（界面/CLI → core）
-│   ├── bridge.{h,cpp}        命令注册、分发、响应/事件信封
-│   ├── window.{h,cpp}        无边框主窗口基类（原生版复用）
-│   └── native/               ★ Direct2D 原生界面
-│       ├── nui.{h,cpp}       绘制原语与立即模式控件库
-│       ├── shell.{h,cpp}     状态机、数据刷新、动作、事件、任务
-│       ├── shell_ui.cpp      主绘制、标题栏/侧栏、首页、下载/已安装/版本面板
-│       ├── shell_ui2.cpp     内容/整合包/设置/日志/账户、弹层、壁纸场景与玻璃主题
-│       ├── local_transport.h 进程内命令传输
-│       ├── api.h / json_util.h
-├── core/                     业务核心：配置、版本、清单、安装、校验、加载器、模组、整合包、账户、皮肤、元数据
-├── net/                      HTTP（Windows WinHTTP / 其他 libcurl）、镜像路由
-├── launch/                   启动参数构建、Java 选择、进程输出转发与会话
-├── platform/                 平台适配（路径/编码、进程、加密）
-├── cli/                      跨平台终端界面与非交互命令行
-├── assets/                   内置 PNG 图标/皮肤及 logo
+│   ├── commands.{h,cpp}            平台无关命令表（界面/CLI → core）
+│   ├── bridge.{h,cpp}              Bridge：命令分发、响应/事件信封、异步 worker
+│   ├── window.{h,cpp}              无边框窗口基类；比例锁、最小尺寸
+│   └── native/                     ★ Direct2D 原生界面
+│       ├── nui.{h,cpp}             Gfx 绘制原语、图片解码、文字排版、缩放；Ui 立即模式控件库
+│       ├── glass_blur.h            H-1a CPU 高斯近似模糊核心（float 精度三次盒式滤波）
+│       ├── shell.{h,cpp}           状态机、数据刷新、动作、事件、任务
+│       ├── shell_ui.cpp            Paint、输入、标题栏/侧栏、首页、下载/已安装/版本面板、玻璃抓取调度
+│       ├── shell_ui2.cpp           内容/整合包/设置/日志/账户页、弹层、DrawScenery 场景、ApplyGlassTheme
+│       ├── local_transport.h       进程内 Transport：Bridge → UI 线程任务队列
+│       └── api.h / json_util.h     Api::Call、JSON 取值、DebugLog
+├── core/                           无界面业务核心
+│   ├── config.cpp                  默认配置、外观版本迁移、加载/保存
+│   ├── versions.cpp / manifest.cpp 官方清单、本地实例、资源索引
+│   ├── installer.cpp / loader.cpp  安装、校验修补、natives 解压；加载器元数据/版本/安装
+│   ├── mods.cpp / modpack.cpp      Modrinth 内容、依赖、本地内容管理、整合包导入
+│   ├── auth.cpp / oauth.cpp / skin.cpp / vmeta.cpp / crypto*.cpp / proc.* / dirs.cpp / fs.h / util.h
+├── net/                            http.{h,cpp} WinHTTP/libcurl、连接复用、分段下载、单飞协调；mirror.h 镜像路由
+├── launch/                         启动参数构建、Java 探测、进程输出转发与会话
+├── platform/                       os.h、Win32 进程/加密适配、POSIX 实现
+├── cli/                            voxel-cli：TUI、非交互参数、i18n
+├── assets/                         内置图标、默认皮肤、加载器图标
 ├── tools/
-│   ├── selftest.cpp          核心自检
-│   └── promo/                宣传片录制与剪辑脚本（成片/临时文件被忽略）
-├── legacy/webview/           旧 WebView GUI 源码存档（不参与 Windows 构建）
-├── docs/PROJECT_STRUCTURE.md 架构与调用链说明
-├── build-native.cmd / build-cli.cmd / build-cli.sh / build-selftest.cmd
-├── CMakeLists.txt            voxel-core、voxel-cli、voxel-selftest、voxel-launcher-native
-└── resources.rc              Windows 图标与内嵌资源
+│   ├── selftest.cpp
+│   ├── download_race_test.cpp
+│   ├── glass_blur_test.cpp / glass_gfx_test.cpp
+│   └── promo/                      宣传片录制/剪辑脚本（成片/临时目录被忽略）
+├── legacy/webview/                 旧 WebView GUI 源码存档，不参与 Windows 构建
+├── docs/PROJECT_STRUCTURE.md
+├── build-native.cmd / build-cli.cmd / build-cli.sh / build-selftest.cmd / build.cmd
+├── CMakeLists.txt
+└── resources.rc                    Windows 图标与内嵌 PNG 资源
 ```
+
+**调用链简述**：原生入口创建窗口与 `Bridge` → `Shell::Start` 通过 `Api` 调 `Commands` → 业务核心同步/异步执行 → 结果回到 UI 线程更新 `Shell` 状态并 `Invalidate` → `WM_PAINT` 中 `Shell::Paint` 以立即模式重画整帧。
+
+---
 
 ## 数据目录与配置
 
-- 程序优先使用便携目录：exe 同级 `VOXEL\`（配置、账户、皮肤、版本元数据、日志）；不可写时退回系统用户目录。
-- 默认游戏目录：原生版 exe 同级的 `.minecraft\`（即 `%LOCALAPPDATA%\VoxelLauncher\.minecraft\`）；可在设置里指定自定义目录。
-- 版本自定义名称/图标/隔离策略：`VOXEL\version-meta\<sha1>.json`。
-- 配置：`VOXEL\launcher-config.json`。与外观相关的主要键：
+### 目录选择
 
-| 键 | 说明 |
-| --- | --- |
-| `themeMode`, `accentColor` | 浅色/深色主题、强调色（十六进制） |
-| `fontScale`, `uiScale` | 文字大小 %、内部元素/图片显示大小 %（70–150） |
-| `wallpaperModeLight/Dark` | `off` / `static` / `dynamic`，默认 `off` |
-| `wallpaperSceneLight/Dark` | `morning` / `dusk` / `night` / `rain` |
-| `animationSpeed` | 动态壁纸速度 50–200（默认 100） |
-| `bgGradientLight/Dark`, `bgFollowAccent` | 关闭壁纸时的三段渐变色标；空数组时保持原版背景 |
-| `glassOpacityLight/Dark`, `glassTint`, `glassBlur`, `glassRefraction`, `glassHighlight`, `glassPerformanceMode` | 方框液态玻璃参数；默认 100 / 0 / 0 / 0 / 60 / false 时保持原版不透明外观。`glassBlur` 为真模糊强度 0～40（逻辑像素，0=关闭），需 `glassOpacity*` <100 且非性能模式、窗口在前台才生效；`glassRefraction` 仍为旧版外观近似，真实折射待 H-1b |
-| `appearanceDefaultsVersion` | 外观默认值迁移标记（旧配置加载时自动重置为原版默认外观） |
+1. **便携优先**：exe 同级 `VOXEL\`。可写时配置、账户会话、皮肤、版本元数据、日志都放这里；旧便携目录 `data\` 会自动迁移。
+2. 若便携目录不可写（如装在 Program Files），自动退回 `%APPDATA%\Voxel Launcher` 或系统用户目录。
+3. 默认游戏目录：原生版 exe 同级 `.minecraft\`（安装目录即 `%LOCALAPPDATA%\VoxelLauncher\.minecraft\`）；可在设置或 CLI `--game-dir` 指定。
+4. 每版本自定义名称、图标、隔离策略：`VOXEL\version-meta\<sha1>.json`。
 
-## 已知限制
+### `VOXEL\launcher-config.json`
 
-- 原生桌面版仅支持 Windows x64/x86；Linux/macOS 当前只有 CLI，跨平台桌面 GUI 尚未实现。
-- 液态玻璃的真模糊（H-1a）已实现；折射样式/折射范围（H-1b）尚未实现，`glassRefraction` 目前仍只影响旧版乳白/染色观感。模糊走 CPU 低分辨率路径，未在 750 Ti 等老显卡实机验证，只保留统一回退。
-- LiteLoader 官方下载源不稳定且较老构建可能缺失；元数据、实例 JSON、依赖与启动参数已接入，但本体 jar 下载依赖可用镜像。
-- Modrinth 安装的必需前置由后端递归自动安装，仅对 `required` 生效；可选/不兼容/已内置依赖只展示提示。
-- 旧 WebView 源码仅存档参考，与新原生功能不同步。
+```text
+VOXEL\
+├─ launcher-config.json        设置（本表）
+├─ account-session.json        登录会话（请勿提交或分享）
+├─ skins\ / skin-model.txt     自定义皮肤
+├─ version-meta\               每版本显示名/图标/隔离
+├─ logs\                       运行日志
+└─ version-manifest-cache.json 版本清单缓存
+```
+
+与界面/外观相关的主要设置键：
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `themeMode` | `light` | `light` / `dark`；`accentColor` 为主题强调色（十六进制，默认 `#eef0ea`）。 |
+| `fontScale`, `uiScale` | `100` | 文字大小 %、内部元素/图片显示大小 %（70–150）。 |
+| `wallpaperModeLight/Dark` | `off` | `off` / `static` / `dynamic`，浅/深主题各自保存。 |
+| `wallpaperSceneLight/Dark` | `morning` / `dusk` | `morning` / `dusk` / `night` / `rain`。 |
+| `animationSpeed` | `100` | 动态壁纸速度 50–200。 |
+| `bgGradientLight/Dark` | 三个空串 | 关闭壁纸时的三段十六进制色标；空时保持原版背景。 |
+| `bgFollowAccent` | `true` | 默认背景是否跟随强调色。 |
+| `glassOpacityLight/Dark` | `100` | 方框透明度 20–100（%）。 |
+| `glassBlur` | `0` | **H-1a 真模糊强度 0–40（逻辑像素）**；0=关闭，需透明度<100 且前台、非性能模式。 |
+| `glassTint` | `0` | 玻璃染色 0–100（%）。 |
+| `glassHighlight` | `60` | 边缘高光 0–100（%）。 |
+| `glassRefraction` | `0` | 保留键；真实折射 H-1b 未实现，目前仅旧版乳白/染色近似。 |
+| `glassPerformanceMode` | `false` | 关闭模糊/折射，仅保留透明与细线。 |
+| `appearanceDefaultsVersion` | `2` | 外观迁移标记。**旧配置缺少此键时加载会把壁纸、渐变、玻璃参数重置为原版默认**；手写测试配置时请带上。 |
+| `windowWidth`, `windowHeight` | `1280`, `720` | 窗口尺寸偏好；窗口比例锁 1240:800。 |
+| `maxMemory`, `minMemory`, `javaMode`, `javaPath`, `jvmArgs` | — | Java 与内存设置。 |
+| `mirrorMojang/Fabric/Forge/NeoForge`, `downloadSource`, `proxyUrl` | — | 下载镜像/代理；留空走默认。 |
+| `isolationMode` | `all` | 版本隔离策略；逐版本 meta 可覆盖。 |
+
+> `account-session.json` 含登录凭据，属于私密数据；提交 Issue、分享配置或截图前请移除。
+
+---
+
+## 设计约定与已知限制
+
+- **平台范围**：Windows x64/x86 才有原生 GUI；Linux、macOS、Android Termux 当前只有 CLI。macOS 尚无 GUI。
+- **只做桌面端主线**：旧 GTK/WebKit WebView 源码在 `legacy/webview/` 仅存档参考，新功能不会同步过去。
+- **H-1a 已上线、H-1b 未开始**：真模糊已实现并有回归；折射的三种样式与折射范围仍是规划。老显卡（如 GTX 750 Ti）没有实机验证，目前只有统一失败回退，不会自动做 GPU 能力分档。
+- **CPU 模糊成本**：走低分辨率软件离屏 + CPU 滤波，不是 D2D GPU Effect；对 2D 小窗设计足够，但超大窗口/低端机建议开启性能模式。实际帧耗时随机器、壁纸动画与 DPI 变化，请以 F12 叠层为准。
+- **性能与背景**：真模糊只在满足条件的前台绘制中计算；失焦、最小化或性能模式自动不算。其余审计项（动态壁纸暂停时的精确时间冻结、HSV 在零饱和度/零明度下保持原始色相、静态层缓存、深色默认色标预览一致性、比例锁系统最大化等）不在本次 H-1a 范围内。
+- **LiteLoader**：上游 `dl.liteloader.com` 不稳定，部分旧版 jar 可能下载失败或需镜像。
+- **启动日志端到端**：启动 1.0 的 UTF-8 日志修复已编入原生 exe，但修复后尚未做真实启动游戏的端到端复测。
+- **GitHub 推送**：本机依赖 Watt Toolkit 加速；推送失败先确认加速已开启。
+- **Modrinth 依赖**：只对 `required` 自动递归安装；可选/不兼容/已内置依赖仅提示。
+- **外观旧配置迁移**：没有 `appearanceDefaultsVersion` 的旧配置会被有意重置为原版外观，避免旧脏值污染；新配置正常保存。
+
+---
+
+## 延伸阅读
+
+- [项目结构与模块说明](docs/PROJECT_STRUCTURE.md)
+- [旧 WebView 存档说明](legacy/webview/README.md)
+- [下载并发回归测试源码](tools/download_race_test.cpp)
+- [真模糊 CPU 回归](tools/glass_blur_test.cpp) / [Gfx 全链路回归](tools/glass_gfx_test.cpp)
+- [GitHub 仓库](https://github.com/zhl2010/Voxel-MC-Launcher2) · [Releases](https://github.com/zhl2010/Voxel-MC-Launcher2/releases) · [在线介绍页](http://192.168.31.185/voxel.html)
+
+---
+
+问题反馈请附上 `--debug` 日志与复现步骤，并记得隐去账户与服务器凭据信息。
