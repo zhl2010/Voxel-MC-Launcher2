@@ -9,6 +9,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <set>
 #include <mutex>
 #include <string>
 
@@ -63,6 +64,9 @@ class Commands {
     // 下载任务取消标志：key = taskId（"verify:<版本>" / "mod:<项目>" / "launch"）
     std::mutex downloadCancelsMutex_;
     std::map<std::string, std::shared_ptr<std::atomic<bool>>> downloadCancels_;
+    // 同一个加载器实例的安装不允许并发（多线程同时下载/解压同一目标会互踩 .part 文件）
+    std::mutex loaderInstallsMutex_;
+    std::set<std::string> loaderInstalls_;
 };
 
 }  // namespace voxel::app

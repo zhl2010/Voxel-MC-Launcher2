@@ -243,12 +243,10 @@ void Shell::Paint() {
     gfx_.SetUiScale(static_cast<float>(uiPercent) / 100.0f);
     gfx_.Begin();
     gfx_.caretVisible = false;
-    gfx_.Fill(nui::Rect{0, 0, static_cast<float>(width_), static_cast<float>(height_)}, theme_.bg);
-    // 网页版 body 的 36px 网格底纹，只铺在内容区（标题栏与侧栏自己有不透明底色）
-    gfx_.Grid(nui::Rect{kSideW, kTitleH, static_cast<float>(width_) - kSideW,
-                        static_cast<float>(height_) - kTitleH},
-              36.0f, theme_.dark ? nui::Color{0.933f, 0.941f, 0.918f, 0.035f}
-                                 : nui::Color{0.067f, 0.082f, 0.067f, 0.052f});
+    // 先按液态玻璃设置刷新主题色，再绘制背景（壁纸关闭时为纯色/多段渐变+网格）
+    ApplyGlassTheme();
+    DrawScenery();
+    gfx_.Fill(nui::Rect{0, 0, static_cast<float>(width_), static_cast<float>(height_)}, nui::Color{0, 0, 0, 0});
 
     ui_.g = &gfx_;
     ui_.in = &input_;
@@ -316,7 +314,15 @@ void Shell::Paint() {
     // 有动画在跑就把重绘定时器压到 33ms，停下来回到 1s 省电
     const bool animating = ui_.Animating();
     ui_.EndFrame();
-    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 33 : 1000;
+    // 场景动画：窗口在前台且当前主题壁纸模式为 dynamic 时约 30fps 流畅刷新；失焦/静态/关闭或系统减少动画时停帧省电
+    bool sceneryAnimating = GetForegroundWindow() == hwnd_;
+    if (sceneryAnimating) {
+        const std::string modeKey = theme_.dark ? "wallpaperModeDark" : "wallpaperModeLight";
+        if (JStr(settings_, modeKey.c_str(), "dynamic") != "dynamic") sceneryAnimating = false;
+        BOOL sysAnim = TRUE;
+        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &sysAnim, 0) && !sysAnim) sceneryAnimating = false;
+    }
+    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 33 : (sceneryAnimating ? 33 : 1000);
     if (nextTimer != timerMs_) {
         timerMs_ = nextTimer;
         SetTimer(hwnd_, kRepaintTimer, timerMs_, nullptr);
@@ -345,7 +351,7 @@ void Shell::DrawTitlebar(nui::Rect bar) {
     gfx_.Text(L"VOXEL", nui::Rect{46, 0, 70, kTitleH}, theme_.text, 9.0f, 0, false, false, true);
 
     // 面包屑：当前页 / JAVA EDITION
-    const wchar_t* crumb = L"游戏大厅";
+    const wchar_t* crumb = L"首页";
     switch (page_) {
         case Page::Versions:
         case Page::Content:
@@ -353,7 +359,7 @@ void Shell::DrawTitlebar(nui::Rect bar) {
         case Page::Settings: crumb = L"设置"; break;
         case Page::Logs: crumb = L"运行日志"; break;
         case Page::Account: crumb = L"账户中心"; break;
-        default: crumb = L"游戏大厅"; break;
+        default: crumb = L"首页"; break;
     }
     const float nameW = gfx_.Measure(L"VOXEL", 9.0f, false, true);
     float x = 48 + nameW + 22;
@@ -445,14 +451,14 @@ void Shell::DrawSidebar(nui::Rect bar) {
     const float brandBottom = bar.y + 81;
     gfx_.HLine(inner.x + 8, inner.Right() - 8, brandBottom, theme_.line);
 
-    // 四个主导航项（与网页版一致：游戏大厅 / 下载 / 设置 / 运行日志）
+    // 四个主导航项（与网页版一致：首页 / 下载 / 设置 / 运行日志）
     struct Item {
         const wchar_t* label;
         nui::Icon icon;
         Page page;
         Page alsoFor;
     };
-    const Item items[] = {{L"游戏大厅", nui::Icon::Home, Page::Home, Page::Home},
+    const Item items[] = {{L"首页", nui::Icon::Home, Page::Home, Page::Home},
                           {L"下载", nui::Icon::Layers, Page::Versions, Page::Content},
                           {L"设置", nui::Icon::Sliders, Page::Settings, Page::Settings},
                           {L"运行日志", nui::Icon::Terminal, Page::Logs, Page::Logs}};

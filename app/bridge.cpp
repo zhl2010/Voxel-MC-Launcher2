@@ -55,7 +55,7 @@ void Bridge::Respond(const std::string& id, bool ok, const nlohmann::json& data,
         reply["ok"] = false;
         reply["error"] = error;
     }
-    const std::string text = reply.dump();
+    const std::string text = reply.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     Post([this, text]() {
         if (transport_) transport_->SendJson(text);
@@ -64,7 +64,8 @@ void Bridge::Respond(const std::string& id, bool ok, const nlohmann::json& data,
 
 void Bridge::Emit(const std::string& event, const nlohmann::json& payload) {
     const std::string text =
-        nlohmann::json{{"type", "event"}, {"event", event}, {"payload", payload}}.dump();
+        nlohmann::json{{"type", "event"}, {"event", event}, {"payload", payload}}
+            .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     Post([this, text]() {
         if (transport_) transport_->SendJson(text);

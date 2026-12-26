@@ -1,5 +1,6 @@
 ﻿// 内容 / 整合包 / 账户 / 设置 / 日志页，以及任务浮层与启动蒙版。
 #include "shell.h"
+#include <array>
 
 #include <algorithm>
 #include <cstdio>
@@ -787,7 +788,7 @@ void Shell::PageSettings(nui::Rect area) {
     if (area.h < 160) return;
 
     // 七个分组，高度固定，整页一起滚动
-    const float heights[] = {118, 188, 232, 144, 144, 188, 84};
+    const float heights[] = {118, 188, 232, 144, 144, 188, 84, 654};
     const float gap = 14.0f;
     float total = 8.0f;
     for (float h : heights) total += h + gap;
@@ -1130,6 +1131,165 @@ void Shell::PageSettings(nui::Rect area) {
             api_->Call("app_open_path", Json{{"target", "logs"}});
         }
     }
+
+    y += heights[6] + gap;
+
+    // 8 壁纸与液态玻璃（当前浅色/深色主题分别保存模式、场景、背景渐变与方框透明度）
+    {
+        nui::Rect body = section(y, heights[7], "壁纸与液态玻璃", "壁纸模式/场景/动画速度、背景渐变色、方框液态玻璃", "WALLPAPER / GLASS");
+        const std::string sfx = theme_.dark ? "Dark" : "Light";
+        const std::string modeKey = "wallpaperMode" + sfx;
+        const std::string sceneKey = "wallpaperScene" + sfx;
+        const std::string gradKey = "bgGradient" + sfx;
+        const std::string opKey = "glassOpacity" + sfx;
+        auto put = [&](const std::string& key, const Json& value) { SaveSetting(key, value); };
+        // 壁纸模式
+        {
+            nui::Rect r = row(body, 0, "壁纸模式");
+            const std::string cur = JStr(settings_, modeKey.c_str(), "dynamic");
+            std::vector<std::string> labels{"关闭", "静态", "动态"};
+            int mode = cur == "off" ? 0 : cur == "static" ? 1 : 2;
+            if (ui_.Segmented("wp-mode", nui::Rect{r.Right() - 300, r.y + 7, 300, 26}, labels, mode)) {
+                put(modeKey, mode == 0 ? "off" : mode == 1 ? "static" : "dynamic");
+            }
+        }
+        // 壁纸场景
+        {
+            nui::Rect r = row(body, 1, "壁纸场景");
+            const std::string cur = JStr(settings_, sceneKey.c_str(), theme_.dark ? "dusk" : "morning");
+            std::vector<std::string> labels{"清晨", "黄昏", "夜晚", "雨天"};
+            const char* keys[] = {"morning", "dusk", "night", "rain"};
+            int sel = 0;
+            for (int i = 0; i < 4; ++i) if (cur == keys[i]) sel = i;
+            if (ui_.Segmented("wp-scene", nui::Rect{r.Right() - 360, r.y + 7, 360, 26}, labels, sel)) {
+                put(sceneKey, std::string(keys[sel]));
+            }
+        }
+        numberRow(body, 2, "动态速度", "animationSpeed", static_cast<int>(JInt(settings_, "animationSpeed", 100)), 50, 200, 10, 5, "%");
+        // 背景颜色：预设 + 三色标十六进制 + HSV 调节第一色标（仅壁纸关闭时显示）
+        auto validHex = [](const std::string& raw) -> std::string {
+            std::string t = raw;
+            while (!t.empty() && t.front() == ' ') t.erase(t.begin());
+            while (!t.empty() && t.back() == ' ') t.pop_back();
+            if (!t.empty() && t[0] == '#') t.erase(t.begin());
+            if (t.size() != 6) return std::string();
+            for (char ch : t) { if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) return std::string(); }
+            for (char& ch : t) if (ch >= 'A' && ch <= 'F') ch = static_cast<char>(ch - 'A' + 'a');
+            return "#" + t;
+        };
+        auto hexToRgb = [](const std::string& hex, float& rr, float& gg, float& bb) {
+            unsigned v = 0; try { v = static_cast<unsigned>(std::stoul(hex.substr(1), nullptr, 16)); } catch (...) { v = 0; }
+            rr = static_cast<float>((v >> 16) & 255) / 255.0f; gg = static_cast<float>((v >> 8) & 255) / 255.0f; bb = static_cast<float>(v & 255) / 255.0f;
+        };
+        auto rgbToHex = [](float rr, float gg, float bb) -> std::string {
+            char buf[16]{}; snprintf(buf, sizeof(buf), "#%02x%02x%02x", static_cast<int>(std::max(0.0f, std::min(1.0f, rr)) * 255.0f + 0.5f), static_cast<int>(std::max(0.0f, std::min(1.0f, gg)) * 255.0f + 0.5f), static_cast<int>(std::max(0.0f, std::min(1.0f, bb)) * 255.0f + 0.5f)); return buf;
+        };
+        auto toHexStr = [](nui::Color c) { char buf[16]{}; snprintf(buf, sizeof(buf), "#%02x%02x%02x", static_cast<int>(std::max(0.0f, std::min(1.0f, c.r)) * 255.0f + 0.5f), static_cast<int>(std::max(0.0f, std::min(1.0f, c.g)) * 255.0f + 0.5f), static_cast<int>(std::max(0.0f, std::min(1.0f, c.b)) * 255.0f + 0.5f)); return std::string(buf); };
+        // 跟随强调色时的默认三色标（与 DrawPlainBackground 一致）
+        auto defaultStops = [&]() {
+            std::string ar = toHexStr(theme_.accent);
+            float rr = 0, gg = 0, bb = 0; hexToRgb(ar, rr, gg, bb);
+            auto mixw = [&](float t) { return rgbToHex(rr + (1.0f - rr) * t, gg + (1.0f - gg) * t, bb + (1.0f - bb) * t); };
+            if (!theme_.dark) return std::array<std::string, 3>{mixw(0.72f), mixw(0.50f), mixw(0.68f)};
+            auto mixd = [&](float t) { return rgbToHex(rr * (1.0f - t) + 0.03f * t, gg * (1.0f - t) + 0.035f * t, bb * (1.0f - t) + 0.06f * t); };
+            return std::array<std::string, 3>{mixd(0.72f), mixd(0.45f), mixd(0.60f)};
+        };
+        std::array<std::string, 3> shown = defaultStops();
+        Json grad = JArr(settings_, gradKey.c_str());
+        if (grad.size() >= 3) {
+            bool ok = true; std::array<std::string, 3> custom{};
+            for (int i = 0; i < 3; ++i) { custom[i] = grad[i].is_string() ? validHex(grad[i].get<std::string>()) : std::string(); if (custom[i].empty()) ok = false; }
+            if (ok) shown = custom;
+        }
+        static const char* kPresets[6][3] = {
+            {"#f7e7d4", "#f5c7b8", "#e8b7d0"}, {"#d9e8f7", "#c7d7f2", "#e2d4f3"},
+            {"#dff2ea", "#c6e5df", "#f3e7c9"}, {"#f6e2c8", "#f2c6a6", "#d7a9b8"},
+            {"#e8def7", "#d2c5ef", "#b9c9ef"}, {"#20304a", "#28213f", "#3b2a55"}
+        };
+        nui::Rect rp = row(body, 3, "背景颜色（关闭壁纸时生效）");
+        for (int i = 0; i < 6; ++i) {
+            nui::Rect sw{rp.Right() - 6 * 38 + i * 38.0f, rp.y + 8, 30, 24};
+            float r0, g0, b0; hexToRgb(kPresets[i][0], r0, g0, b0); gfx_.Fill(sw, nui::Rgb((static_cast<unsigned>(r0 * 255) << 16) | (static_cast<unsigned>(g0 * 255) << 8) | static_cast<unsigned>(b0 * 255)));
+            float r1, g1, b1; hexToRgb(kPresets[i][1], r1, g1, b1); gfx_.Fill(nui::Rect{sw.x, sw.y + sw.h / 3, sw.w, sw.h / 3}, nui::Rgb((static_cast<unsigned>(r1 * 255) << 16) | (static_cast<unsigned>(g1 * 255) << 8) | static_cast<unsigned>(b1 * 255)));
+            if (sw.In(input_.mx, input_.my)) gfx_.Frame(sw, theme_.text, 1.5f); else gfx_.Frame(sw, theme_.lineStrong);
+            if (ui_.ClickArea("bg-preset-" + std::to_string(i), sw)) {
+                SaveSettings(Json{{gradKey, Json::array({kPresets[i][0], kPresets[i][1], kPresets[i][2]})}, {"bgFollowAccent", false}});
+            }
+        }
+        nui::Rect rh = row(body, 4, "背景渐变（三色标）");
+        {
+            float startX = rh.Right() - 3 * 126 + 4;
+            for (int i = 0; i < 3; ++i) {
+                const std::string id = "num-bgHex" + std::to_string(i);
+                nui::Rect box{startX + i * 126.0f, rh.y + 6, 78, 28};
+                std::string display = shown[i];
+                if (!ui_.Focused(id)) numberBuf_[id] = display;
+                ui_.InputText(id, box, numberBuf_[id], "#rrggbb");
+                float cr, cg, cb; hexToRgb(shown[i], cr, cg, cb);
+                nui::Rect sw{box.Right() + 6, rh.y + 8, 24, 24};
+                gfx_.Fill(sw, nui::Rgb((static_cast<unsigned>(cr * 255) << 16) | (static_cast<unsigned>(cg * 255) << 8) | static_cast<unsigned>(cb * 255)));
+                gfx_.Frame(sw, theme_.lineStrong);
+                if (ui_.Focused(id)) {
+                    std::string parsed = validHex(numberBuf_[id]);
+                    if (!parsed.empty() && parsed != shown[i]) {
+                        Json ng = Json::array({shown[0], shown[1], shown[2]}); ng[i] = parsed;
+                        SaveSettings(Json{{gradKey, ng}, {"bgFollowAccent", false}});
+                    }
+                }
+            }
+        }
+        // HSV 三滑杆：实时调整第一色标，其余色标保持；用于快速调出想要的主背景色
+        float rr = 0, gg = 0, bb = 0; hexToRgb(shown[0], rr, gg, bb);
+        const float mx = std::max(rr, std::max(gg, bb)), mn = std::min(rr, std::min(gg, bb)); const float delta = mx - mn;
+        float hh = 0.0f; if (delta > 0.0001f) { if (mx == rr) hh = 60.0f * std::fmod((gg - bb) / delta, 6.0f); else if (mx == gg) hh = 60.0f * ((bb - rr) / delta + 2.0f); else hh = 60.0f * ((rr - gg) / delta + 4.0f); } if (hh < 0) hh += 360.0f;
+        float ss = mx <= 0.0001f ? 0.0f : delta / mx; float vv = mx;
+        int hInt = static_cast<int>(hh + 0.5f) % 360, sInt = static_cast<int>(ss * 100.0f + 0.5f), vInt = static_cast<int>(vv * 100.0f + 0.5f);
+        bool hsvChanged = false;
+        auto hsvRow = [&](int index, const std::string& label, const std::string& id, int value, int lo, int hi, const char* suffix) {
+            nui::Rect r = row(body, index, label);
+            const float sliderW = std::clamp(r.w * 0.42f, 150.0f, 320.0f);
+            nui::Rect slider{r.x + 214, r.y + r.h / 2 - 8, sliderW, 16};
+            int next = value;
+            if (ui_.Slider("bg-" + id, slider, next, lo, hi, 1, false)) hsvChanged = true;
+            gfx_.Text8(std::to_string(next) + suffix, nui::Rect{slider.Right() + 14, r.y, 100, r.h}, theme_.text, 10.0f);
+            if (next != value) { if (id == "h") hInt = next; else if (id == "s") sInt = next; else vInt = next; }
+        };
+        hsvRow(5, "主色相 H", "h", hInt, 0, 359, "°");
+        hsvRow(6, "饱和度 S", "s", sInt, 0, 100, "%");
+        hsvRow(7, "明度 V", "v", vInt, 0, 100, "%");
+        if (hsvChanged) {
+            const float H = static_cast<float>(hInt), S = static_cast<float>(sInt) / 100.0f, V = static_cast<float>(vInt) / 100.0f;
+            const float C = V * S; const float X = C * (1.0f - std::fabs(std::fmod(H / 60.0f, 2.0f) - 1.0f)); const float m = V - C;
+            float nr = 0, ng = 0, nb = 0;
+            if (H < 60) { nr = C; ng = X; } else if (H < 120) { nr = X; ng = C; } else if (H < 180) { ng = C; nb = X; } else if (H < 240) { ng = X; nb = C; } else if (H < 300) { nr = X; nb = C; } else { nr = C; nb = X; }
+            std::string primary = rgbToHex(nr + m, ng + m, nb + m);
+            Json ngrad = Json::array({primary, shown[1], shown[2]});
+            SaveSettings(Json{{gradKey, ngrad}, {"bgFollowAccent", false}});
+        }
+        numberRow(body, 8, "方框透明度", opKey, static_cast<int>(JInt(settings_, opKey.c_str(), 100)), 20, 100, 5, 1, "%");
+        numberRow(body, 9, "玻璃模糊", "glassBlur", static_cast<int>(JInt(settings_, "glassBlur", 0)), 0, 40, 4, 1, "px");
+        numberRow(body, 10, "玻璃染色", "glassTint", static_cast<int>(JInt(settings_, "glassTint", 0)), 0, 100, 5, 1, "%");
+        numberRow(body, 11, "折射强度", "glassRefraction", static_cast<int>(JInt(settings_, "glassRefraction", 0)), 0, 100, 5, 1, "%");
+        numberRow(body, 12, "边缘高光", "glassHighlight", static_cast<int>(JInt(settings_, "glassHighlight", 60)), 0, 100, 5, 1, "%");
+        {
+            nui::Rect r = row(body, 13, "性能模式（关闭模糊/折射，仅保留透明）");
+            bool perf = JBool(settings_, "glassPerformanceMode", false);
+            if (ui_.Check("set-glass-perf", nui::Rect{r.Right() - 240, r.y, 240, r.h}, perf, "开启性能模式")) {
+                put("glassPerformanceMode", perf);
+            }
+        }
+        if (ui_.GhostButton("appearance-reset", nui::Rect{body.x + 4, body.y + 4 + 44.0f * 14 + 2, 158, 32}, "恢复默认外观")) {
+            SaveSettings(Json{
+                {"wallpaperModeLight", "off"}, {"wallpaperModeDark", "off"},
+                {"wallpaperSceneLight", "morning"}, {"wallpaperSceneDark", "dusk"},
+                {"animationSpeed", 100}, {"bgGradientLight", Json::array({"", "", ""})}, {"bgGradientDark", Json::array({"", "", ""})}, {"bgFollowAccent", true},
+                {"glassBlur", 0}, {"glassTint", 0}, {"glassRefraction", 0}, {"glassHighlight", 60},
+                {"glassOpacityLight", 100}, {"glassOpacityDark", 100}, {"glassPerformanceMode", false}
+            });
+            ShowToast("已恢复默认外观");
+        }
+    }
+    y += heights[7] + gap;
 
     // 滑杆松手才落盘：拖动过程只更新界面，避免一路写配置文件
     if (!pendingNumKey_.empty() && !input_.down) {
@@ -1792,6 +1952,537 @@ void Shell::DrawModPicker(nui::Rect content) {
     } else if (action == 1001) {
         modPickerOpen_ = false;
         modDepsConfirm_ = false;
+    }
+}
+
+
+// ------------------------------------------------------------------ 纯色/渐变背景与液态玻璃主题参数
+void Shell::ApplyGlassTheme() {
+    theme_ = nui::MakeTheme(theme_.dark, JStr(settings_, "accentColor"));
+    const bool dark = theme_.dark;
+    auto liveNum = [&](const std::string& key, int fallback) {
+        return pendingNumKey_ == key ? pendingNumValue_ : static_cast<int>(JInt(settings_, key.c_str(), fallback));
+    };
+    const float opacity = static_cast<float>(std::clamp(liveNum(dark ? "glassOpacityDark" : "glassOpacityLight", 100), 20, 100)) / 100.0f;
+    const float tint = static_cast<float>(std::clamp(liveNum("glassTint", 0), 0, 100)) / 100.0f;
+    const float highlight = static_cast<float>(std::clamp(liveNum("glassHighlight", 60), 0, 100)) / 100.0f;
+    const int blurPx = std::clamp(liveNum("glassBlur", 0), 0, 40);
+    const int refractPct = std::clamp(liveNum("glassRefraction", 0), 0, 100);
+    const bool performance = JBool(settings_, "glassPerformanceMode", false);
+    // 默认外观保持原版：不透明面板 + 原配色；只有用户调过任一玻璃参数（或开性能模式）才切换为半透明液态玻璃主题
+    if (opacity >= 0.999f && tint <= 0.0001f && blurPx == 0 && refractPct == 0 && std::fabs(highlight - 0.60f) < 0.001f && !performance) return;
+    // 玻璃底色：浅色为暖白，深色为深靛紫；tint 越高越多地混入当前主题强调色
+    nui::Color base = dark ? nui::Color{0.075f, 0.060f, 0.125f, 1.0f} : nui::Color{1.0f, 0.992f, 0.978f, 1.0f};
+    nui::Color acc = theme_.accent;
+    // 模糊越高玻璃越偏磨砂（底色更乳白），反射/折射越强边缘越透亮；性能模式关闭额外乳白与染色
+    const float mixAmount = performance ? 0.0f : tint * 0.22f + (blurPx / 40.0f) * 0.06f;
+    auto tinted = [&](float channel, float accChannel) { return channel + (accChannel - channel) * mixAmount; };
+    nui::Color panel{tinted(base.r, acc.r), tinted(base.g, acc.g), tinted(base.b, acc.b), opacity};
+    theme_.panel = panel;
+    const float softA = std::clamp(opacity * (dark ? 0.80f : 0.78f), 0.12f, 0.96f);
+    theme_.panelSoft = nui::Color{panel.r, panel.g, panel.b, softA};
+    theme_.side = nui::Color{panel.r, panel.g, panel.b, std::clamp(opacity * 0.76f, 0.15f, 0.92f)};
+    theme_.sideCard = nui::Color{panel.r, panel.g, panel.b, std::clamp(opacity * 0.72f, 0.12f, 0.90f)};
+    theme_.chrome = nui::Color{panel.r, panel.g, panel.b, std::clamp(opacity * 0.72f, 0.15f, 0.90f)};
+    // 高光越强，玻璃边缘越亮；性能模式只保留细线
+    const float edge = dark ? 0.22f + 0.38f * highlight : 0.20f + 0.34f * highlight;
+    theme_.lineStrong = dark ? nui::Color{1.0f, 0.94f, 0.99f, edge} : nui::Color{1.0f, 1.0f, 1.0f, std::clamp(edge + 0.18f, 0.22f, 0.92f)};
+    theme_.line = dark ? nui::Color{1.0f, 0.9f, 0.98f, 0.14f + 0.12f * highlight} : nui::Color{0.34f, 0.24f, 0.38f, 0.12f + 0.10f * highlight};
+    theme_.hover = dark ? nui::Color{0.72f, 0.60f, 0.88f, 0.16f + tint * 0.16f} : nui::Color{0.48f, 0.32f, 0.56f, 0.10f + tint * 0.12f};
+    theme_.selected = dark ? nui::Color{0.86f, 0.74f, 0.96f, 0.20f + tint * 0.18f} : nui::Color{0.48f, 0.32f, 0.56f, 0.16f + tint * 0.12f};
+}
+
+void Shell::DrawPlainBackground() {
+    const float W = static_cast<float>(width_), H = static_cast<float>(height_);
+    if (W < 4.0f || H < 4.0f) return;
+    const bool dark = theme_.dark;
+    auto parseHex = [](const Json& value, unsigned* out) -> bool {
+        if (!value.is_string()) return false;
+        std::string t = value.get<std::string>();
+        if (!t.empty() && t[0] == '#') t.erase(t.begin());
+        if (t.size() != 6) return false;
+        unsigned v = 0;
+        for (char ch : t) {
+            int n = -1;
+            if (ch >= '0' && ch <= '9') n = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') n = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F') n = ch - 'A' + 10;
+            if (n < 0) return false;
+            v = (v << 4) | static_cast<unsigned>(n);
+        }
+        *out = v; return true;
+    };
+    auto toHex = [](nui::Color c) -> unsigned {
+        auto ch = [](float v) -> unsigned { return static_cast<unsigned>(std::max(0.0f, std::min(1.0f, v)) * 255.0f + 0.5f); };
+        return (ch(c.r) << 16) | (ch(c.g) << 8) | ch(c.b);
+    };
+    auto mix = [](unsigned a, unsigned b, double t) -> unsigned {
+        t = std::max(0.0, std::min(1.0, t)); unsigned out = 0;
+        for (int sh : {16, 8, 0}) {
+            const double x = static_cast<double>((a >> sh) & 255), y = static_cast<double>((b >> sh) & 255);
+            out |= static_cast<unsigned>(static_cast<long long>(x + (y - x) * t) & 255) << sh;
+        }
+        return out;
+    };
+    unsigned stops[3]{};
+    bool custom = false;
+    const std::string key = dark ? "bgGradientDark" : "bgGradientLight";
+    const Json arr = JArr(settings_, key.c_str());
+    if (arr.size() >= 3) {
+        custom = parseHex(arr[0], &stops[0]) && parseHex(arr[1], &stops[1]) && parseHex(arr[2], &stops[2]);
+    }
+    const bool originalDefault = !custom && JStr(settings_, "accentColor", "#eef0ea") == "#eef0ea";
+    if (originalDefault) {
+        // 未自定义任何外观：完全复刻加入背景/玻璃前的原版纯色 + 细网格底纹
+        gfx_.Fill(nui::Rect{0.0f, 0.0f, W, H}, theme_.bg);
+        const float step = 36.0f;
+        const nui::Color grid = dark ? nui::Color{0.933f, 0.941f, 0.918f, 0.035f} : nui::Color{0.067f, 0.082f, 0.067f, 0.052f};
+        gfx_.Grid(nui::Rect{228.0f, 46.0f, W - 228.0f, H - 46.0f}, step, grid);
+        return;
+    }
+    if (!custom) {
+        // 默认背景色随主题强调色：同色相的三段柔和渐变（强调色 → 提亮 → 压暗）
+        const unsigned accent = toHex(theme_.accent);
+        if (dark) { stops[0] = mix(accent, 0x080909, 0.72); stops[1] = mix(accent, 0x101018, 0.45); stops[2] = mix(accent, 0x080909, 0.60); }
+        else { stops[0] = mix(accent, 0xffffff, 0.72); stops[1] = mix(accent, 0xffffff, 0.50); stops[2] = mix(accent, 0xffffff, 0.68); }
+    }
+    auto rgb = [&](unsigned hex, float a = 1.0f) { return nui::Rgb(hex, a); };
+    // 垂直方向三段线性渐变
+    const int bands = 80;
+    for (int i = 0; i < bands; ++i) {
+        const double t = (i + 0.5) / bands; // 0..1
+        unsigned c;
+        if (t < 0.5) c = mix(stops[0], stops[1], t * 2.0); else c = mix(stops[1], stops[2], (t - 0.5) * 2.0);
+        const float y = static_cast<float>(i) * H / bands;
+        gfx_.Fill(nui::Rect{0.0f, y, W, H / bands + 1.0f}, rgb(c));
+    }
+    // 原版的细腻方格纹理叠在纯色/渐变之上，透明度按明暗自动降低保证文字可读
+    const float lineA = dark ? 0.045f : 0.035f;
+    const float step = 36.0f;
+    for (float x = step; x < W; x += step) gfx_.Fill(nui::Rect{x, 0, 1, H}, dark ? nui::Color{1, 1, 1, lineA} : nui::Color{0.15f, 0.1f, 0.2f, lineA});
+    for (float y = step; y < H; y += step) gfx_.Fill(nui::Rect{0, y, W, 1}, dark ? nui::Color{1, 1, 1, lineA} : nui::Color{0.15f, 0.1f, 0.2f, lineA});
+}
+
+// ------------------------------------------------------------------ Horizon 风格像素日落背景
+// 参考 horizon-rust/horizon 的 launcher/scenery：渐变暮色天空 + 分带落日 + 星点 + 像素云
+// + 三层带边缘受光的山脊与树剪影 + 萤火虫。以固定种子在逻辑坐标下程序化绘制，
+// 无需图片资源；轻/深色主题各自取清晨/暮色调色板。
+void Shell::DrawScenery() {
+    const float W = static_cast<float>(width_);
+    const float H = static_cast<float>(height_);
+    if (W < 10.0f || H < 10.0f) return;
+    const std::string suffix = theme_.dark ? "Dark" : "Light";
+    const std::string mode = JStr(settings_, ("wallpaperMode" + suffix).c_str(), "dynamic");
+    if (mode == "off") { DrawPlainBackground(); return; }
+    const std::string scene = JStr(settings_, ("wallpaperScene" + suffix).c_str(), theme_.dark ? "dusk" : "morning");
+    const bool dark = theme_.dark;
+    const bool night = scene == "night";
+    const bool rain = scene == "rain";
+    const bool animate = mode == "dynamic";
+    const int speedPercent = std::clamp(static_cast<int>(JInt(settings_, "animationSpeed", 100)), 50, 200);
+
+    struct Rng {
+        unsigned int state;
+        explicit Rng(unsigned int seed) : state(seed) {}
+        double next() {
+            state += 0x6d2b79f5u;
+            unsigned int t = state;
+            t = (t ^ (t >> 15)) * (1u | t);
+            t = (t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
+            return static_cast<double>((t ^ (t >> 14))) / 4294967296.0;
+        }
+    };
+    struct Noise {
+        float v[256]{};
+        explicit Noise(unsigned int seed) {
+            Rng rng(seed);
+            for (int i = 0; i < 256; ++i) v[i] = static_cast<float>(rng.next());
+        }
+        double at(double x) const {
+            double value = 0.0, amp = 0.5, freq = 1.0, norm = 0.0;
+            for (int o = 0; o < 4; ++o) {
+                const double p = x * freq;
+                const double fl = std::floor(p);
+                const double frac = p - fl;
+                const long long i = static_cast<long long>(fl);
+                const double a = v[static_cast<size_t>(i & 255)];
+                const double b = v[static_cast<size_t>((i + 1) & 255)];
+                value += (a + (b - a) * frac * frac * (3.0 - 2.0 * frac)) * amp;
+                norm += amp;
+                amp *= 0.5;
+                freq *= 2.1;
+            }
+            return value / norm;
+        }
+    };
+    auto clampd = [](double v, double lo, double hi) { return std::max(lo, std::min(hi, v)); };
+    auto mixHex = [](unsigned a, unsigned b, double t) -> unsigned {
+        t = std::max(0.0, std::min(1.0, t));
+        unsigned out = 0;
+        for (int shift : {16, 8, 0}) {
+            const double x = static_cast<double>((a >> shift) & 255);
+            const double y = static_cast<double>((b >> shift) & 255);
+            const unsigned c = static_cast<unsigned>(static_cast<long long>(x + (y - x) * t) & 255);
+            out |= c << shift;
+        }
+        return out;
+    };
+    auto col = [&](unsigned hex, float alpha = 1.0f) -> nui::Color {
+        if (!dark && alpha >= 0.999f) {
+            // 清晨色调偏亮，降低过饱和让深色文字保持可读
+            const unsigned r = (hex >> 16) & 255, g = (hex >> 8) & 255, b = hex & 255;
+            const unsigned lr = static_cast<unsigned>(r * 0.88f + 255 * 0.12f);
+            const unsigned lg = static_cast<unsigned>(g * 0.86f + 255 * 0.14f);
+            const unsigned lb = static_cast<unsigned>(b * 0.86f + 255 * 0.14f);
+            return nui::Rgb((lr << 16) | (lg << 8) | lb, alpha);
+        }
+        return nui::Rgb(hex, alpha);
+    };
+
+    static const unsigned kSkyDusk[15] = {0x0a0919,0x0f0c28,0x151136,0x1d1444,0x281850,0x361b5b,0x481e66,0x5d236e,0x752873,0x902f76,0xab3a75,0xc64a71,0xde5f6a,0xef7c63,0xf89d62};
+    static const unsigned kSkyDawn[15] = {0x7d8fd4,0x8e9ae0,0xa6a0e6,0xc1a7e6,0xdaafde,0xedb8cf,0xf6bfc1,0xfbc7b3,0xffd0a8,0xffd8a2,0xffdf9f,0xffe2a4,0xffe6ab,0xffe9b2,0xffeeB8};
+    static const unsigned kSkyDuskLight[15] = {0x8d86cf,0xa08cd8,0xb892da,0xcf9bd7,0xe3a5cc,0xf1afbe,0xf9b9af,0xffc4a2,0xffcf98,0xffd790,0xffdd91,0xffe296,0xffe69c,0xffeaa4,0xffefad};
+    static const unsigned kSkyNightDark[15] = {0x040713,0x060a1c,0x080e26,0x0a1330,0x0d193b,0x101f47,0x142653,0x182e60,0x1d376e,0x23417c,0x2a4c8a,0x325997,0x3c67a4,0x4876b0,0x5786b8};
+    static const unsigned kSkyNightLight[15] = {0x6674bc,0x7482ca,0x8794d7,0x9da7e2,0xb2b8ea,0xc4c8ee,0xd3d5f1,0xe0def2,0xe9e3ef,0xf0e5e6,0xf5e8dc,0xf9ebd3,0xfceecd,0xfff1c8,0xfff4c4};
+    static const unsigned kSkyRainDark[15] = {0x070e1a,0x0a1322,0x0e1a2c,0x132337,0x182c43,0x1e374f,0x25435c,0x2d506a,0x365e78,0x406e87,0x4b7f96,0x5890a5,0x67a2b3,0x78b4c1,0x8cc5cd};
+    static const unsigned kSkyRainLight[15] = {0x778ca9,0x879db8,0x99aec7,0xacbfd3,0xbfd0df,0xd0dee8,0xdfe9ef,0xeaf1f4,0xf2f6f7,0xf8faf9,0xfcfcf9,0xfefdf8,0xfffdf7,0xfffef6,0xfffff5};
+    static const unsigned kMoonDark[7] = {0xffffff,0xf3f5ff,0xe7ebff,0xd9e0ff,0xc8d1fa,0xb7c2f2,0xa7b4ea};
+    static const unsigned kMoonLight[7] = {0xffffff,0xfbfbff,0xf4f3ff,0xeeeefa,0xe8e4f2,0xe2ddea,0xdcd6e2};
+    // 落日调色：暗色为炽热橙红，浅色为柔金桃色
+    static const unsigned kSunDusk[7] = {0xfff5d2,0xffe4a0,0xffca78,0xffac5f,0xff8c58,0xfb6c62,0xee5277};
+    static const unsigned kSunDawn[7] = {0xfffbe8,0xfff3d0,0xffe4b0,0xffd6a0,0xffc89a,0xffb69a,0xffa6a0};
+
+    const double landHeight = clampd(H * 0.30, 180.0, 320.0);
+    const double texel = clampd(std::round(W / 340.0), 3.0, 6.0);
+    const int w = static_cast<int>(std::ceil(W / texel));
+    const int h = static_cast<int>(std::ceil(H / texel));
+    const double land = landHeight / texel;
+    const int horizon = static_cast<int>(std::round(static_cast<double>(h) - land * 0.55));
+    const int rSun = static_cast<int>(std::round(land * 0.40 * 1.1));
+    const int sunX = static_cast<int>(std::round(w * 0.72));
+    const int sunY = static_cast<int>(std::round(static_cast<double>(horizon) - rSun * (0.45 + 0.10)));
+    const int fogTop = static_cast<int>(std::round(static_cast<double>(horizon) - land * 0.18));
+    const double skyHeight = horizon * texel;
+
+    auto skyAt = [&](double y) -> unsigned {
+        const double f = std::pow(clampd(y / static_cast<double>(std::max(1, horizon)), 0.0, 1.0), 2.3) * 11.0;
+        const int i = static_cast<int>(std::floor(f));
+        const unsigned* pal = dark ? kSkyDusk : kSkyDawn;
+        if (night) pal = dark ? kSkyNightDark : kSkyNightLight;
+        else if (rain) pal = dark ? kSkyRainDark : kSkyRainLight;
+        else if (scene == "dusk") pal = dark ? kSkyDusk : kSkyDuskLight;
+        else if (scene == "morning") pal = dark ? kSkyDusk : kSkyDawn;
+        return mixHex(pal[std::max(0, std::min(10, i))], pal[std::max(0, std::min(14, i + 1))], f - i);
+    };
+    auto glowAt = [&](int x) -> double {
+        const double d = static_cast<double>(x - sunX) / (static_cast<double>(w) * 0.3);
+        return std::exp(-d * d);
+    };
+
+    // 1) 暮色天空：按 texel 行绘制渐变，再叠加落日周围椭圆暖光晕
+    for (int y = 0; y <= horizon; ++y) {
+        const unsigned c = skyAt(static_cast<double>(y));
+        gfx_.Fill(nui::Rect{0.0f, static_cast<float>(y) * static_cast<float>(texel), W,
+                            static_cast<float>(texel) + 1.0f}, col(c));
+    }
+    for (int y = std::max(0, sunY - 5 * rSun); y <= horizon; ++y) {
+        const double g = glowAt(w / 2) * 0.0 + 1.0; (void)g;
+        const double dy = (static_cast<double>(y) - sunY) / (static_cast<double>(rSun) * 3.6);
+        const double band = std::exp(-dy * dy) * 0.10;
+        if (band > 0.004) {
+            gfx_.Fill(nui::Rect{0.0f, static_cast<float>(y) * static_cast<float>(texel), W,
+                                static_cast<float>(texel) + 1.0f},
+                      col(dark ? 0xff8d6a : 0xffe6b0, static_cast<float>(band)));
+        }
+    }
+    // 2) 星星（固定种子与 Horizon 场景一致），只在天空上方区域
+    Rng rng(7u);
+    const int starCount = static_cast<int>(std::round(W * skyHeight / 5200.0));
+    for (int i = 0; i < starCount; ++i) {
+        const double sx = rng.next() * W;
+        const double sy = 2.0 + std::pow(rng.next(), 1.8) * skyHeight * 0.75;
+        const double size = rng.next() < 0.15 ? 1.8 : 1.0 + rng.next() * 0.4;
+        const double b = rng.next() < 0.1 ? 0.8 + rng.next() * 0.2 : 0.25 + rng.next() * 0.4;
+        const double phase = rng.next() * 6.283185307;
+        const double speed = 0.5 + rng.next() * 2.0;
+        const bool sparkle = rng.next() < 0.06;
+        const bool cool = rng.next() < 0.35;
+        (void)speed;
+        if (rain) continue;
+        if (!dark && !night && i % 3 != 0) continue;
+        const float twinkle = static_cast<float>(0.72 + 0.28 * std::sin(phase));
+        const float alpha = static_cast<float>(b) * twinkle * (dark ? 1.0f : (night ? 0.9f : 0.55f));
+        const unsigned starHex = cool ? 0xd2c8ffu : 0xfff3e4u;
+        gfx_.Fill(nui::Rect{static_cast<float>(sx), static_cast<float>(sy),
+                            static_cast<float>(size), static_cast<float>(size)}, col(starHex, alpha));
+        if (sparkle && dark) {
+            gfx_.Fill(nui::Rect{static_cast<float>(sx - 3), static_cast<float>(sy + size / 2 - 0.5), 7.0f, 1.0f}, col(0xfff3e4, alpha * 0.5f));
+            gfx_.Fill(nui::Rect{static_cast<float>(sx + size / 2 - 0.5), static_cast<float>(sy - 3), 1.0f, 7.0f}, col(0xfff3e4, alpha * 0.5f));
+        }
+    }
+    // 3) 像素云：与 Horizon 相同的随机序列和体素轮廓算法
+    struct Cloud { double x0; int y, w, h; std::vector<unsigned char> mask; double speed, depth; unsigned body; double rimBase; };
+    std::vector<Cloud> clouds;
+    auto makeCloud = [&](int cw, int ch) -> std::vector<unsigned char> {
+        std::vector<unsigned char> mask(static_cast<size_t>(std::max(0, cw * ch)), 0);
+        auto lobe = [&](int from, int to) {
+            int left = from, right = to, y = ch;
+            while (y > 0 && right - left > 3) {
+                int k = std::min(y, 1 + static_cast<int>(std::floor(rng.next() * 2.0)));
+                while (k > 0) {
+                    y -= 1;
+                    for (int x = left; x < right; ++x) mask[static_cast<size_t>(y * cw + x)] = 1;
+                    k -= 1;
+                }
+                const double span = static_cast<double>(right - left);
+                left += static_cast<int>(std::max(1.0, std::round(span * (0.06 + rng.next() * 0.2))));
+                right -= static_cast<int>(std::max(1.0, std::round(span * (0.06 + rng.next() * 0.2))));
+            }
+        };
+        lobe(0, cw);
+        if (cw > 24 && rng.next() < 0.75) {
+            const int a = static_cast<int>(std::round(cw * (0.1 + rng.next() * 0.4)));
+            const int to = std::min(cw, a + static_cast<int>(std::round(cw * (0.35 + rng.next() * 0.2))));
+            lobe(a, to);
+        }
+        for (int i = 0; i < cw * ch; ++i) {
+            if (mask[static_cast<size_t>(i)] == 0) continue;
+            if (i >= (ch - 1) * cw) mask[static_cast<size_t>(i)] = 2;
+            else if (i < cw || mask[static_cast<size_t>(i - cw)] == 0) mask[static_cast<size_t>(i)] = 3;
+        }
+        return mask;
+    };
+    auto addCloud = [&](double y, double cw, double ch, double speed, double depth) {
+        const double t = clampd((y - horizon * 0.45) / (horizon * 0.55), 0.0, 1.0);
+        const double x0 = rng.next() * (w + cw);
+        const int icw = static_cast<int>(std::round(cw)), ich = static_cast<int>(std::round(ch));
+        Cloud c;
+        c.x0 = x0; c.y = static_cast<int>(std::round(y)); c.w = icw; c.h = ich;
+        c.mask = makeCloud(icw, ich); c.speed = speed; c.depth = depth;
+        const unsigned cloudHigh = night ? (dark ? 0x343a72 : 0xf4f1ff) : rain ? (dark ? 0x232e45 : 0xf0f4f8) : (dark ? 0x5f2c7c : 0xffffff);
+        const unsigned cloudLow = night ? (dark ? 0x6d6dab : 0xfff8f0) : rain ? (dark ? 0x3e5069 : 0xffffff) : (dark ? 0xc95985 : 0xfff0dc);
+        const unsigned cloudMix = mixHex(cloudHigh, cloudLow, t * t);
+        unsigned bodyHex = mixHex(skyAt(y), cloudMix, 0.55);
+        if (dark) bodyHex = mixHex(skyAt(y), cloudMix, 0.55); else bodyHex = mixHex(skyAt(y), cloudMix, 0.72);
+        c.body = bodyHex; c.rimBase = 0.25 + t * 0.45;
+        clouds.push_back(std::move(c));
+    };
+    for (int i = 0; i < 3; ++i) {
+        const double cw = (120.0 + rng.next() * 140.0) / texel;
+        const double y = horizon - land * (0.45 + rng.next() * 0.25);
+        const double ch = cw * (0.2 + rng.next() * 0.06);
+        const double speed = 0.5 + rng.next() * 0.8;
+        addCloud(y, cw, ch, speed, 0.4);
+    }
+    for (int i = 0; i < 5; ++i) {
+        const double y = horizon - 5.0 - rng.next() * land * 0.4;
+        const double cw = w * (0.08 + rng.next() * 0.12);
+        const double ch = 3.0 + rng.next() * 3.0;
+        const double speed = 1.0 + rng.next() * 1.6;
+        addCloud(y, cw, ch, speed, 0.8);
+    }
+    const double rawTime = static_cast<double>(GetTickCount64() % 100000000ULL) * 0.001;
+    const double time = animate ? rawTime * static_cast<double>(speedPercent) / 100.0 : 0.0;
+    for (const auto& c : clouds) {
+        const double span = static_cast<double>(w + c.w + 16);
+        double shifted = std::fmod(c.x0 + c.speed * time, span);
+        if (shifted < 0) shifted += span;
+        const int left = static_cast<int>(std::round(shifted)) - c.w - 8;
+        for (int cy = 0; cy < c.h; ++cy) {
+            const int y = c.y + cy;
+            if (y < 0 || y >= h) continue;
+            int runStart = -1; int runColor = 0;
+            auto flush = [&](int end) {
+                if (runStart < 0 || end <= runStart) return;
+                const float yy = static_cast<float>(y) * static_cast<float>(texel);
+                gfx_.Fill(nui::Rect{static_cast<float>(runStart) * static_cast<float>(texel), yy,
+                                    static_cast<float>(end - runStart) * static_cast<float>(texel) + 0.5f,
+                                    static_cast<float>(texel) + 0.5f},
+                          col(static_cast<unsigned>(runColor), dark ? 0.92f : 0.80f));
+                runStart = -1;
+            };
+            for (int cx = 0; cx < c.w; ++cx) {
+                const int x = left + cx;
+                const unsigned char m = c.mask[static_cast<size_t>(cy * c.w + cx)];
+                if (m == 0 || x < 0 || x >= w) { flush(x); continue; }
+                unsigned color;
+                if (dark) {
+                    if (m == 2) color = mixHex(c.body, 0xffb27c, c.rimBase + 0.5 * glowAt(x));
+                    else if (m == 3) color = mixHex(c.body, 0xf3a6bd, 0.14);
+                    else color = c.body;
+                } else {
+                    if (m == 2) color = mixHex(c.body, 0xffc2a8, c.rimBase + 0.4 * glowAt(x));
+                    else if (m == 3) color = mixHex(c.body, 0xffffff, 0.30);
+                    else color = c.body;
+                }
+                const int ic = static_cast<int>(color);
+                if (runStart < 0) { runStart = x; runColor = ic; }
+                else if (ic != runColor) { flush(x); runStart = x; runColor = ic; }
+            }
+            flush(left + c.w);
+        }
+    }
+    // 4) 落日：圆盘切成一段段向下漂移的横条，越靠近底部缝隙越宽
+    const int stripe = std::max(4, static_cast<int>(std::round(rSun / 5.0)));
+    const double sunPhase = time * 2.2;
+    const int first = static_cast<int>(std::ceil(sunY - rSun));
+    const int last = std::min(h - 1, static_cast<int>(std::floor(sunY + rSun)));
+    const unsigned* sunPal = night ? (dark ? kMoonDark : kMoonLight) : (dark ? kSunDusk : kSunDawn);
+    for (int y = first; rain ? false : y <= last; ++y) {
+        if (y < 0) continue;
+        const double dy = static_cast<double>(y) + 0.5 - sunY;
+        const double halfSq = static_cast<double>(rSun) * rSun - dy * dy;
+        if (halfSq <= 1e-9) continue;
+        const double half = std::sqrt(halfSq);
+        const double v = (dy + rSun) / (2.0 * rSun);
+        if (v > 0.38) {
+            const double gap = 1.0 + (v - 0.38) / (1.0 - 0.38) * stripe * 0.6;
+            double rem = std::fmod(static_cast<double>(y) - sunY - sunPhase, static_cast<double>(stripe));
+            if (rem < 0) rem += stripe;
+            if (rem < gap) continue;
+        }
+        const double f = v * 6.0;
+        const int i = std::max(0, std::min(5, static_cast<int>(std::floor(f))));
+        const unsigned c = mixHex(sunPal[i], sunPal[i + 1], f - i);
+        const int from = std::max(0, static_cast<int>(std::round(sunX - half)));
+        const int to = std::min(w, static_cast<int>(std::round(sunX + half)));
+        if (to > from) {
+            gfx_.Fill(nui::Rect{static_cast<float>(from) * static_cast<float>(texel),
+                                static_cast<float>(y) * static_cast<float>(texel),
+                                static_cast<float>(to - from) * static_cast<float>(texel) + 0.5f,
+                                static_cast<float>(texel) + 0.5f}, col(c, dark ? 1.0f : 0.96f));
+        }
+    }
+    (void)fogTop;
+    // 5) 三层山脊：远/中/近，每层用噪声生成阶梯状轮廓，朝向太阳的受光面加暖色轮廓光
+    const int cols = w + 40;
+    struct RidgeDef { unsigned seed; double baseAmpMul; int block; double feature; double valley; double depth; unsigned color; unsigned rim; double rimStrength; };
+    const unsigned farColor = dark ? (night ? 0x1c2248 : rain ? 0x1d2b40 : 0x3f1f5c) : (night ? 0x9fa4d4 : rain ? 0x97a9bc : 0xb594c9);
+    const unsigned farRim = dark ? (night ? 0x7685cc : rain ? 0x57748c : 0xc45a7f) : (night ? 0xe9ecff : rain ? 0xeef6ff : 0xffd9c2);
+    const unsigned midColor = dark ? (night ? 0x111631 : rain ? 0x131e30 : 0x25123e) : (night ? 0x7e84bb : rain ? 0x778ca3 : 0x8e72b0);
+    const unsigned midRim = dark ? (night ? 0x495495 : rain ? 0x39546c : 0x7a3068) : (night ? 0xc7cdf2 : rain ? 0xd4e2ee : 0xf3b5be);
+    const unsigned nearColor = dark ? (night ? 0x080b19 : rain ? 0x0a1320 : 0x100a1f) : (night ? 0x565b94 : rain ? 0x51657e : 0x6a4b8e);
+    const unsigned nearRim = dark ? (night ? 0x2f3766 : rain ? 0x21364a : 0x2c1640) : (night ? 0x9ea4d0 : rain ? 0xaebfd0 : 0xd7a0bb);
+    const RidgeDef rdefs[3] = {
+        {11u, 0.0, 2, 170.0, 0.20, 0.25, farColor, farRim, 1.0},
+        {23u, 0.22, 3, 130.0, 0.35, 0.55, midColor, midRim, 0.8},
+        {37u, 0.50, 4, 100.0, 0.50, 1.0, nearColor, nearRim, 0.6},
+    };    std::vector<int> nearTop;
+    for (int layer = 0; layer < 3; ++layer) {
+        const RidgeDef& rd = rdefs[layer];
+        const double amp = (layer == 0 ? land * 0.30 : (layer == 1 ? land * 0.36 : land * 0.38));
+        const double base = static_cast<double>(horizon) + land * rd.baseAmpMul;
+        Noise noise(rd.seed);
+        std::vector<int> top(static_cast<size_t>(cols), 0);
+        int i = 0;
+        while (i < cols) {
+            const double x = static_cast<double>(i - 20) + rd.block / 2.0;
+            const double d = std::abs(x - sunX) / (w * 0.5);
+            const double env = rd.valley + (1.0 - rd.valley) * std::min(1.0, d * d * 1.8);
+            const double v = clampd((noise.at(x * texel / rd.feature) - 0.2) / 0.6, 0.0, 1.0);
+            const int y = static_cast<int>(std::round((base - amp * env * v) / rd.block)) * rd.block;
+            for (int k = 0; k < rd.block && i + k < cols; ++k) top[static_cast<size_t>(i + k)] = y;
+            i += rd.block;
+        }
+        if (layer == 2) nearTop = top;
+        for (int c = 0; c < cols; ++c) {
+            const int t = top[static_cast<size_t>(c)];
+            const int left = top[static_cast<size_t>(std::max(0, c - 1))];
+            const int right = top[static_cast<size_t>(std::min(cols - 1, c + 1))];
+            const double glow = glowAt(std::max(0, std::min(w - 1, c - 20)));
+            const unsigned rimHex = mixHex(rd.color, rd.rim, glow * rd.rimStrength);
+            const unsigned bodyHex = rd.color;
+            const float x = static_cast<float>(c - 20) * static_cast<float>(texel);
+            const int rimRows = std::max(0, std::max(left, right) - t) + 1;
+            const float y0 = static_cast<float>(t) * static_cast<float>(texel);
+            const float bottom = (static_cast<float>(h) + 1.0f) * static_cast<float>(texel);
+            // 先填主体（rim 条覆盖顶部若干 texel）
+            gfx_.Fill(nui::Rect{x, y0, static_cast<float>(texel) + 0.6f, bottom - y0}, col(bodyHex));
+            gfx_.Fill(nui::Rect{x, y0, static_cast<float>(texel) + 0.6f,
+                                static_cast<float>(rimRows) * static_cast<float>(texel) + 0.4f},
+                      col(rimHex, dark ? 0.95f : 0.90f));
+        }
+        if (layer == 2) {
+            // 近景山脊上的树剪影：随机列 + 三种像素树形
+            static const char* kTrees[3][9] = {
+                {"..###..", ".#####.", "#######", "#######", ".#####.", "...#...", "...#...", nullptr, nullptr},
+                {"..#..", "..#..", ".###.", "..#..", ".###.", "#####", "..#..", "..#..", nullptr},
+                {".###.", "#####", "#####", "..#..", "..#..", nullptr, nullptr, nullptr, nullptr}
+            };
+            static const int kTreeRows[3] = {7, 8, 5};
+            int col0 = 20 + static_cast<int>(std::floor(rng.next() * 12.0));
+            while (col0 < cols - 8) {
+                const int sprite = static_cast<int>(std::floor(rng.next() * 3.0));
+                const int rowsT = kTreeRows[sprite];
+                const int ground = nearTop[static_cast<size_t>(col0)];
+                int trunk = 0; bool found = false;
+                for (int k = 0; k < 8; ++k) { if (kTrees[sprite][rowsT - 1][k] == '#') { trunk = k; found = true; break; } }
+                if (found) {
+                    for (int ty = 0; ty < rowsT; ++ty) {
+                        const char* row = kTrees[sprite][ty];
+                        for (int tx = 0; tx < 7 && row[tx]; ++tx) {
+                            if (row[tx] != '#') continue;
+                            const int c = col0 - trunk + tx;
+                            if (c < 0 || c >= cols) continue;
+                            const int yT = ground - rowsT + ty;
+                            gfx_.Fill(nui::Rect{static_cast<float>(c - 20) * static_cast<float>(texel),
+                                                static_cast<float>(yT) * static_cast<float>(texel),
+                                                static_cast<float>(texel) + 0.6f, static_cast<float>(texel) + 0.6f},
+                                      col(rd.color));
+                        }
+                    }
+                }
+                col0 += 14 + static_cast<int>(std::floor(rng.next() * 30.0));
+            }
+        }
+    }
+    // 6) 山间萤火虫：暖黄小光点 + 光晕，缓慢呼吸
+    const int flyCount = static_cast<int>(std::round(static_cast<double>(w) / 36.0));
+    for (int i = 0; i < flyCount; ++i) {
+        const double fx = rng.next() * w;
+        const double fy = horizon + land * (0.3 + rng.next() * 0.6);
+        const double phase = rng.next() * 6.283185307;
+        const double blink = 0.6 + rng.next() * 0.9;
+        const double pulse = 0.45 + 0.55 * (0.5 + 0.5 * std::sin(time * blink + phase));
+        (void)pulse;
+        const float px = static_cast<float>(fx * texel);
+        const float py = static_cast<float>(fy * texel);
+        gfx_.FillCircle(px, py, 5.0f, col(0xffd98c, dark ? 0.12f : 0.16f));
+        gfx_.FillCircle(px, py, 2.0f, col(0xffe4a8, dark ? 0.72f : 0.6f));
+        gfx_.Fill(nui::Rect{px - 1, py - 1, 2, 2}, col(0xfff6d4, dark ? 0.95f : 0.8f));
+    }
+    // 7) 雨天场景：三层深度的细雨（近处快而亮长，远处慢而淡短），带霓虹蓝/粉/青色调
+    if (rain) {
+        struct Drop { double x, speed, len, alpha; int depth; unsigned hue; };
+        static std::vector<Drop> drops;
+        if (drops.empty()) {
+            Rng rr(1337u);
+            for (int i = 0; i < 130; ++i) {
+                Drop d;
+                d.x = rr.next(); d.depth = i % 3; rr.next();
+                d.speed = (d.depth == 0 ? 0.42 : d.depth == 1 ? 0.72 : 1.12) * (0.85 + rr.next() * 0.3);
+                d.len = d.depth == 0 ? 7.0 + rr.next() * 5.0 : d.depth == 1 ? 14.0 + rr.next() * 8.0 : 26.0 + rr.next() * 14.0;
+                d.alpha = d.depth == 0 ? 0.22 + rr.next() * 0.10 : d.depth == 1 ? 0.34 + rr.next() * 0.14 : 0.50 + rr.next() * 0.22;
+                const double pick = rr.next();
+                d.hue = pick < 0.42 ? 0x8ab6ff : pick < 0.78 ? 0xff8fe0 : 0x8ef0ff;
+                drops.push_back(d);
+            }
+        }
+        const double rainTime = animate ? rawTime * static_cast<double>(speedPercent) / 100.0 : 0.0;
+        const float rainAlpha = dark ? 1.0f : 0.55f;
+        for (const auto& d : drops) {
+            const double span = H + d.len + 40.0;
+            double yy = std::fmod(rainTime * d.speed * 240.0 + d.x * span * 3.7, span);
+            if (yy < 0) yy += span;
+            const float x = static_cast<float>(d.x) * W + static_cast<float>(rainTime * d.speed * 32.0);
+            const float wrappedX = static_cast<float>(std::fmod(static_cast<double>(x), static_cast<double>(W)));
+            const float y = static_cast<float>(yy) - static_cast<float>(d.len);
+            const float thick = d.depth == 0 ? 1.0f : d.depth == 1 ? 1.3f : 1.8f;
+            gfx_.Fill(nui::Rect{wrappedX, y, thick, static_cast<float>(d.len)}, col(d.hue, static_cast<float>(d.alpha) * rainAlpha));
+            if (d.depth == 2) {
+                gfx_.Fill(nui::Rect{static_cast<float>(wrappedX + d.len * 0.12), y + static_cast<float>(d.len), thick * 0.8f, 5.0f}, col(d.hue, static_cast<float>(d.alpha * 0.45) * rainAlpha));
+            }
+        }
     }
 }
 

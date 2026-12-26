@@ -172,6 +172,9 @@ class Shell {
     void AddLog(const std::string& level, const std::string& message);
 
     // ---- 绘制
+    void DrawScenery();
+    void DrawPlainBackground();  // 关闭壁纸时的纯色/多段渐变背景（跟随强调色或手动色标）
+    void ApplyGlassTheme();      // 按液态玻璃设置刷新主题面板的透明度/染色/描边高光  // Horizon 风格像素日落背景（渐变天空/落日/云/山脊/萤火虫）
     void DrawTitlebar(nui::Rect bar);
     void DrawSidebar(nui::Rect bar);
     void DrawTasks(nui::Rect content);
@@ -278,6 +281,7 @@ class Shell {
     std::string selectedLoader_ = "vanilla";  // 下载页当前选中的加载器（选项卡片，点主按钮才开始安装）
     std::string selectedLoaderVersion_;  // 已选加载器具体版本；空 = 默认最新版
     bool loaderVersionPickerOpen_ = false;  // 加载器版本选择弹窗
+    std::string loaderInstallPendingId_;  // 正在安装的加载器目标实例；非空时阻止重复点击并发安装
     std::string installedSelected_;    // 已安装页右侧面板正在编辑的版本
     std::string panelBufferId_;        // 面板上次同步过的版本，用于刷新名字输入框
     std::string versionFilter_;

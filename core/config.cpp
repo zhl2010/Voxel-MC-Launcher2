@@ -196,6 +196,23 @@ nlohmann::json DefaultSettings() {
         {"jvmArgs", ""},
         {"uiScale", 100},
         {"fontScale", 100},
+        // ---- 壁纸 / 液态玻璃外观（浅色、深色分别保存壁纸模式、场景、背景渐变、玻璃透明度）
+        {"appearanceDefaultsVersion", 2},
+        {"wallpaperModeLight", "off"},
+        {"wallpaperModeDark", "off"},
+        {"wallpaperSceneLight", "morning"},
+        {"wallpaperSceneDark", "dusk"},
+        {"animationSpeed", 100},
+        {"bgGradientLight", nlohmann::json::array({"", "", ""})},
+        {"bgGradientDark", nlohmann::json::array({"", "", ""})},
+        {"bgFollowAccent", true},
+        {"glassBlur", 0},
+        {"glassTint", 0},
+        {"glassRefraction", 0},
+        {"glassHighlight", 60},
+        {"glassOpacityLight", 100},
+        {"glassOpacityDark", 100},
+        {"glassPerformanceMode", false},
         {"accentColor", "#eef0ea"},
         {"themeMode", "light"},
         {"gameDir", ""},
@@ -233,7 +250,8 @@ void CoerceTypes(nlohmann::json& settings) {
         const bool typeOk = it.value().is_number()
                                 ? value.is_number()
                                 : it.value().is_boolean() ? value.is_boolean()
-                                                          : value.is_string();
+                                : it.value().is_array() ? value.is_array()
+                                                        : value.is_string();
         if (!typeOk) settings[it.key()] = it.value();
     }
 }
@@ -260,6 +278,18 @@ nlohmann::json LoadSettings() {
 
     nlohmann::json merged = MergeAllowed(parsed["settings"], defaults);
     CoerceTypes(merged);
+
+    // 外观迁移：旧版本没有外观版本标记时，壁纸/液态玻璃/背景色全部恢复原版默认外观
+    if (!parsed["settings"].contains("appearanceDefaultsVersion")) {
+        for (const char* key : {"wallpaperModeLight", "wallpaperModeDark", "wallpaperSceneLight",
+                                "wallpaperSceneDark", "animationSpeed", "bgGradientLight",
+                                "bgGradientDark", "bgFollowAccent", "glassBlur", "glassTint",
+                                "glassRefraction", "glassHighlight", "glassOpacityLight",
+                                "glassOpacityDark", "glassPerformanceMode"}) {
+            merged[key] = defaults[key];
+        }
+        merged["appearanceDefaultsVersion"] = defaults["appearanceDefaultsVersion"];
+    }
 
     // 与旧版一致：minMemory 必须小于 maxMemory
     if (merged["minMemory"].get<int>() >= merged["maxMemory"].get<int>()) {

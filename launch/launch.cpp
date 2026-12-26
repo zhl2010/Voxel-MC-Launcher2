@@ -9,6 +9,10 @@
 
 #include "platform/process.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -29,6 +33,32 @@ constexpr long long kCommandLineLimit = 30000;
 #else
 constexpr long long kCommandLineLimit = 120000;
 #endif
+
+// 游戏/Java 的 stdout 在中文 Windows 上可能是 GBK 等本地代码页（不是 UTF-8）；
+// 直接塞进 nlohmann JSON 会在 dump() 抛 type_error.316，导致启动流程被误报失败。
+// 优先按 UTF-8 验证，失败则按系统 ANSI 代码页（CP_ACP）解码为 UTF-8。
+std::string DecodeConsoleText(const std::string& raw) {
+#ifdef _WIN32
+    if (raw.empty()) return raw;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), static_cast<int>(raw.size()),
+                            nullptr, 0) > 0) {
+        return raw;
+    }
+    const UINT acp = GetACP();
+    const int wideLen = MultiByteToWideChar(acp, 0, raw.data(), static_cast<int>(raw.size()),
+                                            nullptr, 0);
+    if (wideLen > 0) {
+        std::wstring wide(static_cast<size_t>(wideLen), L'\0');
+        MultiByteToWideChar(acp, 0, raw.data(), static_cast<int>(raw.size()), wide.data(), wideLen);
+        return WideToUtf8(wide);
+    }
+#endif
+    // 兜底：保留 ASCII，非法字节替换为占位符，绝不让 JSON 序列化崩溃
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) out.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
+    return out;
+}
 
 std::string NowIso() {
     using namespace std::chrono;
@@ -951,8 +981,9 @@ void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json s
     logStream << std::unitbuf;
     auto writeLog = [&](const std::string& line, const std::string& level) {
         const std::string iso = NowIso();
-        emitSession("log", nlohmann::json{{"level", level}, {"message", line}, {"time", iso}});
-        if (logStream) logStream << "[" << iso << "] [" << level << "] " << line << "\r\n";
+        const std::string safeLine = DecodeConsoleText(line);
+        emitSession("log", nlohmann::json{{"level", level}, {"message", safeLine}, {"time", iso}});
+        if (logStream) logStream << "[" << iso << "] [" << level << "] " << safeLine << "\r\n";
     };
 
     // 逐行转发游戏控制台输出。

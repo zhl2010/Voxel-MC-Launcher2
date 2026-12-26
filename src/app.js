@@ -1,7 +1,7 @@
 const api = window.voxel
 
 const PAGE_TITLES = {
-  home: '游戏大厅',
+  home: '首页',
   versions: '版本下载',
   mods: '内容下载',
   settings: '设置',

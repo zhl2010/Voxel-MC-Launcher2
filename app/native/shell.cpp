@@ -691,6 +691,10 @@ void Shell::InstallLoader(const std::string& loaderKey) {
         InstallSelected();
         return;
     }
+    if (!loaderInstallPendingId_.empty()) {
+        ShowToast("正在安装 " + loaderInstallPendingId_ + "，请等待当前安装完成", true);
+        return;
+    }
 
     // 必须挂在最底层的原版版本上，避免实例套实例
     std::string gameVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
@@ -700,9 +704,12 @@ void Shell::InstallLoader(const std::string& loaderKey) {
                  {"customName", row->id + "-" + loaderKey}};
 
     dismissedTaskIds_.erase("loader:" + gameVersion);
+    loaderInstallPendingId_ = JStr(payload, "customName");
+    if (loaderInstallPendingId_.empty()) loaderInstallPendingId_ = gameVersion + "-" + loaderKey;
     ShowToast("开始安装 " + loader->label + " 加载器");
     api_->Call("loader_install", Json{{"payload", payload}},
                [this](bool ok, const Json& data, const std::string& error) {
+        loaderInstallPendingId_.clear();
         if (!ok) {
             ShowToast("加载器安装失败：" + error, true);
             AddLog("ERROR", "加载器安装失败：" + error);

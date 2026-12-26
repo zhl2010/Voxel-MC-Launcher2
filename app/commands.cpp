@@ -181,6 +181,21 @@ void Commands::Register() {
         const std::string customName = payload.value("customName", std::string());
         // 前端按 "loader:<游戏版本>" 登记任务行，游戏文件下载的进度就能显示出来
         const std::string taskId = "loader:" + mcVersion;
+        const std::string installKey = customName.empty() ? mcVersion + "|" + loader : customName;
+        {
+            std::lock_guard<std::mutex> lock(loaderInstallsMutex_);
+            if (loaderInstalls_.count(installKey)) {
+                reply.Fail("该加载器实例正在安装中，请等待当前安装完成");
+                return;
+            }
+            loaderInstalls_.insert(installKey);
+        }
+        // RAII：无论安装成功、失败还是抛异常，结束后都释放占位
+        std::unique_ptr<void, std::function<void(void*)>> installGuard(
+            reinterpret_cast<void*>(1), [this, installKey](void*) {
+                std::lock_guard<std::mutex> lock(loaderInstallsMutex_);
+                loaderInstalls_.erase(installKey);
+            });
         auto cancel = std::make_shared<std::atomic<bool>>(false);
         setDownloadCancel(taskId, cancel);
         const auto progress = [this, taskId](const nlohmann::json& data) {
