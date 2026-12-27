@@ -50,6 +50,9 @@ class Commands {
 
     void Register();
 
+    // 关闭启动器时：请求取消所有仍在进行的下载/校验/安装和启动中会话。
+    void CancelAll();
+
     nlohmann::json Settings();
 
   private:

@@ -170,6 +170,7 @@ class Shell {
     void OnEvent(const std::string& name, const Json& payload);
     void OnGameEvent(const std::string& type, const Json& data);
     void UpdateTask(const Json& data);
+    void FinishTask(const std::string& taskId, bool ok, const std::string& error = std::string());
     void AddLog(const std::string& level, const std::string& message);
 
     // ---- 绘制
@@ -179,6 +180,7 @@ class Shell {
     void ApplyGlassTheme();      // 按液态玻璃设置刷新主题面板的透明度/染色/描边高光  // Horizon 风格像素日落背景（渐变天空/落日/云/山脊/萤火虫）
     void DrawTitlebar(nui::Rect bar);
     void DrawSidebar(nui::Rect bar);
+    void DrawSidebarTasks(nui::Rect area);
     void DrawTasks(nui::Rect content);
     void DrawToasts(nui::Rect content);
     void DrawBoot();
@@ -336,6 +338,15 @@ class Shell {
     bool debugOverlay_ = false;   // 调试叠层，F12 开关
     std::string debugPage_;       // 调试叠层显示的当前页 id（Paint 时更新，避免枚举跨文件暴露）
     ULONGLONG lastPaintAt_ = 0;   // 上一帧绘制结束时间，算帧间隔
+
+    // 系统 CPU 占用采样（GetSystemTimes 差分，任务管理器风格的历史柱状图；每秒采样一次）
+    void SampleCpuUsage();
+    double cpuPercent_ = -1.0;            // <0 表示还没完成第一次差分
+    ULONGLONG cpuLastSample_ = 0;
+    unsigned long long cpuPrevIdle_ = 0;
+    unsigned long long cpuPrevKernel_ = 0;
+    unsigned long long cpuPrevUser_ = 0;
+    std::vector<float> cpuHistory_;       // 最近若干次采样百分比（最多 48 个）
     double frameMs_ = 0;          // 最近一次 Paint 耗时（毫秒）
     double frameIntervalMs_ = 0;  // 最近两次 Paint 的间隔（毫秒）
     // 液态玻璃真模糊（H-1a）：由 ApplyGlassTheme 按当前设置刷新，Paint 据此决定是否抓取背景

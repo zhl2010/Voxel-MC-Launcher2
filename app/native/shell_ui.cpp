@@ -211,7 +211,37 @@ void Shell::Tick() {
         toast_.clear();
         toastAt_ = 0;
     }
+    SampleCpuUsage();
     Invalidate();
+}
+
+// 系统总体 CPU 占用：用内核累计的 idle/kernel/user 时间做差分（与任务管理器口径接近）。
+// 由 Tick 驱动，约每秒采样一次；第一次只建立基线，所以刚启动的一瞬间显示 --%。
+void Shell::SampleCpuUsage() {
+    const ULONGLONG now = GetTickCount64();
+    if (cpuLastSample_ != 0 && now - cpuLastSample_ < 900) return;
+    FILETIME ftIdle{}, ftKernel{}, ftUser{};
+    if (!GetSystemTimes(&ftIdle, &ftKernel, &ftUser)) return;
+    auto toU64 = [](const FILETIME& ft) {
+        return (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    };
+    const unsigned long long idle = toU64(ftIdle);
+    const unsigned long long kernel = toU64(ftKernel);
+    const unsigned long long user = toU64(ftUser);
+    if (cpuLastSample_ != 0) {
+        const unsigned long long dIdle = idle - cpuPrevIdle_;
+        const unsigned long long dTotal = (kernel - cpuPrevKernel_) + (user - cpuPrevUser_);
+        if (dTotal > 0) {
+            const double busy = static_cast<double>(dTotal > dIdle ? dTotal - dIdle : 0);
+            cpuPercent_ = std::clamp(busy * 100.0 / static_cast<double>(dTotal), 0.0, 100.0);
+            cpuHistory_.push_back(static_cast<float>(cpuPercent_));
+            if (cpuHistory_.size() > 48) cpuHistory_.erase(cpuHistory_.begin());
+        }
+    }
+    cpuPrevIdle_ = idle;
+    cpuPrevKernel_ = kernel;
+    cpuPrevUser_ = user;
+    cpuLastSample_ = now;
 }
 
 // ------------------------------------------------------------------ 主绘制
@@ -334,7 +364,7 @@ void Shell::Paint() {
     if (!iconPickerVersion_.empty()) DrawIconPicker(content);
     if (loaderVersionPickerOpen_) DrawLoaderVersionPicker(content);
     if (modPickerOpen_) DrawModPicker(content);
-    DrawTasks(content);
+    // 下载/安装任务统一显示在左侧栏（DrawSidebarTasks），不再使用右下角悬浮任务面板。
     DrawToasts(content);
     if (debug_ && debugOverlay_) DrawDebugOverlay(content);
     if (!booted_) DrawBoot();
@@ -572,30 +602,116 @@ void Shell::DrawSidebar(nui::Rect bar) {
                   nui::Rect{account.Right() - 22, account.y + 20, 12, 12}, theme_.muted, 1.5f);
     if (ui_.ClickArea("side-account", account)) page_ = Page::Account;
 
-    const float statusH = 84.0f;
-    nui::Rect status{inner.x, account.y - 12 - statusH, inner.w, statusH};
-    gfx_.Fill(status, theme_.sideCard);
-    gfx_.Frame(status, theme_.sideLine);
-    // 顶部 3px 斜纹条
-    for (float sx = status.x + 1; sx < status.Right() - 1; sx += 14) {
-        gfx_.Fill(nui::Rect{sx, status.y + 1, std::min(7.0f, status.Right() - 1 - sx), 3},
-                  nui::Color{theme_.accent.r, theme_.accent.g, theme_.accent.b, 0.5f});
+    // 红色标注区域：左侧栏用于查看和管理当前的下载/安装/校验任务（取代原来的底部状态卡）。
+    DrawSidebarTasks(nui::Rect{inner.x, y + 14, inner.w, account.y - 12 - (y + 14)});
+}
+
+void Shell::DrawSidebarTasks(nui::Rect area) {
+    if (area.h < 64.0f) return;
+    gfx_.Fill(area, theme_.sideCard);
+    gfx_.Frame(area, theme_.sideLine);
+
+    // 标题栏：任务数量 + 清除按钮
+    const int total = static_cast<int>(tasks_.size());
+    int activeCount = 0;
+    for (const auto& task : tasks_) {
+        if (!task.finished) ++activeCount;
     }
-    const bool busy = !tasks_.empty() || !sessions_.empty();
-    ui_.Dot(status.x + 14, status.y + 24, 3.0f, theme_.accent);
-    gfx_.Text8(busy ? "正在处理" : "准备就绪", nui::Rect{status.x + 24, status.y + 16, 140, 16},
-               theme_.text, 10.0f, 0, false, false, true);
-    gfx_.Text8(launchPhase_.empty() ? "等待开始新的冒险" : launchPhase_,
-               nui::Rect{status.x + 13, status.y + 38, status.w - 26, 14}, theme_.muted, 8.0f, 0,
-               false, false, true);
-    float progress = 0;
-    if (!tasks_.empty()) {
-        progress = static_cast<float>(tasks_.front().percent / 100.0);
+    gfx_.Text8("下载任务" + (total > 0 ? " · " + std::to_string(total) : std::string()),
+               nui::Rect{area.x + 11, area.y + 7, area.w - 60, 18}, theme_.text, 10.0f, 0, true);
+    if (total > 0) {
+        nui::Rect clearBtn{area.Right() - 44, area.y + 5, 36, 20};
+        const bool clearHover = clearBtn.In(input_.mx, input_.my);
+        if (clearHover) gfx_.Fill(clearBtn, theme_.hover);
+        gfx_.Text8("清除", clearBtn, clearHover ? theme_.text : theme_.muted, 8.5f, 1);
+        if (ui_.ClickArea("sidebar-tasks-clear", clearBtn)) {
+            std::vector<std::string> cancelIds;
+            for (const auto& task : tasks_) {
+                if (!task.finished) {
+                    std::string id = task.taskId;
+                    if (id.rfind("launch:", 0) == 0) id = "launch";
+                    cancelIds.push_back(id);
+                }
+            }
+            for (const auto& task : tasks_) dismissedTaskIds_.insert(task.taskId);
+            tasks_.clear();
+            Invalidate();
+            for (const auto& id : cancelIds) {
+                api_->Call("download_cancel", Json{{"taskId", id}}, [this](bool, const Json&, const std::string&) {
+                    ShowToast("已请求取消");
+                });
+            }
+            return;
+        }
     }
-    gfx_.Fill(nui::Rect{status.x + 13, status.Bottom() - 11, status.w - 26, 2}, theme_.line);
-    if (progress > 0) {
-        gfx_.Fill(nui::Rect{status.x + 13, status.Bottom() - 11, (status.w - 26) * progress, 2},
-                  theme_.accent);
+    gfx_.HLine(area.x + 1, area.Right() - 1, area.y + 31, theme_.sideLine);
+
+    nui::Rect view{area.x + 1, area.y + 33, area.w - 2, area.h - 34};
+    if (tasks_.empty()) {
+        // 空态：居中显示两行白话提示
+        gfx_.FillCircle(view.x + view.w * 0.5f, view.y + view.h * 0.5f - 22, 13.0f, theme_.panelSoft);
+        nui::DrawIcon(gfx_, nui::Icon::Download, nui::Rect{view.x + view.w * 0.5f - 8, view.y + view.h * 0.5f - 30, 16, 16},
+                      theme_.muted2, 1.4f);
+        gfx_.Text8("暂无下载任务", nui::Rect{view.x, view.y + view.h * 0.5f - 2, view.w, 16}, theme_.muted, 9.5f, 1, false, false, true);
+        gfx_.Text8("下载与安装进度会显示在这里", nui::Rect{view.x + 6, view.y + view.h * 0.5f + 17, view.w - 12, 13}, theme_.muted2, 7.8f, 1);
+        return;
+    }
+
+    const float rowH = 64.0f;
+    const float contentH = rowH * static_cast<float>(total) + 4.0f;
+    const float startY = ui_.BeginScroll("sidebar-tasks-scroll", view, contentH);
+    int actionIndex = -1;   // 取消进行中的任务
+    int dismissIndex = -1;  // 移除已结束（失败/取消）的任务
+    int order = 0;
+    for (size_t rev = tasks_.size(); rev-- > 0;) {
+        TaskRow& task = tasks_[rev];
+        nui::Rect row{view.x + 6, startY + 2 + rowH * static_cast<float>(order), view.w - 15, rowH - 5};
+        ++order;
+        gfx_.Fill(row, theme_.panelSoft);
+        gfx_.Frame(row, task.failed ? theme_.danger : theme_.sideLine);
+        const float rightPad = row.Right() - 5;
+        gfx_.Text8(task.name, nui::Rect{row.x + 7, row.y + 5, row.w - 54, 17}, theme_.text, 9.5f, 0, true);
+        gfx_.Text8(task.detail.empty() ? "处理中…" : task.detail,
+                   nui::Rect{row.x + 7, row.y + 23, row.w - 14, 14}, task.failed ? theme_.danger : theme_.muted, 8.0f);
+        const std::string speed = task.finished ? std::string() : FormatSpeed(task.speed);
+        gfx_.Text8(speed, nui::Rect{row.x + 7, row.y + 38, row.w - 70, 12}, theme_.muted2, 7.5f);
+        const std::string status = task.failed ? (task.error.find("取消") != std::string::npos ? std::string("已取消") : std::string("失败"))
+                                               : (task.finished ? std::string("完成") : PercentText(task.percent));
+        gfx_.Text8(status, nui::Rect{rightPad - 58, row.y + 37, 56, 13}, task.failed ? theme_.danger : theme_.textSoft, 8.0f, 2, false, false, true);
+        nui::Rect bar{row.x + 7, row.Bottom() - 7, row.w - 14, 3};
+        gfx_.Fill(bar, theme_.line);
+        const float pct = task.finished && !task.failed ? 1.0f : static_cast<float>(std::clamp(task.percent, 0.0, 100.0) / 100.0);
+        if (pct > 0.0f) {
+            gfx_.Fill(nui::Rect{bar.x, bar.y, bar.w * pct, bar.h}, task.failed ? theme_.danger : (task.finished ? theme_.textSoft : theme_.accent));
+        }
+        nui::Rect action{row.Right() - 44, row.y + 5, 37, 20};
+        if (ui_.GhostButton("sidebar-task-action-" + task.taskId, action, task.finished ? "移除" : "取消")) {
+            if (task.finished) dismissIndex = static_cast<int>(rev);
+            else actionIndex = static_cast<int>(rev);
+        }
+    }
+    ui_.EndScroll();
+
+    if (dismissIndex >= 0 && dismissIndex < static_cast<int>(tasks_.size())) {
+        dismissedTaskIds_.insert(tasks_[static_cast<size_t>(dismissIndex)].taskId);
+        tasks_.erase(tasks_.begin() + dismissIndex);
+        Invalidate();
+    }
+    if (actionIndex >= 0 && actionIndex < static_cast<int>(tasks_.size())) {
+        TaskRow& task = tasks_[static_cast<size_t>(actionIndex)];
+        std::string taskId = task.taskId;
+        if (taskId.rfind("launch:", 0) == 0) taskId = "launch";
+        // 先在本界面标记为已取消，后台取消请求异步发出；失败/取消的任务保留到用户点「移除」或「清除」。
+        task.finished = true;
+        task.failed = true;
+        task.error = "已取消";
+        task.detail = "已取消";
+        task.speed = 0;
+        task.touchedAt = GetTickCount64();
+        api_->Call("download_cancel", Json{{"taskId", taskId}}, [this](bool, const Json&, const std::string&) {
+            ShowToast("已请求取消");
+        });
+        Invalidate();
     }
 }
 
@@ -613,9 +729,14 @@ void Shell::PageHome(nui::Rect area) {
     const bool running = !sessions_.empty();
     const bool online = account_.is_object() && account_.contains("type") &&
                         JStr(account_, "type") != "crack";
+    // 内存与 Java 信息仍供下方「运行环境」卡使用（启动面板里的三行展示已移除）。
+    const int maxMemMb = static_cast<int>(JInt(settings_, "maxMemory", 2048));
+    const bool javaAuto = JStr(settings_, "javaMode") == "auto";
+    const std::string javaVersion = JStr(appInfo_, "javaVersion");
 
     // ---- 启动面板 -------------------------------------------------------
-    const float cardH = std::min(area.h - 246.0f, 372.0f);
+    // 启动面板只保留账户与启动按钮；Java/内存/目录已移除，卡片随之收紧，下方两张卡获得更多空间。
+    const float cardH = std::min(area.h - 246.0f, 230.0f);
     nui::Rect card{area.x, area.y, area.w, cardH};
     ui_.Card(card);
 
@@ -663,41 +784,6 @@ void Shell::PageHome(nui::Rect area) {
     nui::DrawIcon(gfx_, nui::Icon::Chevron, editBox.Deflate(8), theme_.muted, 1.5f);
     if (ui_.ClickArea("home-account", accountRow)) page_ = Page::Account;
     (void)online;
-
-    // 三行事实：Java / 内存 / 目录
-    float fy = accountRow.Bottom() + 6;
-    const char* factLabels[3] = {"Java 运行时", "分配内存", "游戏目录"};
-    std::string factValues[3];
-    const int maxMemMb = static_cast<int>(JInt(settings_, "maxMemory", 2048));
-    const bool javaAuto = JStr(settings_, "javaMode") == "auto";
-    const std::string javaVersion = JStr(appInfo_, "javaVersion");
-    factValues[0] = javaAuto ? "自动下载" : (javaVersion.empty() ? "手动指定" : javaVersion);
-    factValues[1] = GbText(pendingNumKey_ == "maxMemory" ? pendingNumValue_ : maxMemMb) + " GB";
-    factValues[2] = "";
-    for (int i = 0; i < 3; ++i) {
-        nui::Rect lineRow{main.x, fy, main.w, 44};
-        if (i > 0) {
-            // 虚线分隔：2px 实 / 4px 空
-            for (float dx = lineRow.x; dx < lineRow.Right(); dx += 6) {
-                gfx_.Fill(nui::Rect{dx, lineRow.y, 2, 1}, theme_.line);
-            }
-        }
-        gfx_.Text8(factLabels[i], nui::Rect{lineRow.x + 4, lineRow.y, 200, lineRow.h}, theme_.muted,
-                   10.5f);
-        if (i == 2) {
-            nui::Rect open{lineRow.Right() - 54, lineRow.y + 12, 54, 20};
-            gfx_.Text8("打开", nui::Rect{open.x, open.y, 34, open.h}, theme_.textSoft, 10.5f, 0);
-            nui::DrawIcon(gfx_, nui::Icon::External, nui::Rect{open.Right() - 13, open.y + 4, 13, 13},
-                          theme_.textSoft, 1.5f);
-            if (ui_.ClickArea("home-open-dir", open)) {
-                api_->Call("app_open_path", Json{{"target", "game"}});
-            }
-        } else {
-            gfx_.Text8(factValues[i], nui::Rect{lineRow.x + 4, lineRow.y, lineRow.w - 8, lineRow.h},
-                       theme_.text, 10.5f, 2);
-        }
-        fy += 44;
-    }
 
     // 启动按钮：网页版用强调色实心块 + 反色文字，悬停时反相
     nui::Rect launchBtn{main.x, main.Bottom() - 96, main.w, 66};
@@ -887,6 +973,51 @@ void Shell::PageHome(nui::Rect area) {
         gfx_.Text8("已安装 " + std::to_string(installedCount) + " 个版本",
                    nui::Rect{colX, pie.y + 116, colW, 14}, theme_.muted, 8.5f, 0, false, false,
                    true);
+
+        // CPU 占用（任务管理器风格）：左侧大百分比，右侧最近 48 秒柱状历史；全部来自系统总体时间差分。
+        const float cpuTop = std::max(pie.Bottom(), pie.y + 130.0f) + 14.0f;
+        if (cpuTop + 54.0f <= left.Bottom()) {
+            gfx_.HLine(left.x + 18, left.Right() - 18, cpuTop, theme_.line);
+            const float cpuX = left.x + 18;
+            const float cpuY = cpuTop + 12;
+            gfx_.Text8("CPU 占用", nui::Rect{cpuX, cpuY, 120, 14}, theme_.muted2, 8.0f, 0, false, false, true);
+            const std::string cpuValue = cpuPercent_ < 0.0 ? std::string("--") : std::to_string(static_cast<int>(cpuPercent_ + 0.5)) + "%";
+            gfx_.Text8(cpuValue, nui::Rect{cpuX, cpuY + 15, 126, 30}, theme_.text, 22.0f, 0, true);
+            gfx_.Text8("系统总占用 · 每秒刷新", nui::Rect{cpuX, cpuY + 48, 150, 14}, theme_.muted, 8.5f, 0, false, false, true);
+
+            const float graphX = cpuX + 146.0f;
+            const float graphY = cpuY + 2.0f;
+            const float graphW = left.Right() - 18.0f - graphX;
+            const float graphH = std::min(58.0f, left.Bottom() - graphY - 16.0f);
+            if (graphW > 100.0f && graphH > 24.0f) {
+                nui::Rect graph{graphX, graphY, graphW, graphH};
+                gfx_.Fill(graph, theme_.panelSoft);
+                gfx_.Frame(graph, theme_.line);
+                for (int g = 1; g <= 3; ++g) {
+                    const float gy = graphY + graphH * static_cast<float>(g) / 4.0f;
+                    gfx_.HLine(graphX + 1, graph.Right() - 1, gy, theme_.line);
+                }
+                constexpr int kCpuBars = 48;
+                const float gap = 2.0f;
+                const float innerX = graphX + 5.0f;
+                const float innerW = graphW - 10.0f;
+                const float step = innerW / static_cast<float>(kCpuBars);
+                const float barW = std::max(1.0f, step - gap);
+                const float baseY = graph.Bottom() - 4.0f;
+                const float maxBarH = std::max(1.0f, graphH - 8.0f);
+                const int have = static_cast<int>(cpuHistory_.size());
+                for (int i = 0; i < have; ++i) {
+                    const float value = std::clamp(cpuHistory_[static_cast<size_t>(i)], 0.0f, 100.0f);
+                    const float bh = std::max(1.0f, maxBarH * value / 100.0f);
+                    const int slot = kCpuBars - have + i;
+                    const float bx = innerX + step * static_cast<float>(slot);
+                    gfx_.Fill(nui::Rect{bx, baseY - bh, barW, bh}, value >= 85.0f ? theme_.danger : theme_.accent);
+                }
+                gfx_.Text8("100%", nui::Rect{graph.Right() - 40, graphY + 2, 36, 10}, theme_.muted2, 7.0f, 2, false, false, true);
+                gfx_.Text8("50%", nui::Rect{graph.Right() - 40, graphY + graphH * 0.5f - 5, 36, 10}, theme_.muted2, 7.0f, 2, false, false, true);
+                gfx_.Text8("最近 48 秒", nui::Rect{graphX + 5, graph.Bottom() - 14, 130, 11}, theme_.muted2, 7.0f, 0, false, false, true);
+            }
+        }
 
         // 最新正式版
         ui_.Card(right);

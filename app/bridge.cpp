@@ -1,5 +1,7 @@
 #include "bridge.h"
 
+#include <chrono>
+
 #include "../core/util.h"
 
 // ---------------------------------------------------------------- Reply
@@ -182,15 +184,31 @@ void Bridge::Dispatch(const nlohmann::json& message) {
 }
 
 void Bridge::Shutdown() {
+    // 关窗口时不能再无限期等后台线程：先停止接收新任务，给协作式取消一点收尾时间，
+    // 仍未退出的线程（卡在网络 I/O 等）分离后由主进程 ExitProcess 统一结束，
+    // 避免任务管理器里长期残留 voxel-launcher-native.exe。
     alive_ = false;
-    std::vector<std::thread> workers;
+    struct Slot {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    std::vector<Slot> workers;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
-        for (auto& slot : workers_) workers.push_back(std::move(slot.thread));
+        for (auto& slot : workers_) workers.push_back(Slot{std::move(slot.thread), slot.done});
         workers_.clear();
+        queue_.clear();
     }
-    for (auto& worker : workers) {
-        if (worker.joinable()) worker.join();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+    for (auto& slot : workers) {
+        while (slot.done && !slot.done->load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    for (auto& slot : workers) {
+        if (!slot.thread.joinable()) continue;
+        if (!slot.done || slot.done->load()) slot.thread.join();
+        else slot.thread.detach();
     }
 }
 

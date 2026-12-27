@@ -408,13 +408,15 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 
     KillTimer(window.Handle(), kTickTimer);
     UiLog("---- message loop end wParam=%d ----", static_cast<int>(msg.wParam));
-    voxel::Launcher::Instance().Shutdown();
+
+    // 关窗口顺序：先通知所有下载/校验/安装和启动中会话取消，再等待 Bridge worker 短暂收尾。
+    // 已进入运行态的游戏进程保持独立继续运行；启动器自身由 ExitProcess 立即结束，
+    // 不留下监控游戏的分离线程或卡在网络 I/O 的后台线程，任务管理器里不会残留进程。
     shell.Shutdown();
-    g_shell = nullptr;
+    voxel::Launcher::Instance().Shutdown();
     bridge->Detach();
-    transport.Detach();
-    g_transport = nullptr;
     CoUninitialize();
     if (mutex) CloseHandle(mutex);
+    ExitProcess(static_cast<UINT>(msg.wParam));
     return static_cast<int>(msg.wParam);
 }

@@ -250,10 +250,10 @@ void Shell::Start() {
 }
 
 void Shell::Shutdown() {
+    // 先请求取消所有后台下载/安装，再断开 API 回调；commands_/host_ 保持存活到进程退出，
+    // 避免仍在内核/网络调用中的 worker 访问已释放的 Commands（进程由 main_native ExitProcess 结束）。
+    if (commands_) commands_->CancelAll();
     if (api_) api_->Detach();
-    commands_.reset();
-    host_.reset();
-    api_.reset();
     gfx_.Shutdown();
 }
 
@@ -695,7 +695,8 @@ void Shell::InstallSelected() {
     dismissedTaskIds_.erase("install:" + row->id);
     ShowToast("开始下载 " + row->id);
     api_->Call("versions_install", Json{{"versionId", row->id}},
-               [this](bool ok, const Json&, const std::string& error) {
+               [this, row](bool ok, const Json&, const std::string& error) {
+        FinishTask("install:" + row->id, ok, error);
         if (!ok) {
             ShowToast("安装失败：" + error, true);
             AddLog("ERROR", "安装失败：" + error);
@@ -723,7 +724,8 @@ void Shell::VerifyVersion(const std::string& id) {
     dismissedTaskIds_.erase("install:" + id);
     ShowToast("开始校验 " + id);
     api_->Call("game_verify", Json{{"versionId", id}},
-               [this](bool ok, const Json& data, const std::string& error) {
+               [this, id](bool ok, const Json& data, const std::string& error) {
+        FinishTask("verify:" + id, ok, error);
         if (!ok) {
             ShowToast("校验失败：" + error, true);
             return;
@@ -773,7 +775,8 @@ void Shell::InstallLoader(const std::string& loaderKey) {
     if (loaderInstallPendingId_.empty()) loaderInstallPendingId_ = gameVersion + "-" + loaderKey;
     ShowToast("开始安装 " + loader->label + " 加载器");
     api_->Call("loader_install", Json{{"payload", payload}},
-               [this](bool ok, const Json& data, const std::string& error) {
+               [this, gameVersion](bool ok, const Json& data, const std::string& error) {
+        FinishTask("loader:" + gameVersion, ok, error);
         loaderInstallPendingId_.clear();
         if (!ok) {
             ShowToast("加载器安装失败：" + error, true);
@@ -811,6 +814,7 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
     dismissedTaskIds_.erase("mod:" + row.projectId);
     api_->Call("mods_install", Json{{"payload", payload}},
                [this, row](bool installed, const Json&, const std::string& err) {
+        FinishTask("mod:" + row.projectId, installed, err);
         searchLoading_ = false;
         if (!installed) {
             ShowToast("安装失败：" + err, true);
@@ -917,7 +921,8 @@ void Shell::ImportModpack(const std::string& path) {
     dismissedTaskIds_.erase("modpack:" + path);
     ShowToast("开始导入整合包");
     api_->Call("modpack_import", Json{{"payload", payload}},
-               [this](bool ok, const Json& data, const std::string& error) {
+               [this, path](bool ok, const Json& data, const std::string& error) {
+        FinishTask("modpack:" + path, ok, error);
         if (!ok) {
             ShowToast("整合包导入失败：" + error, true);
             AddLog("ERROR", "整合包导入失败：" + error);
@@ -1119,6 +1124,24 @@ void Shell::UpdateTask(const Json& data) {
     }
     if (!detail.empty()) it->detail = detail;
     if (JBool(data, "finished") || percent >= 100.0) it->finished = true;
+    Invalidate();
+}
+
+void Shell::FinishTask(const std::string& taskId, bool ok, const std::string& error) {
+    auto it = std::find_if(tasks_.begin(), tasks_.end(), [&](const TaskRow& row) { return row.taskId == taskId; });
+    if (it == tasks_.end()) return;
+    it->touchedAt = GetTickCount64();
+    it->speed = 0;
+    it->finished = true;
+    it->failed = !ok;
+    if (ok) {
+        it->percent = 100.0;
+        it->error.clear();
+        it->detail = "完成";
+    } else {
+        it->error = error.empty() ? "失败" : error;
+        it->detail = error.empty() ? "操作失败" : error;
+    }
     Invalidate();
 }
 

@@ -95,6 +95,17 @@ void Commands::Replace(const nlohmann::json& next) {
 
 nlohmann::json Commands::Settings() { return Snapshot(); }
 
+void Commands::CancelAll() {
+    {
+        std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
+        for (const auto& entry : downloadCancels_) {
+            if (entry.second) entry.second->store(true);
+        }
+    }
+    // 正在启动/校验的游戏会话也一并请求中止；已经进入运行态的游戏由 Launcher::Shutdown 解除监控。
+    voxel::Launcher::Instance().Cancel();
+}
+
 void Commands::Register() {
     const auto bridge = bridge_;
     const auto emitGame = [bridge](const std::string& event, const nlohmann::json& payload) {
