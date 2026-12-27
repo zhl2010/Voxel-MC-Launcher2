@@ -1842,6 +1842,22 @@ void Shell::DrawModPicker(nui::Rect content) {
         if (v.id == modSelectedVersion_) { selected = &v; break; }
     }
     if (!selected) selected = &modVersions_.front();
+    auto depName = [](const Json& d) {
+        std::string name = JStr(d, "projectName");
+        if (name.empty()) name = JStr(d, "projectId");
+        if (name.empty()) name = JStr(d, "versionId");
+        return name.empty() ? std::string("未知前置模组") : name;
+    };
+    std::vector<const Json*> requiredDeps;
+    std::vector<const Json*> otherDeps;
+    if (selected->dependencies.is_array()) {
+        for (const auto& d : selected->dependencies) {
+            if (!d.is_object()) continue;
+            const std::string depType = JStr(d, "dependencyType");
+            if (depType == "required") requiredDeps.push_back(&d);
+            else if (depType == "optional" || depType == "incompatible") otherDeps.push_back(&d);
+        }
+    }
     int action = 0;
     if (!modDepsConfirm_) {
         // 版本列表
@@ -1875,58 +1891,67 @@ void Shell::DrawModPicker(nui::Rect content) {
         gfx_.Text8("已选版本：" + (selected->versionNumber.empty() ? selected->name : selected->versionNumber),
                    nui::Rect{card.x + 18, infoY, w - 36, 20}, theme_.text, 11.0f, 0, true);
         infoY += 24;
-        if (selected->dependencies.is_array() && !selected->dependencies.empty()) {
-            gfx_.Text8("依赖提示（安装时自动处理必需前置）：", nui::Rect{card.x + 18, infoY, w - 36, 18},
+        if (!requiredDeps.empty()) {
+            gfx_.Text8("这个版本需要先安装以下前置模组：", nui::Rect{card.x + 18, infoY, w - 36, 18},
                        theme_.textSoft, 10.0f, 0, true);
-            infoY += 20;
-            for (const auto& d : selected->dependencies) {
-                if (!d.is_object()) continue;
-                if (infoY > card.Bottom() - 56) break;
-                const std::string type = JStr(d, "dependencyType");
-                const std::string label = type == "required" ? "必需" : type == "optional" ? "可选" : type == "incompatible" ? "不兼容" : type;
-                std::string desc = label + " · 项目 " + JStr(d, "projectId");
-                const std::string ver = JStr(d, "versionId");
-                if (!ver.empty()) desc += " · 版本 " + ver;
-                gfx_.Text8(desc, nui::Rect{card.x + 26, infoY, w - 52, 16},
-                           type == "required" ? theme_.text : theme_.muted, 9.0f);
-                infoY += 17;
+            infoY += 22;
+            for (const Json* dep : requiredDeps) {
+                if (infoY > card.Bottom() - 78) break;
+                ui_.Dot(card.x + 25, infoY + 8, 3.0f, theme_.accent);
+                const std::string name = depName(*dep);
+                gfx_.Text8(name, nui::Rect{card.x + 36, infoY, w - 54, 18}, theme_.text, 10.0f, 0, true);
+                infoY += 20;
             }
         } else {
-            gfx_.Text8("该版本没有声明依赖", nui::Rect{card.x + 18, infoY, w - 36, 18}, theme_.muted, 9.5f);
+            gfx_.Text8("这个版本没有必需的前置模组，可以直接安装。", nui::Rect{card.x + 18, infoY, w - 36, 18},
+                       theme_.muted, 9.5f);
+            infoY += 20;
         }
-        if (ui_.Primary("modpk-install", nui::Rect{card.Right() - 190, card.Bottom() - 44, 172, 32},
-                        selected->dependencies.empty() ? "安装" : "安装（自动安装必需前置）")) {
-            const bool hasDeps = selected->dependencies.is_array() && !selected->dependencies.empty();
-            if (hasDeps) modDepsConfirm_ = true;
+        if (!otherDeps.empty() && infoY <= card.Bottom() - 78) {
+            std::string note = "其他依赖提示（不会自动安装）：";
+            for (size_t di = 0; di < otherDeps.size(); ++di) {
+                const std::string depType = JStr(*otherDeps[di], "dependencyType");
+                note += (di ? "、" : "") + depName(*otherDeps[di]) + (depType == "incompatible" ? "（不兼容）" : "（可选）");
+            }
+            gfx_.Text8(note, nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.muted2, 8.5f);
+        }
+        if (ui_.Primary("modpk-install", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32},
+                        requiredDeps.empty() ? "安装" : "安装（需要前置模组）")) {
+            if (!requiredDeps.empty()) modDepsConfirm_ = true;
             else action = 1000;
         }
         if (ui_.GhostButton("modpk-cancel", nui::Rect{card.Right() - 282, card.Bottom() - 44, 82, 32}, "取消")) {
             action = 1001;
         }
     } else {
-        gfx_.Text8("确认安装 " + (selected->versionNumber.empty() ? selected->name : selected->versionNumber),
-                   nui::Rect{card.x + 18, card.y + 48, w - 36, 22}, theme_.text, 12.0f, 0, true);
-        gfx_.Text8("该模组版本声明了以下依赖，安装时将自动下载并安装“必需”前置：",
-                   nui::Rect{card.x + 18, card.y + 74, w - 36, 20}, theme_.textSoft, 10.0f);
-        float dy = card.y + 102;
-        for (const auto& d : selected->dependencies) {
-            if (!d.is_object()) continue;
-            const std::string type = JStr(d, "dependencyType");
-            const std::string label = type == "required" ? "必需" : type == "optional" ? "可选" : type == "incompatible" ? "不兼容" : type == "embedded" ? "已内置" : type;
-            std::string desc = "[" + label + "] 项目 " + JStr(d, "projectId");
-            const std::string ver = JStr(d, "versionId");
-            if (!ver.empty()) desc += "  版本 " + ver;
-            gfx_.Text8(desc, nui::Rect{card.x + 26, dy, w - 52, 18}, theme_.text, 9.5f);
-            dy += 20;
-            if (dy > card.Bottom() - 70) break;
+        gfx_.Text8("需要安装前置模组", nui::Rect{card.x + 22, card.y + 52, w - 44, 28}, theme_.text, 15.0f, 0, true);
+        gfx_.Text8("「" + modPickerTitle_ + "」选中的版本必须先有下面的前置模组才能正常运行：",
+                   nui::Rect{card.x + 22, card.y + 88, w - 44, 20}, theme_.textSoft, 10.5f);
+        float dy = card.y + 124;
+        int hidden = 0;
+        for (const Json* dep : requiredDeps) {
+            if (dy > card.Bottom() - 128) { ++hidden; continue; }
+            nui::Rect depRow{card.x + 22, dy, w - 44, 28};
+            gfx_.Fill(depRow, theme_.panelSoft);
+            gfx_.Frame(depRow, theme_.line);
+            gfx_.Fill(nui::Rect{depRow.x, depRow.y, 3, depRow.h}, theme_.accent);
+            gfx_.Text8(depName(*dep), nui::Rect{depRow.x + 14, depRow.y, depRow.w - 100, depRow.h}, theme_.text, 11.0f, 0, true);
+            gfx_.Text8("前置模组", nui::Rect{depRow.Right() - 84, depRow.y, 70, depRow.h}, theme_.accent, 8.5f, 2);
+            dy += 34;
         }
-        if (ui_.Primary("modpk-confirm", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32}, "确认安装")) {
+        if (hidden > 0) {
+            gfx_.Text8("还有 " + std::to_string(hidden) + " 个必需前置，点击安装时会一并处理。", nui::Rect{card.x + 22, dy, w - 44, 16}, theme_.muted, 8.5f);
+            dy += 20;
+        }
+        gfx_.Text8("点击「安装前置并继续」后，会先安装缺少的前置模组，再安装主模组；已经装过的同名前置会自动跳过。",
+                   nui::Rect{card.x + 22, card.Bottom() - 104, w - 44, 36}, theme_.muted, 9.0f, 0, false, true);
+        if (ui_.Primary("modpk-confirm", nui::Rect{card.Right() - 212, card.Bottom() - 46, 190, 34}, "安装前置并继续")) {
             action = 1000;
         }
-        if (ui_.GhostButton("modpk-back", nui::Rect{card.Right() - 298, card.Bottom() - 44, 82, 32}, "返回")) {
+        if (ui_.GhostButton("modpk-back", nui::Rect{card.Right() - 322, card.Bottom() - 46, 100, 34}, "返回版本列表")) {
             modDepsConfirm_ = false;
         }
-        if (ui_.GhostButton("modpk-cancel2", nui::Rect{card.x + 18, card.Bottom() - 44, 82, 32}, "取消")) {
+        if (ui_.GhostButton("modpk-cancel2", nui::Rect{card.x + 22, card.Bottom() - 46, 100, 34}, "取消安装")) {
             action = 1001;
         }
     }

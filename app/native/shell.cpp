@@ -888,7 +888,7 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
                  {"loader", loader}};
     dismissedTaskIds_.erase("mod:" + row.projectId);
     api_->Call("mods_install", Json{{"payload", payload}},
-               [this, row](bool installed, const Json&, const std::string& err) {
+               [this, row](bool installed, const Json& data, const std::string& err) {
         FinishTask("mod:" + row.projectId, installed, err);
         searchLoading_ = false;
         if (!installed) {
@@ -896,7 +896,28 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
             AddLog("ERROR", "内容安装失败：" + err);
             return;
         }
-        ShowToast("已安装 " + row.title);
+        // 必需前置未装成功时明确提醒，而不是假装全部安装完成
+        std::string skipped;
+        for (const auto& item : JArr(data, "skippedDependencies")) {
+            if (!item.is_string()) continue;
+            const std::string name = item.get<std::string>();
+            if (name.empty()) continue;
+            if (!skipped.empty()) skipped += "、";
+            skipped += name;
+        }
+        int installedDeps = 0;
+        for (const auto& item : JArr(data, "dependencies")) {
+            if (item.is_string() && !item.get<std::string>().empty()) ++installedDeps;
+        }
+        if (!skipped.empty()) {
+            ShowToast("已安装 " + row.title + "，但前置模组未装成功：" + skipped + "，请稍后重试安装前置", true);
+            AddLog("WARN", "前置模组未安装成功：" + skipped + "（主内容 " + row.title + "）");
+        } else if (installedDeps > 0) {
+            ShowToast("已安装 " + row.title + "，并安装了 " + std::to_string(installedDeps) + " 个前置模组");
+            AddLog("INFO", "已为 " + row.title + " 安装 " + std::to_string(installedDeps) + " 个前置模组");
+        } else {
+            ShowToast("已安装 " + row.title);
+        }
         RefreshInstalled();
     });
 }

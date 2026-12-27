@@ -18,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace voxel::mods {
@@ -80,6 +81,58 @@ nlohmann::json FetchJson(const nlohmann::json& settings, const std::wstring& url
         throw std::runtime_error(std::string("Modrinth 返回了无法解析的数据（") + what + "）");
     }
     return parsed;
+}
+
+// 前置项目展示信息缓存：项目 ID / 版本 ID -> {title, slug, iconUrl}。
+// 仅用于给用户看的依赖提示，不参与安装决策；网络失败时返回空信息，界面退回显示 ID。
+std::mutex g_depInfoMutex;
+std::unordered_map<std::string, nlohmann::json> g_depProjectInfo;
+std::unordered_map<std::string, std::string> g_depVersionProject;
+
+nlohmann::json DependencyProjectInfo(const nlohmann::json& settings, const std::string& projectId) {
+    if (projectId.empty()) return nlohmann::json::object();
+    {
+        std::lock_guard<std::mutex> lock(g_depInfoMutex);
+        auto it = g_depProjectInfo.find(projectId);
+        if (it != g_depProjectInfo.end()) return it->second;
+    }
+    nlohmann::json info = nlohmann::json::object();
+    try {
+        const nlohmann::json project = FetchJson(settings, std::wstring(kApi) + L"/project/" + Utf8ToWide(projectId), "前置项目信息");
+        if (project.is_object()) {
+            info = nlohmann::json{{"title", StrOf(project, "title")},
+                                  {"slug", StrOf(project, "slug")},
+                                  {"iconUrl", StrOf(project, "icon_url")}};
+        }
+    } catch (const std::exception&) {
+        return nlohmann::json::object();
+    }
+    if (info.is_object() && !info.value("title", std::string()).empty()) {
+        std::lock_guard<std::mutex> lock(g_depInfoMutex);
+        g_depProjectInfo[projectId] = info;
+    }
+    return info;
+}
+
+std::string DependencyProjectIdOfVersion(const nlohmann::json& settings, const std::string& versionId) {
+    if (versionId.empty()) return std::string();
+    {
+        std::lock_guard<std::mutex> lock(g_depInfoMutex);
+        auto it = g_depVersionProject.find(versionId);
+        if (it != g_depVersionProject.end()) return it->second;
+    }
+    std::string projectId;
+    try {
+        const nlohmann::json version = FetchJson(settings, std::wstring(kApi) + L"/version/" + Utf8ToWide(versionId), "前置版本信息");
+        if (version.is_object()) projectId = StrOf(version, "project_id");
+    } catch (const std::exception&) {
+        return std::string();
+    }
+    if (!projectId.empty()) {
+        std::lock_guard<std::mutex> lock(g_depInfoMutex);
+        g_depVersionProject[versionId] = projectId;
+    }
+    return projectId;
 }
 
 // 把 Modrinth 的搜索命中裁剪成前端需要的字段，缩小 IPC 体积
@@ -264,9 +317,30 @@ nlohmann::json Versions(const nlohmann::json& settings, const nlohmann::json& pa
                     if (v.contains("dependencies") && v["dependencies"].is_array()) {
                         for (const auto& d : v["dependencies"]) {
                             if (!d.is_object()) continue;
-                            deps.push_back(nlohmann::json{{"projectId", StrOf(d, "project_id")},
-                                                          {"versionId", StrOf(d, "version_id")},
-                                                          {"dependencyType", StrOf(d, "dependency_type")}});
+                            const std::string depType = StrOf(d, "dependency_type");
+                            std::string depProjectId = StrOf(d, "project_id");
+                            const std::string depVersionId = StrOf(d, "version_id");
+                            std::string depName;
+                            std::string depSlug;
+                            std::string depIcon;
+                            // 只有模组/资源包等真正需要提示的依赖才联网补名称；失败静默退回显示 ID。
+                            if (!depProjectId.empty() || !depVersionId.empty()) {
+                                if (depProjectId.empty()) depProjectId = DependencyProjectIdOfVersion(settings, depVersionId);
+                                if (!depProjectId.empty()) {
+                                    const nlohmann::json info = DependencyProjectInfo(settings, depProjectId);
+                                    if (info.is_object()) {
+                                        depName = info.value("title", std::string());
+                                        depSlug = info.value("slug", std::string());
+                                        depIcon = info.value("iconUrl", std::string());
+                                    }
+                                }
+                            }
+                            deps.push_back(nlohmann::json{{"projectId", depProjectId},
+                                                          {"versionId", depVersionId},
+                                                          {"dependencyType", depType},
+                                                          {"projectName", depName},
+                                                          {"projectSlug", depSlug},
+                                                          {"projectIconUrl", depIcon}});
                         }
                     }
                     return deps;
@@ -343,14 +417,23 @@ void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir
                                             L"/version" + VersionQuery(gameVersion, loader),
                               "前置版本列表");
                 if (!list.is_array() || list.empty()) {
-                    if (skipped) skipped->push_back(depProject);
+                    if (skipped) {
+                        const nlohmann::json info = DependencyProjectInfo(settings, depProject);
+                        std::string label = info.is_object() ? info.value("title", std::string()) : std::string();
+                        skipped->push_back(label.empty() ? depProject : label);
+                    }
                     continue;
                 }
                 depDoc = list.front();
             }
         } catch (const std::exception&) {
-            // 某个前置查不到不该让主文件白装：记下来继续下一个
-            if (skipped) skipped->push_back(depProject);
+            // 某个前置查不到不该让主文件白装：记下来继续下一个（尽量给用户看项目名称而不是内部 ID）
+            if (skipped) {
+                const nlohmann::json info = DependencyProjectInfo(settings, depProject);
+                std::string label = info.is_object() ? info.value("title", std::string()) : std::string();
+                if (label.empty()) label = depProject.empty() ? depVersion : depProject;
+                skipped->push_back(label);
+            }
             continue;
         }
         if (!depDoc.is_object()) continue;
