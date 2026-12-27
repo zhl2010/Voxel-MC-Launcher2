@@ -8,6 +8,9 @@
 
 #include <imm.h>
 #include <windowsx.h>
+#include <dxgi.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -16,6 +19,9 @@
 #include "json_util.h"
 
 #pragma comment(lib, "imm32.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "pdh.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace voxel::native {
 namespace {
@@ -212,6 +218,7 @@ void Shell::Tick() {
         toastAt_ = 0;
     }
     SampleCpuUsage();
+    SampleGpuUsage();
     Invalidate();
 }
 
@@ -242,6 +249,110 @@ void Shell::SampleCpuUsage() {
     cpuPrevKernel_ = kernel;
     cpuPrevUser_ = user;
     cpuLastSample_ = now;
+}
+
+namespace {
+std::string TrimAscii(std::string value) {
+    const auto notSpace = [](unsigned char c) { return c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0; };
+    while (!value.empty() && !notSpace(static_cast<unsigned char>(value.front()))) value.erase(value.begin());
+    while (!value.empty() && !notSpace(static_cast<unsigned char>(value.back()))) value.pop_back();
+    std::string out;
+    bool prevSpace = false;
+    for (unsigned char c : value) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!prevSpace && !out.empty()) out.push_back(' ');
+            prevSpace = true;
+        } else { out.push_back(static_cast<char>(c)); prevSpace = false; }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+std::string WideToUtf8Best(const wchar_t* text) {
+    if (!text || !*text) return std::string();
+    const int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return std::string();
+    std::string out(static_cast<size_t>(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+}  // namespace
+
+void Shell::InitHardwareInfo() {
+    // CPU 型号：注册表 ProcessorNameString 是最稳定且无需启动 WMI 的方式。
+    wchar_t cpuBuf[256]{};
+    DWORD cpuSize = sizeof(cpuBuf);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     L"ProcessorNameString", RRF_RT_REG_SZ, nullptr, cpuBuf, &cpuSize) == ERROR_SUCCESS) {
+        std::string name = TrimAscii(WideToUtf8Best(cpuBuf));
+        if (!name.empty()) cpuName_ = name;
+    }
+
+    // GPU 型号：DXGI 枚举真实显示适配器（跳过 Microsoft Basic Render Driver 等软件适配器），多卡用 / 连接。
+    IDXGIFactory1* factory = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) && factory) {
+        std::string names;
+        std::set<std::string> seenNames;  // DXGI 可能为同一块显卡枚举出多个输出，按型号去重
+        for (UINT i = 0;; ++i) {
+            IDXGIAdapter1* adapter = nullptr;
+            if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+            if (!adapter) continue;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                std::string name = TrimAscii(WideToUtf8Best(desc.Description));
+                if (!name.empty() && seenNames.insert(name).second) {
+                    if (!names.empty()) names += " / ";
+                    names += name;
+                }
+            }
+            adapter->Release();
+        }
+        factory->Release();
+        if (!names.empty()) gpuName_ = names;
+    }
+}
+
+// GPU 总体利用率：Windows 性能计数器按进程+引擎给出使用率，这里每秒汇总所有有效引擎实例并限制在 0~100%。
+// 若系统没有 GPU Engine 计数器（远程桌面/极老驱动），自动保持 --% 空状态，不影响其他功能。
+void Shell::SampleGpuUsage() {
+    const ULONGLONG now = GetTickCount64();
+    if (gpuLastSample_ != 0 && now - gpuLastSample_ < 900) return;
+    PDH_HQUERY query = static_cast<PDH_HQUERY>(gpuQuery_);
+    PDH_HCOUNTER counter = static_cast<PDH_HCOUNTER>(gpuCounter_);
+    if (!query) {
+        if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS || !query) { gpuLastSample_ = now; gpuQuery_ = nullptr; return; }
+        if (PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &counter) != ERROR_SUCCESS || !counter) {
+            PdhCloseQuery(query);
+            gpuQuery_ = nullptr; gpuCounter_ = nullptr;
+            gpuLastSample_ = now;
+            return;
+        }
+        gpuQuery_ = query;
+        gpuCounter_ = counter;
+        PdhCollectQueryData(query);   // 第一次只建立基线
+        gpuLastSample_ = now;
+        return;
+    }
+    if (PdhCollectQueryData(query) != ERROR_SUCCESS) return;
+    DWORD bufferSize = 0;
+    DWORD itemCount = 0;
+    PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bufferSize, &itemCount, nullptr);
+    if (status == PDH_MORE_DATA && bufferSize > 0) {
+        std::vector<unsigned char> buffer(bufferSize);
+        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+        status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bufferSize, &itemCount, items);
+        if (status == ERROR_SUCCESS) {
+            double total = 0.0;
+            for (DWORD i = 0; i < itemCount; ++i) {
+                const auto& value = items[i].FmtValue;
+                if (value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA) continue;
+                if (value.doubleValue > 0.0) total += value.doubleValue;
+            }
+            gpuPercent_ = std::clamp(total, 0.0, 100.0);
+            gpuHistory_.push_back(static_cast<float>(gpuPercent_));
+            if (gpuHistory_.size() > 48) gpuHistory_.erase(gpuHistory_.begin());
+        }
+    }
+    gpuLastSample_ = now;
 }
 
 // ------------------------------------------------------------------ 主绘制
@@ -974,64 +1085,68 @@ void Shell::PageHome(nui::Rect area) {
                    nui::Rect{colX, pie.y + 116, colW, 14}, theme_.muted, 8.5f, 0, false, false,
                    true);
 
-        // CPU 占用（任务管理器风格）：上方大号百分比，下方整行宽幅面积折线图，充分利用运行环境卡片空间。
+        // CPU / GPU 占用（任务管理器风格）：各占一行标题（含型号）+ 整行宽幅面积折线图，每秒刷新。
         const float cpuTop = std::max(pie.Bottom(), pie.y + 130.0f) + 14.0f;
         if (cpuTop + 90.0f <= left.Bottom()) {
             gfx_.HLine(left.x + 18, left.Right() - 18, cpuTop, theme_.line);
             const float cpuX = left.x + 18;
-            const float cpuY = cpuTop + 11;
-            gfx_.Text8("CPU 占用", nui::Rect{cpuX, cpuY, 120, 14}, theme_.muted2, 8.5f, 0, false, false, true);
-            const std::string cpuValue = cpuPercent_ < 0.0 ? std::string("--") : std::to_string(static_cast<int>(cpuPercent_ + 0.5)) + "%";
-            gfx_.Text8(cpuValue, nui::Rect{cpuX, cpuY + 15, 136, 32}, theme_.text, 25.0f, 0, true);
-            gfx_.Text8("系统总占用 · 每秒刷新 · 最近 48 秒",
-                       nui::Rect{cpuX + 146, cpuY + 25, left.Right() - 18 - (cpuX + 146), 16}, theme_.muted, 8.5f, 2, false, false, true);
-
+            const float sectionTop = cpuTop + 8.0f;
+            const float availableH = left.Bottom() - 14.0f - sectionTop;
+            constexpr float kTitleRowH = 18.0f;
+            constexpr float kTitleGap = 2.0f;
+            constexpr float kBetween = 10.0f;
+            const float chartH = std::max(36.0f, std::min(92.0f, (availableH - 2.0f * kTitleRowH - kBetween - 2.0f * kTitleGap - 2.0f) / 2.0f));
             const float graphX = cpuX;
-            const float graphY = cpuY + 51.0f;
-            const float graphW = left.Right() - 18.0f - graphX;
-            const float graphH = std::min(128.0f, left.Bottom() - graphY - 16.0f);
-            if (graphW > 100.0f && graphH > 30.0f) {
-                nui::Rect graph{graphX, graphY, graphW, graphH};
+            const float graphW = left.Right() - 18.0f - cpuX;
+
+            auto drawUsage = [&](const std::string& label, double percent, const std::vector<float>& history,
+                                 const std::string& model, float top) {
+                const std::string value = percent < 0.0 ? std::string("--") : std::to_string(static_cast<int>(percent + 0.5)) + "%";
+                const std::string headline = label + " " + value;
+                gfx_.Text8(headline, nui::Rect{cpuX, top, 132, kTitleRowH}, theme_.text, 10.5f, 0, true);
+                const float modelX = cpuX + std::max(100.0f, gfx_.Measure8(headline, 10.5f, true) + 10.0f);
+                gfx_.Text8(model, nui::Rect{modelX, top + 1, std::max(10.0f, left.Right() - 18.0f - modelX), kTitleRowH - 1}, theme_.muted, 8.3f, 0, false, false, true);
+                nui::Rect graph{graphX, top + kTitleRowH + kTitleGap, graphW, chartH};
                 gfx_.Fill(graph, theme_.panelSoft);
                 gfx_.Frame(graph, theme_.line);
                 for (int g = 1; g <= 3; ++g) {
-                    const float gy = graphY + graphH * static_cast<float>(g) / 4.0f;
-                    gfx_.HLine(graphX + 1, graph.Right() - 1, gy, theme_.line);
+                    const float gy = graph.y + graph.h * static_cast<float>(g) / 4.0f;
+                    gfx_.HLine(graph.x + 1, graph.Right() - 1, gy, theme_.line);
                 }
-                constexpr int kCpuPoints = 48;
-                const float innerX = graphX + 8.0f;
-                const float innerW = graphW - 58.0f;  // 右侧留出 100%/50%/0% 刻度文字空间，折线不压字
-                const float step = innerW / static_cast<float>(kCpuPoints - 1);
-                const float baseY = graph.Bottom() - 5.0f;
-                const float topY = graphY + 6.0f;
+                constexpr int kPoints = 48;
+                const float innerX = graph.x + 7.0f;
+                const float innerW = graph.w - 56.0f;  // 右侧留给 100%/50%/0% 刻度，不压折线
+                const float step = innerW / static_cast<float>(kPoints - 1);
+                const float baseY = graph.Bottom() - 4.0f;
+                const float topY = graph.y + 4.0f;
                 const float maxH = std::max(1.0f, baseY - topY);
-                const int have = static_cast<int>(cpuHistory_.size());
+                const int have = static_cast<int>(history.size());
                 if (have > 0) {
                     std::vector<D2D1_POINT_2F> line;
                     line.reserve(static_cast<size_t>(have));
-                    const int firstSlot = kCpuPoints - have;
+                    const int firstSlot = kPoints - have;
                     for (int i = 0; i < have; ++i) {
-                        const float value = std::clamp(cpuHistory_[static_cast<size_t>(i)], 0.0f, 100.0f);
-                        const float x = innerX + step * static_cast<float>(firstSlot + i);
-                        const float y = baseY - maxH * value / 100.0f;
-                        line.push_back(D2D1::Point2F(x, y));
+                        const float v = std::clamp(history[static_cast<size_t>(i)], 0.0f, 100.0f);
+                        line.push_back(D2D1::Point2F(innerX + step * static_cast<float>(firstSlot + i), baseY - maxH * v / 100.0f));
                     }
-                    // 折线下方半透明填充，形成任务管理器性能页那样的面积折线图
                     if (line.size() >= 2) {
                         std::vector<D2D1_POINT_2F> area = line;
                         area.push_back(D2D1::Point2F(line.back().x, baseY));
                         area.push_back(D2D1::Point2F(line.front().x, baseY));
                         gfx_.FillPoly(area, nui::WithAlpha(theme_.accent, theme_.dark ? 0.20f : 0.14f));
-                        gfx_.StrokePoly(line, false, theme_.accent, 2.0f);
+                        gfx_.StrokePoly(line, false, theme_.accent, 1.8f);
                     }
                     const D2D1_POINT_2F last = line.back();
-                    const nui::Color dotColor = cpuPercent_ >= 85.0 ? theme_.danger : theme_.accent;
-                    gfx_.FillCircle(last.x, last.y, 3.0f, dotColor);
+                    gfx_.FillCircle(last.x, last.y, 2.6f, percent >= 85.0 ? theme_.danger : theme_.accent);
                 }
-                gfx_.Text8("100%", nui::Rect{graph.Right() - 42, graphY + 4, 36, 11}, theme_.muted2, 7.5f, 2, false, false, true);
-                gfx_.Text8("50%", nui::Rect{graph.Right() - 42, graphY + graphH * 0.5f - 5, 36, 11}, theme_.muted2, 7.5f, 2, false, false, true);
-                gfx_.Text8("0%", nui::Rect{graph.Right() - 42, graph.Bottom() - 15, 36, 11}, theme_.muted2, 7.5f, 2, false, false, true);
-            }
+                const float scaleSize = chartH < 55.0f ? 6.8f : 7.2f;
+                gfx_.Text8("100%", nui::Rect{graph.Right() - 42, graph.y + 3, 36, 10}, theme_.muted2, scaleSize, 2, false, false, true);
+                gfx_.Text8("50%", nui::Rect{graph.Right() - 42, graph.y + graph.h * 0.5f - 4, 36, 10}, theme_.muted2, scaleSize, 2, false, false, true);
+                gfx_.Text8("0%", nui::Rect{graph.Right() - 42, graph.Bottom() - 12, 36, 10}, theme_.muted2, scaleSize, 2, false, false, true);
+            };
+
+            drawUsage("CPU 占用", cpuPercent_, cpuHistory_, cpuName_, sectionTop);
+            drawUsage("GPU 占用", gpuPercent_, gpuHistory_, gpuName_, sectionTop + kTitleRowH + kTitleGap + chartH + kBetween);
         }
 
         // 最新正式版

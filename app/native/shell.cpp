@@ -230,6 +230,7 @@ Shell::Shell(HWND hwnd, std::shared_ptr<Bridge> bridge, LocalTransport* transpor
     theme_ = nui::MakeTheme(true, JStr(settings_, "accentColor"));
     statusText_ = "未登录";
     gfx_.Init(hwnd_);
+    InitHardwareInfo();
     selectedVersion_ = "";
 }
 

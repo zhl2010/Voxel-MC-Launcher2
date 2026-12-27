@@ -347,6 +347,17 @@ class Shell {
     unsigned long long cpuPrevKernel_ = 0;
     unsigned long long cpuPrevUser_ = 0;
     std::vector<float> cpuHistory_;       // 最近若干次采样百分比（最多 48 个）
+
+    // 硬件型号与 GPU 占用：型号在启动时读取一次；GPU 用 Windows 性能计数器 GPU Engine 采样。
+    void InitHardwareInfo();
+    void SampleGpuUsage();
+    std::string cpuName_ = "未知处理器";
+    std::string gpuName_ = "未检测到独立显卡";
+    double gpuPercent_ = -1.0;            // <0 表示仍在等待第二个计数器样本
+    ULONGLONG gpuLastSample_ = 0;
+    std::vector<float> gpuHistory_;       // 最近若干次 GPU 利用率采样（最多 48 个）
+    void* gpuQuery_ = nullptr;            // PDH_HQUERY（延迟创建，失败时保持为空并自动回退为不可用）
+    void* gpuCounter_ = nullptr;          // PDH_HCOUNTER: \GPU Engine(*)\Utilization Percentage
     double frameMs_ = 0;          // 最近一次 Paint 耗时（毫秒）
     double frameIntervalMs_ = 0;  // 最近两次 Paint 的间隔（毫秒）
     // 液态玻璃真模糊（H-1a）：由 ApplyGlassTheme 按当前设置刷新，Paint 据此决定是否抓取背景
