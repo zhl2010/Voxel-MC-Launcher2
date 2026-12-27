@@ -974,22 +974,23 @@ void Shell::PageHome(nui::Rect area) {
                    nui::Rect{colX, pie.y + 116, colW, 14}, theme_.muted, 8.5f, 0, false, false,
                    true);
 
-        // CPU 占用（任务管理器风格）：左侧大百分比，右侧最近 48 秒柱状历史；全部来自系统总体时间差分。
+        // CPU 占用（任务管理器风格）：上方大号百分比，下方整行宽幅面积折线图，充分利用运行环境卡片空间。
         const float cpuTop = std::max(pie.Bottom(), pie.y + 130.0f) + 14.0f;
-        if (cpuTop + 54.0f <= left.Bottom()) {
+        if (cpuTop + 90.0f <= left.Bottom()) {
             gfx_.HLine(left.x + 18, left.Right() - 18, cpuTop, theme_.line);
             const float cpuX = left.x + 18;
-            const float cpuY = cpuTop + 12;
-            gfx_.Text8("CPU 占用", nui::Rect{cpuX, cpuY, 120, 14}, theme_.muted2, 8.0f, 0, false, false, true);
+            const float cpuY = cpuTop + 11;
+            gfx_.Text8("CPU 占用", nui::Rect{cpuX, cpuY, 120, 14}, theme_.muted2, 8.5f, 0, false, false, true);
             const std::string cpuValue = cpuPercent_ < 0.0 ? std::string("--") : std::to_string(static_cast<int>(cpuPercent_ + 0.5)) + "%";
-            gfx_.Text8(cpuValue, nui::Rect{cpuX, cpuY + 15, 126, 30}, theme_.text, 22.0f, 0, true);
-            gfx_.Text8("系统总占用 · 每秒刷新", nui::Rect{cpuX, cpuY + 48, 150, 14}, theme_.muted, 8.5f, 0, false, false, true);
+            gfx_.Text8(cpuValue, nui::Rect{cpuX, cpuY + 15, 136, 32}, theme_.text, 25.0f, 0, true);
+            gfx_.Text8("系统总占用 · 每秒刷新 · 最近 48 秒",
+                       nui::Rect{cpuX + 146, cpuY + 25, left.Right() - 18 - (cpuX + 146), 16}, theme_.muted, 8.5f, 2, false, false, true);
 
-            const float graphX = cpuX + 146.0f;
-            const float graphY = cpuY + 2.0f;
+            const float graphX = cpuX;
+            const float graphY = cpuY + 51.0f;
             const float graphW = left.Right() - 18.0f - graphX;
-            const float graphH = std::min(58.0f, left.Bottom() - graphY - 16.0f);
-            if (graphW > 100.0f && graphH > 24.0f) {
+            const float graphH = std::min(128.0f, left.Bottom() - graphY - 16.0f);
+            if (graphW > 100.0f && graphH > 30.0f) {
                 nui::Rect graph{graphX, graphY, graphW, graphH};
                 gfx_.Fill(graph, theme_.panelSoft);
                 gfx_.Frame(graph, theme_.line);
@@ -998,11 +999,11 @@ void Shell::PageHome(nui::Rect area) {
                     gfx_.HLine(graphX + 1, graph.Right() - 1, gy, theme_.line);
                 }
                 constexpr int kCpuPoints = 48;
-                const float innerX = graphX + 6.0f;
-                const float innerW = graphW - 12.0f;
+                const float innerX = graphX + 8.0f;
+                const float innerW = graphW - 58.0f;  // 右侧留出 100%/50%/0% 刻度文字空间，折线不压字
                 const float step = innerW / static_cast<float>(kCpuPoints - 1);
-                const float baseY = graph.Bottom() - 4.0f;
-                const float topY = graphY + 5.0f;
+                const float baseY = graph.Bottom() - 5.0f;
+                const float topY = graphY + 6.0f;
                 const float maxH = std::max(1.0f, baseY - topY);
                 const int have = static_cast<int>(cpuHistory_.size());
                 if (have > 0) {
@@ -1021,16 +1022,15 @@ void Shell::PageHome(nui::Rect area) {
                         area.push_back(D2D1::Point2F(line.back().x, baseY));
                         area.push_back(D2D1::Point2F(line.front().x, baseY));
                         gfx_.FillPoly(area, nui::WithAlpha(theme_.accent, theme_.dark ? 0.20f : 0.14f));
-                        gfx_.StrokePoly(line, false, theme_.accent, 1.7f);
+                        gfx_.StrokePoly(line, false, theme_.accent, 2.0f);
                     }
                     const D2D1_POINT_2F last = line.back();
-                    const float latest = cpuPercent_ >= 85.0 ? 1.0f : 0.0f;
-                    const nui::Color dotColor = latest > 0.5f ? theme_.danger : theme_.accent;
-                    gfx_.FillCircle(last.x, last.y, 2.6f, dotColor);
+                    const nui::Color dotColor = cpuPercent_ >= 85.0 ? theme_.danger : theme_.accent;
+                    gfx_.FillCircle(last.x, last.y, 3.0f, dotColor);
                 }
-                gfx_.Text8("100%", nui::Rect{graph.Right() - 40, graphY + 2, 36, 10}, theme_.muted2, 7.0f, 2, false, false, true);
-                gfx_.Text8("50%", nui::Rect{graph.Right() - 40, graphY + graphH * 0.5f - 5, 36, 10}, theme_.muted2, 7.0f, 2, false, false, true);
-                gfx_.Text8("最近 48 秒", nui::Rect{graphX + 5, graph.Bottom() - 14, 130, 11}, theme_.muted2, 7.0f, 0, false, false, true);
+                gfx_.Text8("100%", nui::Rect{graph.Right() - 42, graphY + 4, 36, 11}, theme_.muted2, 7.5f, 2, false, false, true);
+                gfx_.Text8("50%", nui::Rect{graph.Right() - 42, graphY + graphH * 0.5f - 5, 36, 11}, theme_.muted2, 7.5f, 2, false, false, true);
+                gfx_.Text8("0%", nui::Rect{graph.Right() - 42, graph.Bottom() - 15, 36, 11}, theme_.muted2, 7.5f, 2, false, false, true);
             }
         }
 
