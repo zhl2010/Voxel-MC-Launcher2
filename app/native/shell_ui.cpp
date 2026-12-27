@@ -204,6 +204,8 @@ void Shell::Ime(UINT message, WPARAM wparam, LPARAM lparam) {
 }
 
 void Shell::Tick() {
+    // 最小化/隐藏期间不做任何采样或重绘；恢复时 OnWindowActivationChanged / WM_SIZE 会立即唤醒。
+    if (!hwnd_ || IsIconic(hwnd_) || !IsWindowVisible(hwnd_)) return;
     const ULONGLONG now = GetTickCount64();
     // 完成的任务留 8 秒让用户看到结果，失败的不自动清
     tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(),
@@ -337,8 +339,8 @@ void Shell::SampleGpuUsage() {
     DWORD itemCount = 0;
     PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bufferSize, &itemCount, nullptr);
     if (status == PDH_MORE_DATA && bufferSize > 0) {
-        std::vector<unsigned char> buffer(bufferSize);
-        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+        gpuSampleBuffer_.assign(bufferSize, 0);  // 复用容量，稳定后不再每秒堆分配
+        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(gpuSampleBuffer_.data());
         status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bufferSize, &itemCount, items);
         if (status == ERROR_SUCCESS) {
             double total = 0.0;
@@ -1123,15 +1125,18 @@ void Shell::PageHome(nui::Rect area) {
                 const float maxH = std::max(1.0f, baseY - topY);
                 const int have = static_cast<int>(history.size());
                 if (have > 0) {
-                    std::vector<D2D1_POINT_2F> line;
-                    line.reserve(static_cast<size_t>(have));
+                    // UI 线程专用复用缓冲：动态壁纸/悬浮动画 30fps 重绘时不再为每张图重复分配 vector。
+                    static std::vector<D2D1_POINT_2F> line;
+                    static std::vector<D2D1_POINT_2F> area;
+                    line.clear();
+                    if (line.capacity() < static_cast<size_t>(kPoints)) line.reserve(static_cast<size_t>(kPoints));
                     const int firstSlot = kPoints - have;
                     for (int i = 0; i < have; ++i) {
                         const float v = std::clamp(history[static_cast<size_t>(i)], 0.0f, 100.0f);
                         line.push_back(D2D1::Point2F(innerX + step * static_cast<float>(firstSlot + i), baseY - maxH * v / 100.0f));
                     }
                     if (line.size() >= 2) {
-                        std::vector<D2D1_POINT_2F> area = line;
+                        area.assign(line.begin(), line.end());
                         area.push_back(D2D1::Point2F(line.back().x, baseY));
                         area.push_back(D2D1::Point2F(line.front().x, baseY));
                         gfx_.FillPoly(area, nui::WithAlpha(theme_.accent, theme_.dark ? 0.20f : 0.14f));

@@ -230,6 +230,8 @@ Shell::Shell(HWND hwnd, std::shared_ptr<Bridge> bridge, LocalTransport* transpor
     theme_ = nui::MakeTheme(true, JStr(settings_, "accentColor"));
     statusText_ = "未登录";
     gfx_.Init(hwnd_);
+    cpuHistory_.reserve(48);
+    gpuHistory_.reserve(48);
     InitHardwareInfo();
     selectedVersion_ = "";
 }
@@ -255,6 +257,7 @@ void Shell::Shutdown() {
     // 避免仍在内核/网络调用中的 worker 访问已释放的 Commands（进程由 main_native ExitProcess 结束）。
     if (commands_) commands_->CancelAll();
     if (api_) api_->Detach();
+    if (nativeLogFile_) { fflush(nativeLogFile_); fclose(nativeLogFile_); nativeLogFile_ = nullptr; }
     gfx_.Shutdown();
 }
 
@@ -1246,22 +1249,28 @@ void Shell::AddLog(const std::string& level, const std::string& message) {
     // 完整保留原始消息，不截断、不省略；界面折行由 PageLogs 按宽度动态排版决定
     std::string line = "[" + NowClock() + "] " + level + "  " + message;
     logs_.push_back(std::move(line));
-    // 本次会话日志不再只留 400 条：上限放宽到 20000 行，仅防止极端刷屏拖垮内存
+    ++logsRevision_;  // 让运行日志页的排版缓存失效（只重算新增后的内容）
+    // 本次会话日志只留最近 20000 行，防止长时间运行被极端刷屏拖垮内存
     if (logs_.size() > 20000) logs_.erase(logs_.begin(), logs_.begin() + 2000);
-    // 同时镜像到原生诊断日志文件 %TEMP%\\voxel-native.log（带时间戳/线程号），便于事后排查
-    // （不 include json_util.h：本文件的 JStr/JBool 等同名兜底函数会与它冲突）
-    char temp[MAX_PATH]{};
-    const DWORD tempLen = GetTempPathA(MAX_PATH, temp);
-    if (tempLen > 0 && tempLen + 20 < MAX_PATH) {
-        strcat_s(temp, "voxel-native.log");
-        if (FILE* file = nullptr; fopen_s(&file, temp, "a") == 0 && file) {
-            SYSTEMTIME now{};
-            GetLocalTime(&now);
-            fprintf(file, "%02u:%02u:%02u.%03u [%lu] [session][%s] %s\n", now.wHour, now.wMinute,
-                    now.wSecond, now.wMilliseconds, static_cast<unsigned long>(GetCurrentThreadId()),
-                    level.c_str(), message.c_str());
-            fclose(file);
+    // 镜像到原生诊断日志文件 %TEMP%\\voxel-native.log：只打开一次并复用缓冲句柄，
+    // 不再每条游戏输出都 fopen/fclose（旧实现刷日志时磁盘元数据开销很大）。
+    if (!nativeLogOpened_) {
+        nativeLogOpened_ = true;
+        char temp[MAX_PATH]{};
+        const DWORD tempLen = GetTempPathA(MAX_PATH, temp);
+        if (tempLen > 0 && tempLen + 20 < MAX_PATH) {
+            strcat_s(temp, "voxel-native.log");
+            fopen_s(&nativeLogFile_, temp, "a");
+            if (nativeLogFile_) setvbuf(nativeLogFile_, nullptr, _IOFBF, 64 * 1024);
         }
+    }
+    if (nativeLogFile_) {
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        fprintf(nativeLogFile_, "%02u:%02u:%02u.%03u [%lu] [session][%s] %s\n", now.wHour, now.wMinute,
+                now.wSecond, now.wMilliseconds, static_cast<unsigned long>(GetCurrentThreadId()),
+                level.c_str(), message.c_str());
+        fflush(nativeLogFile_);
     }
     Invalidate();
 }

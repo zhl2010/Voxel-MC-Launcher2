@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <dwrite.h>
 
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <set>
@@ -273,6 +274,22 @@ class Shell {
     std::vector<PackRow> packs_;
     std::vector<SessionRow> sessions_;
     std::vector<std::string> logs_;
+    // 运行日志页排版缓存：日志变动（revision 变化）或窗口可用宽度变化时才重新解析与测量折行
+    struct LogRowCache {
+        std::string clock;
+        std::string level;
+        std::string message;
+        bool isError = false;
+        float h = 0.0f;
+    };
+    std::vector<LogRowCache> logRowCache_;
+    unsigned long long logsRevision_ = 1;
+    unsigned long long logRowCacheRevision_ = 0;
+    float logRowCacheWidth_ = -1.0f;
+    float logRowCacheTotalH_ = 0.0f;
+    // 诊断日志文件句柄：整个会话复用，避免每条日志都 fopen/fclose；缓冲后逐行 flush 保证崩溃时也能看到。
+    std::FILE* nativeLogFile_ = nullptr;
+    bool nativeLogOpened_ = false;
     std::map<std::string, std::string> iconCache_;   // iconUrl → dataURL
     std::set<std::string> iconPending_;
 
@@ -368,6 +385,7 @@ class Shell {
     double gpuPercent_ = -1.0;            // <0 表示仍在等待第二个计数器样本
     ULONGLONG gpuLastSample_ = 0;
     std::vector<float> gpuHistory_;       // 最近若干次 GPU 利用率采样（最多 48 个）
+    std::vector<unsigned char> gpuSampleBuffer_;  // 复用 PDH 计数器数组缓冲，避免每秒堆分配
     void* gpuQuery_ = nullptr;            // PDH_HQUERY（延迟创建，失败时保持为空并自动回退为不可用）
     void* gpuCounter_ = nullptr;          // PDH_HCOUNTER: \GPU Engine(*)\Utilization Percentage
     double frameMs_ = 0;          // 最近一次 Paint 耗时（毫秒）

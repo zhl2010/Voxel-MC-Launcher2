@@ -1304,6 +1304,7 @@ void Shell::PageLogs(nui::Rect area) {
     if (ui_.GhostButton("logs-clear", nui::Rect{bx, area.y + 20, 84, 34}, "清空", false,
                         nui::Icon::Trash)) {
         logs_.clear();
+        ++logsRevision_;
         Invalidate();
     }
     bx -= 94;
@@ -1358,62 +1359,43 @@ void Shell::PageLogs(nui::Rect area) {
     view.h = foot.y - view.y - 2;
 
     const float lineH = 22.0f;
-    // 每条日志完整折行显示（不省略、不截断）：先量出每条在可用宽度下的实际高度，再算总内容高度。
-    struct LogLayout { std::string clock, level, message; bool isError; float h; };
-
-    std::vector<LogLayout> rows;
-
-    rows.reserve(logs_.size());
-
-    float totalH = 10.0f;
-
-    for (size_t i = 0; i < logs_.size(); ++i) {
-
-        const std::string& line = logs_[i];
-
-        LogLayout row{};
-
-        row.message = line;
-
-        if (!row.message.empty() && row.message.front() == '[') {
-
-            const size_t close = row.message.find(']');
-
-            if (close != std::string::npos) {
-
-                row.clock = row.message.substr(1, close - 1);
-
-                row.message = row.message.substr(close + 1);
-
-                while (!row.message.empty() && row.message.front() == ' ') row.message.erase(0, 1);
-
-                const size_t space = row.message.find(' ');
-
-                if (space != std::string::npos) {
-
-                    row.level = row.message.substr(0, space);
-
-                    row.message = TrimRight(row.message.substr(space + 1));
-
+    // 每条日志完整折行显示（不省略、不截断）。解析与 MeasureWrapped8 开销大，
+    // 结果按 logsRevision_ + 可用宽度缓存：只有新日志到来或窗口宽度变化才重新排版，
+    // 动态壁纸/悬停动画重绘时直接复用，不再每帧测量全部日志。
+    const float textW = std::max(40.0f, view.w - 120);
+    if (logRowCacheRevision_ != logsRevision_ || logRowCacheWidth_ != textW ||
+        logRowCache_.size() != logs_.size()) {
+        logRowCache_.clear();
+        logRowCache_.reserve(logs_.size());
+        float totalH = 10.0f;
+        for (const std::string& line : logs_) {
+            LogRowCache row{};
+            row.message = line;
+            if (!row.message.empty() && row.message.front() == '[') {
+                const size_t close = row.message.find(']');
+                if (close != std::string::npos) {
+                    row.clock = row.message.substr(1, close - 1);
+                    row.message = row.message.substr(close + 1);
+                    while (!row.message.empty() && row.message.front() == ' ') row.message.erase(0, 1);
+                    const size_t space = row.message.find(' ');
+                    if (space != std::string::npos) {
+                        row.level = row.message.substr(0, space);
+                        row.message = TrimRight(row.message.substr(space + 1));
+                    }
                 }
-
             }
-
+            row.isError = row.level == "ERROR" || row.level == "WARN";
+            const float measured = gfx_.MeasureWrapped8(row.message, textW, 9.5f, true);
+            row.h = std::max(lineH, measured + 6.0f);
+            totalH += row.h;
+            logRowCache_.push_back(std::move(row));
         }
-
-        row.isError = row.level == "ERROR" || row.level == "WARN";
-
-        const float textW = std::max(40.0f, view.w - 120);
-
-        const float measured = gfx_.MeasureWrapped8(row.message, textW, 9.5f, true);
-
-        row.h = std::max(lineH, measured + 6.0f);
-
-        totalH += row.h;
-
-        rows.push_back(std::move(row));
-
+        logRowCacheRevision_ = logsRevision_;
+        logRowCacheWidth_ = textW;
+        logRowCacheTotalH_ = totalH;
     }
+    const std::vector<LogRowCache>& rows = logRowCache_;
+    const float totalH = logRowCacheTotalH_;
 
     const float top = ui_.BeginScroll("logs-scroll", view, totalH);
 
@@ -1421,7 +1403,7 @@ void Shell::PageLogs(nui::Rect area) {
 
     for (size_t i = 0; i < rows.size(); ++i) {
 
-        const LogLayout& row = rows[i];
+        const LogRowCache& row = rows[i];
 
         // 只画视口内的行，长日志也能流畅滚动
 
