@@ -112,7 +112,9 @@ void Shell::PageContent(nui::Rect area) {
         options[1] = {std::string(), "iris", "optifine"};
         if (!contentLoader_.empty() && contentLoader_ != "iris" && contentLoader_ != "optifine") contentLoader_.clear();
     } else if (contentTab_ != "resourcepack") {
-        options[1] = {std::string(), "vanilla", "fabric", "quilt", "forge", "neoforge", "liteloader"};
+        // 模组只运行在模组加载器上，不再提供「原版」筛选项；空值表示跟随当前实例的加载器。
+        options[1] = {std::string(), "fabric", "quilt", "forge", "neoforge", "liteloader"};
+        if (contentLoader_ == "vanilla") contentLoader_.clear();  // 兼容旧内存状态：原版改为跟随当前
     }
     options[2].push_back("");
     for (const auto& item : versions_) {
@@ -130,8 +132,12 @@ void Shell::PageContent(nui::Rect area) {
                 if (value == "optifine") return "OptiFine";
                 return value;
             }
-            if (value.empty()) return "跟随当前 · " + LoaderLabel(CurrentLoader());
-            return value == "vanilla" ? "不限 / 原版" : LoaderLabel(value);
+            if (value.empty()) {
+                // 当前实例是原版时没有可跟随的加载器：模组搜索按「全部加载器」处理（不出现原版选项）。
+                if (CurrentLoader() == "vanilla") return "全部加载器";
+                return "跟随当前 · " + LoaderLabel(CurrentLoader());
+            }
+            return LoaderLabel(value);
         }
         return value.empty() ? "跟随当前 · " + ContentTarget() : value;
     };

@@ -137,6 +137,7 @@ inline std::string LoaderLabel(const std::string& loader) {
     if (loader == "forge") return "Forge";
     if (loader == "neoforge") return "NeoForge";
     if (loader == "quilt") return "Quilt";
+    if (loader == "liteloader") return "LiteLoader";
     return "原版";
 }
 
