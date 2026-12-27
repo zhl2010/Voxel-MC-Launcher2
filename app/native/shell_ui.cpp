@@ -997,21 +997,36 @@ void Shell::PageHome(nui::Rect area) {
                     const float gy = graphY + graphH * static_cast<float>(g) / 4.0f;
                     gfx_.HLine(graphX + 1, graph.Right() - 1, gy, theme_.line);
                 }
-                constexpr int kCpuBars = 48;
-                const float gap = 2.0f;
-                const float innerX = graphX + 5.0f;
-                const float innerW = graphW - 10.0f;
-                const float step = innerW / static_cast<float>(kCpuBars);
-                const float barW = std::max(1.0f, step - gap);
+                constexpr int kCpuPoints = 48;
+                const float innerX = graphX + 6.0f;
+                const float innerW = graphW - 12.0f;
+                const float step = innerW / static_cast<float>(kCpuPoints - 1);
                 const float baseY = graph.Bottom() - 4.0f;
-                const float maxBarH = std::max(1.0f, graphH - 8.0f);
+                const float topY = graphY + 5.0f;
+                const float maxH = std::max(1.0f, baseY - topY);
                 const int have = static_cast<int>(cpuHistory_.size());
-                for (int i = 0; i < have; ++i) {
-                    const float value = std::clamp(cpuHistory_[static_cast<size_t>(i)], 0.0f, 100.0f);
-                    const float bh = std::max(1.0f, maxBarH * value / 100.0f);
-                    const int slot = kCpuBars - have + i;
-                    const float bx = innerX + step * static_cast<float>(slot);
-                    gfx_.Fill(nui::Rect{bx, baseY - bh, barW, bh}, value >= 85.0f ? theme_.danger : theme_.accent);
+                if (have > 0) {
+                    std::vector<D2D1_POINT_2F> line;
+                    line.reserve(static_cast<size_t>(have));
+                    const int firstSlot = kCpuPoints - have;
+                    for (int i = 0; i < have; ++i) {
+                        const float value = std::clamp(cpuHistory_[static_cast<size_t>(i)], 0.0f, 100.0f);
+                        const float x = innerX + step * static_cast<float>(firstSlot + i);
+                        const float y = baseY - maxH * value / 100.0f;
+                        line.push_back(D2D1::Point2F(x, y));
+                    }
+                    // 折线下方半透明填充，形成任务管理器性能页那样的面积折线图
+                    if (line.size() >= 2) {
+                        std::vector<D2D1_POINT_2F> area = line;
+                        area.push_back(D2D1::Point2F(line.back().x, baseY));
+                        area.push_back(D2D1::Point2F(line.front().x, baseY));
+                        gfx_.FillPoly(area, nui::WithAlpha(theme_.accent, theme_.dark ? 0.20f : 0.14f));
+                        gfx_.StrokePoly(line, false, theme_.accent, 1.7f);
+                    }
+                    const D2D1_POINT_2F last = line.back();
+                    const float latest = cpuPercent_ >= 85.0 ? 1.0f : 0.0f;
+                    const nui::Color dotColor = latest > 0.5f ? theme_.danger : theme_.accent;
+                    gfx_.FillCircle(last.x, last.y, 2.6f, dotColor);
                 }
                 gfx_.Text8("100%", nui::Rect{graph.Right() - 40, graphY + 2, 36, 10}, theme_.muted2, 7.0f, 2, false, false, true);
                 gfx_.Text8("50%", nui::Rect{graph.Right() - 40, graphY + graphH * 0.5f - 5, 36, 10}, theme_.muted2, 7.0f, 2, false, false, true);
