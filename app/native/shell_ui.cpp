@@ -475,6 +475,7 @@ void Shell::Paint() {
     if (!iconPickerVersion_.empty()) DrawIconPicker(content);
     if (loaderVersionPickerOpen_) DrawLoaderVersionPicker(content);
     if (modPickerOpen_) DrawModPicker(content);
+    if (contentManagerOpen_) DrawContentManager(content);
     // 下载/安装任务统一显示在左侧栏（DrawSidebarTasks），不再使用右下角悬浮任务面板。
     DrawToasts(content);
     if (debug_ && debugOverlay_) DrawDebugOverlay(content);
@@ -1684,7 +1685,6 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
 
         int loaderIndex = -1;
         std::string useVersionId;
-        std::string contentVersionId;
         if (!installedMode) {
             // 下载页：选一个版本，选一个加载器选项；点主按钮才真正开始下载/安装
             gfx_.Text8("模组加载器", nui::Rect{cx, y, 120, 16}, theme_.textSoft, 10.5f, 0, true);
@@ -1791,8 +1791,8 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 return nui::Rect{cx + static_cast<float>(index % 2) * (cellW2 + 8),
                                  y + static_cast<float>(index / 2) * (btnH + btnGap), cellW2, btnH};
             };
-            if (ui_.GhostButton("inst-content", cell(0), "内容", false, nui::Icon::None, 10.5f)) {
-                contentVersionId = versionId;
+            if (ui_.GhostButton("inst-content", cell(0), "模组管理", false, nui::Icon::None, 10.5f)) {
+                OpenContentManager(versionId);
             }
             if (ui_.GhostButton("inst-rename", cell(1), "改名", false, nui::Icon::None, 10.5f)) {
                 renameBuffer_ = current->displayName;
@@ -1885,12 +1885,6 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                     loaderVersionPickerOpen_ = false;
                 }
             }
-        }
-        if (!contentVersionId.empty()) {
-            SelectVersion(contentVersionId);
-            contentTarget_ = contentVersionId;
-            versionsTab_ = 2;
-            RefreshInstalled();
         }
         if (!useVersionId.empty()) {
             SelectVersion(useVersionId);

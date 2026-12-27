@@ -506,6 +506,80 @@ void Shell::RefreshInstalled() {
     });
 }
 
+// ------------------------------------------------------------------ 实例内容管理（独立面板）
+
+void Shell::OpenContentManager(const std::string& versionId) {
+    contentManagerOpen_ = true;
+    contentManagerVersion_ = versionId;
+    contentManagerTab_ = "mod";
+    managedContent_.clear();
+    managedContentLoading_ = true;
+    ++managedContentRequest_;
+    RefreshManagedContent();
+}
+
+void Shell::RefreshManagedContent() {
+    if (contentManagerVersion_.empty()) return;
+    const std::string versionId = contentManagerVersion_;
+    const std::string tab = contentManagerTab_;
+    const unsigned request = ++managedContentRequest_;
+    managedContentLoading_ = true;
+    api_->Call("mods_local_list",
+               Json{{"payload", Json{{"projectType", tab}, {"targetVersionId", versionId}}}},
+               [this, request](bool ok, const Json& data, const std::string& error) {
+        if (request != managedContentRequest_) return;
+        managedContentLoading_ = false;
+        managedContent_.clear();
+        if (!ok) {
+            Invalidate();
+            ShowToast("读取实例内容失败：" + error, true);
+            return;
+        }
+        for (const auto& item : JArr(data, "items")) {
+            ContentRow row;
+            row.name = JStr(item, "name");
+            row.fileName = JStr(item, "name");
+            row.loader = JStr(item, "loader");
+            row.scope = JStr(item, "scope");
+            row.disabled = JBool(item, "disabled");
+            row.enabled = JBool(item, "enabled", !row.disabled);
+            row.size = JInt(item, "size");
+            managedContent_.push_back(std::move(row));
+        }
+        Invalidate();
+    });
+}
+
+void Shell::ToggleManagedItem(const ContentRow& row, bool enabled) {
+    Json payload{{"projectType", contentManagerTab_},
+                 {"targetVersionId", contentManagerVersion_},
+                 {"name", row.name},
+                 {"enabled", enabled}};
+    api_->Call("mods_set_enabled", Json{{"payload", payload}},
+               [this](bool ok, const Json&, const std::string& error) {
+        if (!ok) {
+            ShowToast(error, true);
+            return;
+        }
+        RefreshManagedContent();
+    });
+}
+
+void Shell::RemoveManagedItem(const ContentRow& row) {
+    Json payload{{"projectType", contentManagerTab_},
+                 {"targetVersionId", contentManagerVersion_},
+                 {"names", Json::array({row.name})}};
+    api_->Call("mods_remove", Json{{"payload", payload}},
+               [this](bool ok, const Json&, const std::string& error) {
+        if (!ok) {
+            ShowToast("删除失败：" + error, true);
+            return;
+        }
+        ShowToast("已删除");
+        RefreshManagedContent();
+    });
+}
+
 void Shell::RefreshModpacks() {
     if (modpacksLoading_) {
         // 导入/安装完成可能在上一轮 modpack_list 尚未返回时触发刷新：记下来，本轮结束后补拉

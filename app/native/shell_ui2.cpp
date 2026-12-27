@@ -179,15 +179,11 @@ void Shell::PageContent(nui::Rect area) {
 
     // 搜索行
     nui::Rect searchRow = area.CutTop(36);
-    ui_.InputText("content-query", nui::Rect{searchRow.x, searchRow.y, searchRow.w - 208, 32},
+    ui_.InputText("content-query", nui::Rect{searchRow.x, searchRow.y, searchRow.w - 108, 32},
                   contentQuery_, "搜索 Modrinth，中文会自动映射成英文关键词");
     const bool triggerSearch =
-        ui_.Primary("content-search", nui::Rect{searchRow.Right() - 200, searchRow.y, 92, 32},
+        ui_.Primary("content-search", nui::Rect{searchRow.Right() - 100, searchRow.y, 100, 32},
                     searchLoading_ ? "搜索中…" : "搜索", searchLoading_);
-    if (ui_.GhostButton("content-refresh", nui::Rect{searchRow.Right() - 100, searchRow.y, 100, 32},
-                        "刷新本地")) {
-        RefreshInstalled();
-    }
     area.y += 12;
     area.h -= 12;
 
@@ -238,11 +234,9 @@ void Shell::PageContent(nui::Rect area) {
         });
     }
 
-    // 左：搜索结果；右：已安装
-    const float leftW = std::max(360.0f, area.w * 0.56f);
-    nui::Rect left{area.x, area.y, leftW, area.h};
-    nui::Rect right{area.x + leftW + 14, area.y, area.w - leftW - 14, area.h};
-
+    // 下载页只负责搜索与安装；已安装文件不再占右栏，统一到版本面板的「模组管理」弹层。
+    // 模组搜索结果采用双列卡片；其他类型保持单列宽卡片。
+    nui::Rect left{area.x, area.y, area.w, area.h};
     ui_.Card(left);
     gfx_.Text8("搜索结果", nui::Rect{left.x + 16, left.y + 10, 200, 16}, theme_.muted2, 8.5f, 0,
                false, false, true);
@@ -250,9 +244,13 @@ void Shell::PageContent(nui::Rect area) {
                nui::Rect{left.Right() - 180, left.y + 10, 164, 16}, theme_.muted2, 8.5f, 2);
 
     nui::Rect leftView = left.Pad(1, 32, 6, 6);
-    const float hitH = 76.0f;
-    const float hitTop = ui_.BeginScroll("content-hits", leftView,
-                                         hitH * static_cast<float>(search_.size()) + 8);
+    const bool twoColumns = contentTab_ == "mod";
+    const int hitCols = twoColumns ? 2 : 1;
+    const float hitGap = twoColumns ? 12.0f : 0.0f;
+    const float hitH = twoColumns ? 88.0f : 78.0f;
+    const float hitW = (leftView.w - hitGap * static_cast<float>(hitCols - 1)) / static_cast<float>(hitCols);
+    const int hitRows = (static_cast<int>(search_.size()) + hitCols - 1) / hitCols;
+    const float hitTop = ui_.BeginScroll("content-hits", leftView, hitH * static_cast<float>(hitRows) + 8);
     int installIndex = -1;
     if (searchLoading_ && search_.empty()) {
         ui_.Skeleton(nui::Rect{leftView.x + 8, leftView.y + 6, leftView.w - 30, leftView.h - 12}, 5,
@@ -260,13 +258,16 @@ void Shell::PageContent(nui::Rect area) {
     }
     for (size_t i = 0; i < search_.size(); ++i) {
         const SearchRow& row = search_[i];
-        nui::Rect r{leftView.x, hitTop + 4 + hitH * static_cast<float>(i), leftView.w, hitH - 6};
+        const int col = static_cast<int>(i) % hitCols;
+        const int gridRow = static_cast<int>(i) / hitCols;
+        nui::Rect r{leftView.x + hitGap * static_cast<float>(col) + hitW * static_cast<float>(col),
+                    hitTop + 4 + hitH * static_cast<float>(gridRow), hitW, hitH - 6};
         const bool hover = r.In(input_.mx, input_.my);
         const float hk = ui_.Animate("mh-" + row.projectId, hover ? 1.0f : 0.0f, 22.0f);
         if (hk > 0.01f) gfx_.Fill(r, nui::WithAlpha(theme_.hover, hk));
         gfx_.HLine(r.x, r.Right(), r.Bottom() - 1, theme_.line);
 
-        nui::Rect icon{r.x + 14, r.y + 10, 44, 44};
+        nui::Rect icon{r.x + 12, r.y + 11, 44, 44};
         std::string dataUrl;
         auto cached = iconCache_.find(row.iconUrl);
         if (cached != iconCache_.end()) {
@@ -290,14 +291,14 @@ void Shell::PageContent(nui::Rect area) {
                        true);
         }
 
-        gfx_.Text8(row.title, nui::Rect{icon.Right() + 12, r.y + 8, r.w - 210, 18}, theme_.text,
-                   12.0f, 0, true);
+        const float textX = icon.Right() + 11;
+        const float textW = std::max(80.0f, r.Right() - 80 - textX);
+        gfx_.Text8(row.title, nui::Rect{textX, r.y + 8, textW, 18}, theme_.text, 11.5f, 0, true);
         gfx_.Text8(JoinText(row.author, std::to_string(row.downloads) + " 次下载"),
-                   nui::Rect{icon.Right() + 12, r.y + 27, r.w - 210, 14}, theme_.muted, 8.5f);
-        gfx_.Text8(row.description, nui::Rect{icon.Right() + 12, r.y + 44, r.w - 210, 16},
-                   theme_.textSoft, 9.0f);
+                   nui::Rect{textX, r.y + 27, textW, 14}, theme_.muted, 8.5f);
+        gfx_.Text8(row.description, nui::Rect{textX, r.y + 45, textW, 16}, theme_.textSoft, 8.8f);
 
-        nui::Rect install{r.Right() - 86, r.y + 22, 74, 28};
+        nui::Rect install{r.Right() - 78, r.y + 25, 66, 28};
         const float ak = ui_.Animate("ma-" + row.projectId, hover ? 1.0f : 0.55f, 20.0f);
         if (ui_.MiniButton("content-install-" + row.projectId, install, "安装", false, ak, 9.5f)) {
             installIndex = static_cast<int>(i);
@@ -307,56 +308,6 @@ void Shell::PageContent(nui::Rect area) {
     if (search_.empty()) {
         gfx_.Text8("输入关键词后点「搜索」，结果来自 Modrinth 官方接口",
                    nui::Rect{leftView.x + 18, leftView.y + 14, 460, 18}, theme_.muted, 9.5f);
-    }
-
-    ui_.Card(right);
-    const char* tabName =
-        contentTab_ == "shader" ? "光影" : (contentTab_ == "mod" ? "模组" : "资源包");
-    gfx_.Text8(std::string("已安装的") + tabName,
-               nui::Rect{right.x + 16, right.y + 10, 240, 16}, theme_.muted2, 8.5f, 0, false,
-               false, true);
-    gfx_.Text8(contentLoading_ ? "读取中…" : std::to_string(content_.size()) + " 个文件",
-               nui::Rect{right.Right() - 150, right.y + 10, 134, 16}, theme_.muted2, 8.5f, 2);
-
-    nui::Rect rightView = right.Pad(1, 32, 6, 6);
-    const float localH = 60;
-    const float localTop = ui_.BeginScroll("content-local", rightView,
-                                           localH * static_cast<float>(content_.size()) + 6);
-    int toggleIndex = -1;
-    int removeIndex = -1;
-    if (contentLoading_ && content_.empty()) {
-        ui_.Skeleton(nui::Rect{rightView.x + 8, rightView.y + 6, rightView.w - 30, rightView.h - 12},
-                     5, 46.0f, 8.0f);
-    }
-    for (size_t i = 0; i < content_.size(); ++i) {
-        const ContentRow& row = content_[i];
-        nui::Rect r{rightView.x, localTop + 3 + localH * static_cast<float>(i), rightView.w,
-                    localH - 3};
-        const bool hover = r.In(input_.mx, input_.my);
-        const float hk = ui_.Animate("lh-" + std::to_string(i), hover ? 1.0f : 0.0f, 22.0f);
-        const float ak = ui_.Animate("la-" + std::to_string(i), hover ? 1.0f : 0.55f, 20.0f);
-        if (hk > 0.01f) gfx_.Fill(r, nui::WithAlpha(theme_.hover, hk));
-        gfx_.HLine(r.x, r.Right(), r.Bottom() - 1, theme_.line);
-        gfx_.Text8(row.fileName, nui::Rect{r.x + 12, r.y + 8, r.w - 180, 18},
-                   row.enabled ? theme_.text : theme_.muted, 11.0f, 0, false, false, true);
-        gfx_.Text8(JoinText(row.scope == "shared" ? "公共目录" : "实例目录",
-                            row.loader.empty() ? "" : LoaderLabel(row.loader)) +
-                       " · " + FormatBytes(row.size),
-                   nui::Rect{r.x + 12, r.y + 28, r.w - 180, 16}, theme_.muted, 8.5f);
-        nui::Rect toggle{r.Right() - 78, r.y + 14, 66, 26};
-        if (ui_.MiniButton("content-toggle-" + std::to_string(i), toggle,
-                           row.enabled ? "禁用" : "启用", false, ak, 9.5f)) {
-            toggleIndex = static_cast<int>(i);
-        }
-        if (ui_.MiniButton("content-remove-" + std::to_string(i),
-                           nui::Rect{r.Right() - 148, r.y + 14, 62, 26}, "删除", true, ak, 9.5f)) {
-            removeIndex = static_cast<int>(i);
-        }
-    }
-    ui_.EndScroll();
-    if (content_.empty() && !contentLoading_) {
-        gfx_.Text8("这个实例还没有安装任何文件",
-                   nui::Rect{rightView.x + 16, rightView.y + 12, 320, 18}, theme_.muted, 9.5f);
     }
 
     // 下拉面板最后画，盖在列表之上
@@ -403,7 +354,6 @@ void Shell::PageContent(nui::Rect area) {
             }
             contentField_ = -1;
             popupRect_ = nui::Rect{};
-            RefreshInstalled();
         }
     } else {
         popupRect_ = nui::Rect{};
@@ -411,13 +361,6 @@ void Shell::PageContent(nui::Rect area) {
 
     if (installIndex >= 0 && installIndex < static_cast<int>(search_.size())) {
         OpenModVersions(search_[static_cast<size_t>(installIndex)]);
-    }
-    if (toggleIndex >= 0 && toggleIndex < static_cast<int>(content_.size())) {
-        const ContentRow row = content_[static_cast<size_t>(toggleIndex)];
-        ToggleLocalItem(row, !row.enabled);
-    }
-    if (removeIndex >= 0 && removeIndex < static_cast<int>(content_.size())) {
-        RemoveLocalItem(content_[static_cast<size_t>(removeIndex)]);
     }
 }
 
@@ -1998,6 +1941,118 @@ void Shell::DrawModPicker(nui::Rect content) {
     }
 }
 
+
+// ------------------------------------------------------------------ 实例内容管理弹层（模组 / 资源包 / 光影）
+
+void Shell::DrawContentManager(nui::Rect content) {
+    if (!contentManagerOpen_) return;
+    gfx_.Fill(content, nui::Color{0.05f, 0.06f, 0.055f, theme_.dark ? 0.62f : 0.45f});
+    const float w = std::min(920.0f, content.w - 80.0f);
+    const float h = std::min(620.0f, content.h - 48.0f);
+    nui::Rect card{content.x + (content.w - w) / 2, content.y + (content.h - h) / 2, w, h};
+    bool maskClick = false;
+    const nui::Rect strips[] = {
+        nui::Rect{content.x, content.y, content.w, card.y - content.y},
+        nui::Rect{content.x, card.Bottom(), content.w, content.Bottom() - card.Bottom()},
+        nui::Rect{content.x, card.y, card.x - content.x, card.h},
+        nui::Rect{card.Right(), card.y, content.Right() - card.Right(), card.h},
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("cm-mask-" + std::to_string(i), strips[i])) maskClick = true;
+    }
+    if (maskClick) { contentManagerOpen_ = false; ++managedContentRequest_; return; }
+    gfx_.Fill(card, theme_.panel);
+    gfx_.Frame(card, theme_.lineStrong);
+
+    const char* tabLabels[] = {"模组", "资源包", "光影包"};
+    const char* tabKeys[] = {"mod", "resourcepack", "shader"};
+    const int activeTab = contentManagerTab_ == "resourcepack" ? 1 : (contentManagerTab_ == "shader" ? 2 : 0);
+    const std::string title = std::string(tabLabels[activeTab]) + "管理 · " + contentManagerVersion_;
+    gfx_.Text8(title, nui::Rect{card.x + 20, card.y + 12, w - 84, 24}, theme_.text, 14.0f, 0, true);
+    gfx_.Text8("仅管理这个已安装实例里的文件：可单独启用、禁用或删除，不影响下载页搜索。",
+               nui::Rect{card.x + 20, card.y + 38, w - 84, 16}, theme_.muted, 9.0f);
+    const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
+    const bool ch = close.In(input_.mx, input_.my);
+    if (ch) gfx_.Fill(close, theme_.hover);
+    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8), ch ? theme_.text : theme_.muted, 1.6f);
+    if (ui_.ClickArea("cm-close", close)) { contentManagerOpen_ = false; ++managedContentRequest_; return; }
+
+    // 类型标签：默认模组，也可切到资源包/光影包管理该实例的对应文件
+    float tabX = card.x + 20;
+    for (int i = 0; i < 3; ++i) {
+        nui::Rect tab{tabX, card.y + 62, 92, 30};
+        if (ui_.Tab(std::string("cm-tab-") + tabKeys[i], tab, tabLabels[i], i == activeTab)) {
+            if (i != activeTab) {
+                contentManagerTab_ = tabKeys[i];
+                managedContent_.clear();
+                managedContentLoading_ = true;
+                RefreshManagedContent();
+            }
+        }
+        tabX += 100;
+    }
+    gfx_.Text8(managedContentLoading_ ? "读取中…" : std::to_string(managedContent_.size()) + " 个文件",
+               nui::Rect{card.Right() - 160, card.y + 68, 140, 18}, theme_.muted2, 9.0f, 2, false, false, true);
+    gfx_.HLine(card.x + 20, card.Right() - 20, card.y + 100, theme_.line);
+
+    nui::Rect view{card.x + 18, card.y + 110, card.w - 36, card.h - 128};
+    if (managedContentLoading_ && managedContent_.empty()) {
+        gfx_.Text8("正在读取该实例已安装的" + std::string(tabLabels[activeTab]) + "…",
+                   nui::Rect{view.x + 8, view.y + 10, view.w - 16, 20}, theme_.muted, 10.0f);
+        return;
+    }
+    if (managedContent_.empty()) {
+        gfx_.Text8("这个实例还没有安装任何" + std::string(tabLabels[activeTab]),
+                   nui::Rect{view.x + 8, view.y + 10, view.w - 16, 20}, theme_.muted, 10.0f);
+        gfx_.Text8("去「下载」页搜索并安装后，会出现在这里统一管理。",
+                   nui::Rect{view.x + 8, view.y + 32, view.w - 16, 18}, theme_.muted2, 9.0f);
+        return;
+    }
+
+    constexpr int kCols = 2;
+    const float gap = 12.0f;
+    const float cellW = (view.w - 12.0f - gap) / static_cast<float>(kCols);
+    const float cellH = 86.0f;
+    const float stepY = cellH + 10.0f;
+    const int rows = (static_cast<int>(managedContent_.size()) + kCols - 1) / kCols;
+    const float top = ui_.BeginScroll("content-manager-list", view, stepY * static_cast<float>(rows) + 4.0f);
+    int toggleIndex = -1;
+    int removeIndex = -1;
+    for (size_t i = 0; i < managedContent_.size(); ++i) {
+        const ContentRow& row = managedContent_[i];
+        const int col = static_cast<int>(i) % kCols;
+        const int gridRow = static_cast<int>(i) / kCols;
+        nui::Rect r{view.x + static_cast<float>(col) * (cellW + gap), top + static_cast<float>(gridRow) * stepY, cellW, cellH};
+        const bool hover = r.In(input_.mx, input_.my);
+        gfx_.Fill(r, hover ? theme_.hover : theme_.panelSoft);
+        gfx_.Frame(r, theme_.line);
+        if (row.enabled) gfx_.Fill(nui::Rect{r.x, r.y + 1, 3, r.h - 2}, theme_.accent);
+        gfx_.Text8(row.fileName, nui::Rect{r.x + 13, r.y + 8, r.w - 26, 19},
+                   row.enabled ? theme_.text : theme_.muted, 11.0f, 0, true);
+        std::string meta = row.scope == "shared" ? "公共目录" : "实例目录";
+        if (!row.loader.empty()) meta += " · " + LoaderLabel(row.loader);
+        meta += " · " + FormatBytes(row.size);
+        if (!row.enabled) meta += " · 已禁用";
+        gfx_.Text8(meta, nui::Rect{r.x + 13, r.y + 28, r.w - 26, 15}, theme_.muted, 8.5f);
+        const float hovK = ui_.Animate("cm-act-" + std::to_string(i), hover ? 1.0f : 0.55f, 20.0f);
+        if (ui_.MiniButton("cm-toggle-" + std::to_string(i), nui::Rect{r.x + 13, r.y + 51, 74, 26},
+                           row.enabled ? "禁用" : "启用", false, hovK, 9.5f)) {
+            toggleIndex = static_cast<int>(i);
+        }
+        if (ui_.MiniButton("cm-remove-" + std::to_string(i), nui::Rect{r.x + 95, r.y + 51, 64, 26},
+                           "删除", true, hovK, 9.5f)) {
+            removeIndex = static_cast<int>(i);
+        }
+    }
+    ui_.EndScroll();
+    if (toggleIndex >= 0 && toggleIndex < static_cast<int>(managedContent_.size())) {
+        const ContentRow row = managedContent_[static_cast<size_t>(toggleIndex)];
+        ToggleManagedItem(row, !row.enabled);
+    } else if (removeIndex >= 0 && removeIndex < static_cast<int>(managedContent_.size())) {
+        const ContentRow row = managedContent_[static_cast<size_t>(removeIndex)];
+        RemoveManagedItem(row);
+    }
+}
 
 // ------------------------------------------------------------------ 纯色/渐变背景与液态玻璃主题参数
 void Shell::ApplyGlassTheme() {

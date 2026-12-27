@@ -161,6 +161,10 @@ class Shell {
     void ToggleLocalItem(const ContentRow& row, bool enabled);
     void RemoveLocalItem(const ContentRow& row);
     void ImportModpack(const std::string& path);
+    void OpenContentManager(const std::string& versionId);
+    void RefreshManagedContent();
+    void ToggleManagedItem(const ContentRow& row, bool enabled);
+    void RemoveManagedItem(const ContentRow& row);
     void LoginOffline();
     void LoginMicrosoft();
     void LoginExternal();
@@ -188,6 +192,7 @@ class Shell {
     void DrawIconPicker(nui::Rect content);
     void DrawLoaderVersionPicker(nui::Rect content);
     void DrawModPicker(nui::Rect content);
+    void DrawContentManager(nui::Rect content);
     void ApplyVersionIcon(const std::string& versionId, const std::string& iconKey);
 
     void PageHome(nui::Rect area);
@@ -257,6 +262,13 @@ class Shell {
     std::vector<TaskRow> tasks_;
     std::set<std::string> dismissedTaskIds_;  // 用户点过「清除」的任务：忽略后续进度事件，直到重新发起同类任务
     std::vector<ContentRow> content_;
+    // 实例内容管理（独立弹层，由已安装页的版本面板打开；与下载页搜索状态完全分离）
+    bool contentManagerOpen_ = false;
+    std::string contentManagerVersion_;
+    std::string contentManagerTab_ = "mod";
+    std::vector<ContentRow> managedContent_;
+    bool managedContentLoading_ = false;
+    unsigned managedContentRequest_ = 0;
     std::vector<SearchRow> search_;
     std::vector<PackRow> packs_;
     std::vector<SessionRow> sessions_;
