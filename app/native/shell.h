@@ -395,6 +395,11 @@ class Shell {
     bool glassTranslucent_ = false; // 方框是否真的能透出背景（透明度 <100%）
     bool glassBackdropUsed_ = false; // 本帧是否用上了模糊底图（供 F12 诊断叠层显示）
     double glassBlurMs_ = 0;       // 最近一次背景抓取+模糊+上传耗时（毫秒）
+    // 模糊底图缓存：静态壁纸只算一次；动态壁纸按约 50ms 节奏更新（15~20Hz），
+    // 中间帧直接复用已有底图，避免每帧都做离屏重绘 + CPU 模糊造成卡顿。
+    bool glassCacheValid_ = false;
+    std::string glassCacheKey_;
+    ULONGLONG glassCacheTime_ = 0;
     bool glassFallbackLogged_ = false; // 回退日志只写一次，避免每帧刷日志
     bool glassActiveLogged_ = false;   // 本进程首次真正启用真模糊时写一条诊断日志
     bool glassDiagLogged_ = false;     // --debug 下记录一次玻璃状态判定依据

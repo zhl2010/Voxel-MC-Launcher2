@@ -466,7 +466,9 @@ bool Gfx::EndGlassCapture(int blurPx) {
     offscreenTarget_ = nullptr;
     target_ = hwndTarget_;
     bool ok = SUCCEEDED(endHr) && captureBitmap_ != nullptr && hwndTarget_ != nullptr && blurPx > 0;
-    std::vector<unsigned char> pixels;
+    // 复用像素搬运缓冲，避免每帧分配/释放约 0.5~0.6MB 临时内存。
+    static thread_local std::vector<unsigned char> pixels;
+    pixels.clear();
     UINT bw = 0, bh = 0;
     if (ok) {
         captureBitmap_->GetSize(&bw, &bh);

@@ -80,7 +80,11 @@ inline void GaussianBlurRgba(std::vector<unsigned char>& pixels, int w, int h, f
                          (-4.0f * wl - 4.0f);
     const int m = static_cast<int>(std::lround(mIdeal));
     const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4;
-    std::vector<float> a(count), tmp(count);
+    // 复用线程局部工作缓冲：动态壁纸每个刷新周期都会调用模糊，避免反复分配/清零两块大 float 数组。
+    static thread_local std::vector<float> a;
+    static thread_local std::vector<float> tmp;
+    if (a.size() != count) a.resize(count);
+    if (tmp.size() != count) tmp.resize(count);
     for (std::size_t i = 0; i < count; ++i) a[i] = static_cast<float>(pixels[i]);
     for (int i = 0; i < n; ++i) {
         const int radius = ((i < m ? wl : wu) - 1) / 2;

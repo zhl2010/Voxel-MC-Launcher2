@@ -203,6 +203,7 @@ class Gfx {
     void EnableGlassBackdrop(float logicalWidth, float logicalHeight, Color tintKey);
     void DisableGlassBackdrop();
     bool GlassBackdropActive() const { return glassBackdrop_; }
+    bool HasGlassBackdrop() const { return backdrop_ != nullptr; }
     float GlassCaptureScale() const { return captureScaleX_; }
 
     // IME 候选窗定位用：最近一次绘制的输入光标矩形（客户区坐标）

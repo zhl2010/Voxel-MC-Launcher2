@@ -411,25 +411,47 @@ void Shell::Paint() {
             JStr(settings_, "wallpaperModeDark", "<none>").c_str(), settings_.size());
     }
     if (wantGlassBlur) {
-        const ULONGLONG blurStart = GetTickCount64();
-        bool captured = gfx_.BeginGlassCapture();
-        if (captured) {
-            // 这次 DrawScenery 只画进低分辨率离屏位图，不显示到窗口
-            DrawScenery();
-            captured = gfx_.EndGlassCapture(glassBlurPx_);
-        }
-        glassBlurMs_ = static_cast<double>(GetTickCount64() - blurStart);
-        if (captured) {
+        // 底图缓存策略：
+        //  · 静态壁纸 / 关闭壁纸：同一尺寸+设置下背景不会动，模糊底图只算一次，之后所有重绘、悬停动画直接复用；
+        //  · 动态壁纸：约每 50ms 刷新一次（30fps 定时器下约为隔帧更新，15Hz），中间帧复用上一张底图。
+        //    玻璃后的背景本来就是低频模糊画面，15~20Hz 足够顺滑，却能把 CPU 离屏抓取/模糊开销减半以上，
+        //    同时避免每帧都逼近 33ms 预算造成偶发掉帧。
+        const std::string suffix = theme_.dark ? "Dark" : "Light";
+        const bool animatedWallpaper = JStr(settings_, ("wallpaperMode" + suffix).c_str(), "off") == "dynamic";
+        const std::string cacheKey = std::to_string(width_) + "x" + std::to_string(height_) + "|blur=" +
+                                    std::to_string(glassBlurPx_) + "|" + settings_.dump();
+        const ULONGLONG nowTick = GetTickCount64();
+        const bool cacheMatches = glassCacheValid_ && gfx_.HasGlassBackdrop() && cacheKey == glassCacheKey_;
+        const bool reuseForStatic = cacheMatches && !animatedWallpaper;
+        const bool reuseBetweenRefresh = cacheMatches && animatedWallpaper && nowTick - glassCacheTime_ < 50;
+        if (reuseForStatic || reuseBetweenRefresh) {
             glassBackdropUsed_ = true;
-            if (!glassActiveLogged_) {
-                glassActiveLogged_ = true;
-                voxel::native::DebugLog("glass blur active: strength=%dpx captureScale=%.3f firstCompute=%.0fms",
-                                        glassBlurPx_, gfx_.GlassCaptureScale(), glassBlurMs_);
-            }
+            glassBlurMs_ = 0;
         } else {
-            // 7A：离屏/WIC/位图任一环节不可用 → 自动回退到原有半透明乳白玻璃，并写一次日志
-            glassFallbackLogged_ = true;
-            voxel::native::DebugLog("glass blur unavailable (offscreen capture/blur failed); falling back to translucent glass");
+            const ULONGLONG blurStart = nowTick;
+            bool captured = gfx_.BeginGlassCapture();
+            if (captured) {
+                // 这次 DrawScenery 只画进低分辨率离屏位图，不显示到窗口
+                DrawScenery();
+                captured = gfx_.EndGlassCapture(glassBlurPx_);
+            }
+            glassBlurMs_ = static_cast<double>(GetTickCount64() - blurStart);
+            if (captured) {
+                glassBackdropUsed_ = true;
+                glassCacheValid_ = true;
+                glassCacheKey_ = cacheKey;
+                glassCacheTime_ = GetTickCount64();
+                if (!glassActiveLogged_) {
+                    glassActiveLogged_ = true;
+                    voxel::native::DebugLog("glass blur active: strength=%dpx captureScale=%.3f firstCompute=%.0fms (cached thereafter)",
+                                            glassBlurPx_, gfx_.GlassCaptureScale(), glassBlurMs_);
+                }
+            } else {
+                // 7A：离屏/WIC/位图任一环节不可用 → 自动回退到原有半透明乳白玻璃，并写一次日志
+                glassCacheValid_ = false;
+                glassFallbackLogged_ = true;
+                voxel::native::DebugLog("glass blur unavailable (offscreen capture/blur failed); falling back to translucent glass");
+            }
         }
     }
     // 主目标始终保留清晰背景：玻璃方框在 Fill 时只把方框内换成模糊底图，方框外保持清晰
