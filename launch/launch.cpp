@@ -8,6 +8,7 @@
 #include "core/util.h"
 
 #include "platform/process.h"
+#include "net/http.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -299,6 +300,71 @@ struct BuiltArguments {
 
 bool FileEx(const std::wstring& path) { return fs::Exists(path); }
 
+// 外置 Yggdrasil（LittleSkin 等）账户：确保 authlib-injector 已缓存到本机。
+// 该代理会把游戏的认证/皮肤请求重定向到账户的认证服务器，否则第三方 JWT 会被发给
+// Mojang 官方服务，游戏日志出现大量 401（Failed to fetch user properties / Realms）。
+std::wstring EnsureAuthlibInjector(const nlohmann::json& settings, std::wstring* error) {
+    const std::wstring dir = fs::Join(UserDataDir(), L"runtime");
+    const std::wstring jar = fs::Join(dir, L"authlib-injector.jar");
+    if (fs::Exists(jar) && fs::FileSize(jar) > 16384) return jar;
+    if (!fs::EnsureDir(dir)) {
+        if (error) *error = L"无法创建运行库目录";
+        return std::wstring();
+    }
+    const std::wstring metaUrls[] = {
+        L"https://authlib-injector.yushi.moe/artifact/latest.json",
+        L"https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/latest.json",
+    };
+    std::string body;
+    std::wstring netError;
+    nlohmann::json meta;
+    for (const auto& url : metaUrls) {
+        body.clear();
+        if (!net::GetText(url, settings, body, &netError)) continue;
+        meta = nlohmann::json::parse(body, nullptr, false);
+        if (meta.is_object() && meta.contains("download_url")) break;
+        meta = nlohmann::json();
+    }
+    if (!meta.is_object() || !meta.contains("download_url")) {
+        if (error) *error = L"无法获取 authlib-injector 版本信息" +
+                             (netError.empty() ? std::wstring() : L"：" + netError);
+        return std::wstring();
+    }
+    std::vector<std::string> candidates;
+    const auto addCandidate = [&](const std::string& url) {
+        if (url.rfind("https://", 0) == 0) candidates.push_back(url);
+    };
+    addCandidate(meta.value("download_url", std::string()));
+    const int build = meta.value("build_number", 0);
+    const std::string version = meta.value("version", std::string());
+    if (build > 0 && !version.empty()) {
+        addCandidate("https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/" +
+                     std::to_string(build) + "/authlib-injector-" + version + ".jar");
+    }
+    for (const auto& url : candidates) {
+        const std::wstring temp = fs::UniqueTempPath(L"authlib-injector");
+        std::wstring dlError;
+        if (!net::GetFileParallel(Utf8ToWide(url), temp, settings, &dlError, {}, nullptr)) {
+            fs::DeleteTree(temp);
+            netError = dlError.empty() ? netError : dlError;
+            continue;
+        }
+        // 下载结果必须是 JAR（ZIP）且体积合理；校验通过后原子替换缓存。
+        std::string magic = fs::ReadText(temp).substr(0, 2);
+        if (magic != "PK" || fs::FileSize(temp) < 16384) {
+            fs::DeleteTree(temp);
+            netError = L"下载到的文件不是有效的 JAR";
+            continue;
+        }
+        if (fs::MoveFile(temp, jar, true)) return jar;
+        fs::DeleteTree(temp);
+        netError = L"无法写入 authlib-injector 缓存";
+    }
+    if (error) *error = L"下载 authlib-injector 失败（" +
+                         (netError.empty() ? std::wstring(L"网络错误") : netError) + L"）";
+    return std::wstring();
+}
+
 BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::json& settings,
                               const Account& account, const std::wstring& gameDir,
                               const std::wstring& runtimeDir) {
@@ -462,6 +528,20 @@ BuiltArguments BuildArguments(const ResolvedVersion& version, const nlohmann::js
     if (!userJvm.empty()) {
         const std::vector<std::string> parsed = SanitizeJvmArguments(SplitArgs(userJvm));
         options.insert(options.end(), parsed.begin(), parsed.end());
+    }
+
+    // 外置 Yggdrasil 账户必须通过 authlib-injector 启动，否则游戏会把第三方令牌直接发给
+    // Mojang 官方接口并产生 401（用户日志里的 Failed to fetch user properties / Realms 401）。
+    if (account.type == "yggdrasil" && !account.server.empty()) {
+        std::wstring injectorError;
+        const std::wstring injector = EnsureAuthlibInjector(settings, &injectorError);
+        if (injector.empty()) {
+            built.error = L"外置登录运行库准备失败：" + injectorError;
+            return built;
+        }
+        options.push_back("-javaagent:" + WideToUtf8(injector) + "=" + account.server);
+        options.push_back("-Dauthlibinjector.side=client");
+        built.notes.push_back(L"已为 Yggdrasil 账户注入 authlib-injector");
     }
 
     bool hasLibraryPath = false;
@@ -705,19 +785,16 @@ void Launcher::Cancel() {
 }
 
 bool Launcher::CancelSession(int sessionId) {
-    std::shared_ptr<Session> session;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = sessions_.find(sessionId);
-        if (it == sessions_.end()) return false;
-        session = it->second;
-    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = sessions_.find(sessionId);
+    if (it == sessions_.end()) return false;
+    const auto& session = it->second;
     session->cancel = true;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (session->status == "launching") session->status = "cancelling";
+    if (session->status == "launching" || session->status == "running") {
+        session->status = "cancelling";
     }
-    // 进程已经拉起来就直接结束它；还在启动阶段的话，Run 里的 cancel 检查会让流程退出
+    // 在锁内读取并终止进程句柄：RunImpl 清理句柄与 CloseProcess 也受同一把锁保护，
+    // 避免句柄被关闭/复用后再被 CancelSession 使用。
     if (session->process) {
         platform::TerminateProcessHandle(session->process);
     }
@@ -725,32 +802,29 @@ bool Launcher::CancelSession(int sessionId) {
 }
 
 void Launcher::Shutdown() {
-    std::vector<std::shared_ptr<Session>> all;
+    std::vector<std::shared_ptr<Session>> joinList;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& entry : sessions_) all.push_back(entry.second);
-    }
-    for (const auto& session : all) {
-        const bool running = session->status == "running";
-        if (running) {
-            // 已经跑起来的游戏脱离启动器：关窗口不杀进程，线程交给系统回收。
-            // 先把 emit 关掉，避免它继续往已销毁的 WebView 推事件。
-            if (session->emitAlive) session->emitAlive->store(false);
-            if (session->worker.joinable()) session->worker.detach();
-            continue;
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            const auto& session = it->second;
+            if (session->status == "running") {
+                // 已经跑起来的游戏脱离启动器：关窗口不杀进程，线程交给系统回收。
+                // 先把 emit 关掉，避免它继续往已销毁的界面推事件。
+                if (session->emitAlive) session->emitAlive->store(false);
+                if (session->worker.joinable()) session->worker.detach();
+                it = sessions_.erase(it);
+                continue;
+            }
+            // 还在启动/取消阶段的才需要收尾：锁内置位取消并终止尚未进入运行的进程，
+            // 释放锁后再 join，避免持锁 join 导致 worker 无法进入 FinishSession 抢锁而死锁。
+            session->cancel = true;
+            if (session->process) platform::TerminateProcessHandle(session->process);
+            if (session->worker.joinable()) joinList.push_back(session);
+            ++it;
         }
-        // 还在启动/取消阶段的才需要收尾
-        session->cancel = true;
-        if (session->process) platform::TerminateProcessHandle(session->process);
+    }
+    for (const auto& session : joinList) {
         if (session->worker.joinable()) session->worker.join();
-    }
-    if (all.empty()) return;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& session : all) {
-            // 运行中的会话保留在表里没必要：进程已经不归启动器管了
-            if (session->status == "running") sessions_.erase(session->id);
-        }
     }
 }
 
@@ -803,6 +877,9 @@ void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json s
         finishIdle();
     };
 
+    // 与安装/校验/删除共用实例操作锁：整个启动准备（解析清单、写本地皮肤包、校验/补全文件）
+    // 与拉取进程串行执行，防止删除/覆盖正在读取的实例文件。进入运行态后立即释放，不影响游戏。
+    std::unique_lock<std::recursive_mutex> instanceOpLock(InstanceOperationMutex());
     EmitState(emit);
     emitSession("phase", nlohmann::json{{"key", "prepare"},
                                         {"step", 0},
@@ -817,7 +894,10 @@ void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json s
         fail(error.empty() ? L"版本解析失败" : error);
         return;
     }
-    session->name = version.id;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session->name = version.id;
+    }
     if (session->cancel.load()) {
         emitSession("cancelled", nlohmann::json::object());
         finishIdle();
@@ -963,11 +1043,23 @@ void Launcher::RunImpl(const std::shared_ptr<Session>& session, nlohmann::json s
         return;
     }
 
+    // 进程句柄、running 状态和 pid 在同一把锁内一次写入：CancelSession/Shutdown 不会看到
+    // “进程已创建但状态还是 launching”或反过来的中间态。若准备期间已经收到取消，
+    // 这里立即结束刚拉起的进程，避免关窗/取消时 join 卡在游戏运行期间。
+    bool cancelledAfterSpawn = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         session->process = child.process;
+        if (session->cancel.load()) {
+            session->status = "cancelling";
+            cancelledAfterSpawn = true;
+        } else {
+            session->status = "running";
+            session->pid = child.pid;
+        }
     }
-    SetRunning(session, child.pid);
+    if (cancelledAfterSpawn) platform::TerminateProcessHandle(child.process);
+    instanceOpLock.unlock();
     EmitState(emit);
     emitSession("phase", nlohmann::json{{"key", "launch"},
                                         {"step", 3},

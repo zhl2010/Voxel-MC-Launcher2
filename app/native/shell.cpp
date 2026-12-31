@@ -274,6 +274,7 @@ void Shell::Bootstrap() {
             return;
         }
         settings_ = JObj(data, "settings");
+        agreementAccepted_ = JBool(settings_, "agreementAccepted", false);
         if (hwnd_) {
             RECT rc{};
             GetClientRect(hwnd_, &rc);
@@ -704,16 +705,45 @@ void Shell::RefreshGameState() {
 }
 
 void Shell::SaveSettings(const Json& patch) {
-    api_->Call("settings_save", Json{{"patch", patch}}, [this, patch](bool ok, const Json& data,
-                                                                        const std::string& error) {
+    // 乐观更新：像切换壁纸模式/场景、配色色块、开关这类设置必须在本帧就反映到界面上，
+    // 不能等后台线程写完配置返回后才变（那会明显慢半拍甚至卡顿）。
+    // 先用 patch 更新内存中的 settings_ 并立即重绘；服务端成功返回后以最终配置为准。
+    const Json previous = settings_;
+    if (settings_.is_object() && patch.is_object()) {
+        for (auto it = patch.begin(); it != patch.end(); ++it) settings_[it.key()] = it.value();
+    }
+    const unsigned revision = ++settingsSaveRevision_;
+    const bool darkNow = JStr(settings_, "themeMode", "dark") != "light";
+    theme_ = nui::MakeTheme(darkNow, JStr(settings_, "accentColor"));
+    if ((patch.contains("uiScale") || patch.contains("fontScale")) && hwnd_) {
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        Resize(rc.right - rc.left, rc.bottom - rc.top);
+    }
+    Invalidate();
+    api_->Call("settings_save", Json{{"patch", patch}},
+               [this, patch, previous, revision](bool ok, const Json& data, const std::string& error) {
         if (!ok) {
+            // 只有最后一次保存失败才回滚，避免旧请求的失败覆盖后续已经成功的修改
+            if (revision == settingsSaveRevision_) {
+                settings_ = previous;
+                const bool dark = JStr(settings_, "themeMode", "dark") != "light";
+                theme_ = nui::MakeTheme(dark, JStr(settings_, "accentColor"));
+                if ((patch.contains("uiScale") || patch.contains("fontScale")) && hwnd_) {
+                    RECT rc{};
+                    GetClientRect(hwnd_, &rc);
+                    Resize(rc.right - rc.left, rc.bottom - rc.top);
+                }
+                Invalidate();
+            }
             ShowToast("配置保存失败：" + error, true);
             return;
         }
+        // 连续快速点击时可能旧请求后返回：只接受最后一次保存的最终配置
+        if (revision != settingsSaveRevision_) return;
         if (data.is_object()) settings_ = data;
         const bool dark = JStr(settings_, "themeMode", "dark") != "light";
         theme_ = nui::MakeTheme(dark, JStr(settings_, "accentColor"));
-        // 「显示大小/文字大小」变化后重新换算逻辑坐标（窗口物理尺寸保持不变）
         if ((patch.contains("uiScale") || patch.contains("fontScale")) && hwnd_) {
             RECT rc{};
             GetClientRect(hwnd_, &rc);
@@ -906,6 +936,7 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
     searchLoading_ = true;
     Json payload{{"projectId", row.projectId},
                  {"projectType", row.projectType},
+                 {"source", row.source},
                  {"versionId", versionId},
                  {"targetVersionId", target},
                  {"gameVersion", gameVersion},
@@ -962,6 +993,7 @@ void Shell::OpenModVersions(const SearchRow& row) {
     if (loader == "vanilla") loader.clear();
     api_->Call("mods_versions",
                Json{{"payload", Json{{"projectId", row.projectId},
+                                     {"source", row.source},
                                      {"gameVersion", gameVersion},
                                      {"loader", loader}}}},
                [this, projectId = row.projectId](bool ok, const Json& data, const std::string& error) {
@@ -1080,18 +1112,24 @@ void Shell::LoginMicrosoft() {
     deviceUrl_.clear();
     deviceCode_.clear();
     ShowToast("正在申请设备码，请稍候…");
-    api_->Call("auth_microsoft", Json::object(), [this](bool ok, const Json& data,
-                                                        const std::string& error) {
+    // 邮箱可选：传给微软作为 login_hint，在官方授权页预填正版账户邮箱；密码仍在微软页面输入。
+    api_->Call("auth_microsoft", Json{{"email", msEmail_}}, [this](bool ok, const Json& data,
+                                                                    const std::string& error) {
         authPending_ = false;
         if (!ok) {
             ShowToast(error, true);
+            Invalidate();
             return;
         }
         account_ = data;
         statusText_ = JStr(account_, "name");
+        deviceUrl_.clear();
+        deviceCode_.clear();
         ShowToast("微软账户登录成功");
         RefreshSkin();
+        Invalidate();
     });
+    Invalidate();
 }
 
 void Shell::LoginExternal() {

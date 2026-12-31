@@ -9874,3 +9874,105 @@ html[data-theme="light"] .installed-content {
   border-color: #d3d6cf;
   background: #f4f6f0;
 }
+
+/* 首次启动协议弹层：与 Windows 原生版一致，必须选择后才能使用。 */
+.agreement-backdrop {
+  z-index: 500;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(3px);
+}
+.agreement-card {
+  width: min(820px, 100%);
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  border-top: 3px solid var(--accent);
+}
+.agreement-lead {
+  margin: 8px 0 12px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+.agreement-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-soft, var(--muted));
+  font-size: 0.76rem;
+  line-height: 1.7;
+  user-select: text;
+}
+.agreement-body h3 {
+  margin: 12px 0 4px;
+  color: var(--text);
+  font-size: 0.84rem;
+}
+.agreement-body h3:first-child { margin-top: 0; }
+.agreement-body p { margin: 0 0 8px; }
+.agreement-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.agreement-actions > span {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+/* 离线专属按钮禁用态：上传/清除仅离线账户可用，其他账户显示灰色。 */
+.ghost-btn:disabled,
+.ghost-btn[disabled] {
+  opacity: 0.45;
+  filter: grayscale(1);
+  pointer-events: none;
+}
+
+/* 轻量按钮反馈：与原生版一致，悬停轻微上浮、按下轻微下沉，禁用项不动。 */
+.primary-btn,
+.ghost-btn,
+.icon-btn,
+.mod-search-btn,
+.mod-page-btn,
+.mod-install-btn,
+.auth-tab,
+.filter-tab {
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease,
+    transform 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
+}
+.primary-btn:hover:not(:disabled),
+.ghost-btn:hover:not(:disabled),
+.icon-btn:hover:not(:disabled),
+.mod-search-btn:hover:not(:disabled),
+.mod-page-btn:hover:not(:disabled),
+.mod-install-btn:hover:not(:disabled),
+.auth-tab:hover:not(:disabled),
+.filter-tab:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.primary-btn:active:not(:disabled),
+.ghost-btn:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.mod-search-btn:active:not(:disabled),
+.mod-page-btn:active:not(:disabled),
+.mod-install-btn:active:not(:disabled),
+.auth-tab:active:not(:disabled),
+.filter-tab:active:not(:disabled) {
+  transform: translateY(1px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .primary-btn, .ghost-btn, .icon-btn, .mod-search-btn, .mod-page-btn, .mod-install-btn, .auth-tab, .filter-tab {
+    transition: none;
+  }
+  .primary-btn:hover:not(:disabled), .ghost-btn:hover:not(:disabled), .icon-btn:hover:not(:disabled),
+  .mod-search-btn:hover:not(:disabled), .mod-page-btn:hover:not(:disabled), .mod-install-btn:hover:not(:disabled),
+  .auth-tab:hover:not(:disabled), .filter-tab:hover:not(:disabled),
+  .primary-btn:active:not(:disabled), .ghost-btn:active:not(:disabled), .icon-btn:active:not(:disabled),
+  .mod-search-btn:active:not(:disabled), .mod-page-btn:active:not(:disabled), .mod-install-btn:active:not(:disabled),
+  .auth-tab:active:not(:disabled), .filter-tab:active:not(:disabled) { transform: none; }
+}

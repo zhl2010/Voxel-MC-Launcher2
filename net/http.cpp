@@ -181,7 +181,8 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
                  std::ostream* outStream, const std::function<void(uint64_t)>* onChunk,
                  const std::atomic<bool>* cancel, std::wstring* error,
                  int64_t rangeStart = -1, int64_t rangeEnd = -1,
-                 uint64_t* totalOut = nullptr) {
+                 uint64_t* totalOut = nullptr,
+                 const std::vector<std::string>* extraHeaders = nullptr) {
     UrlParts parts;
     if (!ParseUrl(url, parts)) {
         if (error) *error = L"URL 无效：" + url;
@@ -227,6 +228,9 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
         headers = L"Range: bytes=" + std::to_wstring(rangeStart) + L"-";
         if (rangeEnd >= 0) headers += std::to_wstring(rangeEnd);
         headers += L"\r\n";
+    }
+    if (extraHeaders) {
+        for (const auto& line : *extraHeaders) headers += Utf8ToWide(line) + L"\r\n";
     }
 
     bool ok = WinHttpSendRequest(request,
@@ -324,7 +328,8 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
 
 // 单次 POST：返回 true 表示拿到了 HTTP 响应（不判断状态码）。
 bool PostOnce(const std::wstring& url, const std::string& proxy, const std::string& contentType,
-              const std::string& body, std::string& out, int* status, std::wstring* error) {
+              const std::string& body, std::string& out, int* status, std::wstring* error,
+              const std::vector<std::string>* extraHeaders = nullptr) {
     UrlParts parts;
     if (!ParseUrl(url, parts)) {
         if (error) *error = L"URL 无效：" + url;
@@ -369,8 +374,11 @@ bool PostOnce(const std::wstring& url, const std::string& proxy, const std::stri
     WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy,
                      sizeof(redirectPolicy));
 
-    const std::wstring headers =
+    std::wstring headers =
         L"Content-Type: " + Utf8ToWide(contentType) + L"\r\nAccept: application/json\r\n";
+    if (extraHeaders) {
+        for (const auto& line : *extraHeaders) headers += Utf8ToWide(line) + L"\r\n";
+    }
     bool ok = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
                                  const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
                                  static_cast<DWORD>(body.size()), 0) != 0 &&
@@ -524,7 +532,8 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
                  std::ostream* outStream, const std::function<void(uint64_t)>* onChunk,
                  const std::atomic<bool>* cancel, std::wstring* error,
                  int64_t rangeStart = -1, int64_t rangeEnd = -1,
-                 uint64_t* totalOut = nullptr) {
+                 uint64_t* totalOut = nullptr,
+                 const std::vector<std::string>* extraHeaders = nullptr) {
     UrlParts parts;
     if (!ParseUrl(url, parts)) {
         if (error) *error = L"URL 无效：" + url;
@@ -537,6 +546,9 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
         return false;
     }
 
+    // extraHeaders is only passed from GetTextWithHeaders; callers with default args behave as before.
+    std::vector<std::string> ignoredHeaders;
+    (void)ignoredHeaders;
     WriteContext ctx;
     ctx.text = outText;
     ctx.stream = outStream;
@@ -572,8 +584,14 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
     curl_easy_setopt(handle, CURLOPT_XFERINFODATA, cancel);
     if (!range.empty()) curl_easy_setopt(handle, CURLOPT_RANGE, range.c_str());
     if (!proxyText.empty()) curl_easy_setopt(handle, CURLOPT_PROXY, proxyText.c_str());
+    curl_slist* extraList = nullptr;
+    if (extraHeaders) {
+        for (const auto& line : *extraHeaders) extraList = curl_slist_append(extraList, line.c_str());
+        curl_easy_setopt(handle, CURLOPT_HTTPHEADER, extraList);
+    }
 
     const CURLcode result = curl_easy_perform(handle);
+    if (extraList) curl_slist_free_all(extraList);
     long status = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status);
 
@@ -608,7 +626,8 @@ bool RequestOnce(const std::wstring& url, const std::string& proxy, std::string*
 }
 
 bool PostOnce(const std::wstring& url, const std::string& proxy, const std::string& contentType,
-              const std::string& body, std::string& out, int* status, std::wstring* error) {
+              const std::string& body, std::string& out, int* status, std::wstring* error,
+              const std::vector<std::string>* extraHeaders = nullptr) {
     UrlParts parts;
     if (!ParseUrl(url, parts)) {
         if (error) *error = L"URL 无效：" + url;
@@ -631,6 +650,9 @@ bool PostOnce(const std::wstring& url, const std::string& proxy, const std::stri
     curl_slist* headers = nullptr;
     headers = curl_slist_append(headers, ("Content-Type: " + contentType).c_str());
     headers = curl_slist_append(headers, "Accept: application/json");
+    if (extraHeaders) {
+        for (const auto& line : *extraHeaders) headers = curl_slist_append(headers, line.c_str());
+    }
 
     curl_easy_setopt(handle, CURLOPT_URL, urlText.c_str());
     curl_easy_setopt(handle, CURLOPT_POST, 1L);
@@ -724,6 +746,34 @@ bool GetText(const std::wstring& url, const nlohmann::json& settings, std::strin
                 return true;
             }
         }
+    }
+    if (error) *error = lastError;
+    return false;
+}
+
+bool PostTextWithHeaders(const std::wstring& url, const nlohmann::json& settings,
+                         const std::vector<std::pair<std::string, std::string>>& headers,
+                         const std::string& contentType, const std::string& body, std::string& out,
+                         int* status, std::wstring* error) {
+    const std::string proxy = settings.value("proxyUrl", std::string());
+    std::vector<std::string> lines;
+    lines.reserve(headers.size());
+    for (const auto& h : headers) lines.push_back(h.first + ": " + h.second);
+    return PostOnce(url, proxy, contentType, body, out, status, error, &lines);
+}
+
+bool GetTextWithHeaders(const std::wstring& url, const nlohmann::json& settings,
+                        const std::vector<std::pair<std::string, std::string>>& headers,
+                        std::string& out, std::wstring* error) {
+    const std::string proxy = settings.value("proxyUrl", std::string());
+    std::vector<std::string> lines;
+    lines.reserve(headers.size());
+    for (const auto& h : headers) lines.push_back(h.first + ": " + h.second);
+    out.clear();
+    std::wstring lastError;
+    if (RequestOnce(url, proxy, &out, nullptr, nullptr, nullptr, &lastError, -1, -1, nullptr,
+                    &lines)) {
+        return true;
     }
     if (error) *error = lastError;
     return false;
@@ -873,7 +923,20 @@ bool CoordinateDownload(
                     onChunk(kChunkWaiting);
                     announcedWaiting = true;
                 }
-                gate->cv.wait(lock);
+                // 等待同一文件的负责人完成时也响应本任务的取消：以前 cv.wait 无超时，
+                // 取消一个排队任务要等负责人整个下载结束（甚至网络卡住时一直不返回）。
+                while (!gate->done) {
+                    if (gate->cv.wait_for(lock, std::chrono::milliseconds(50),
+                                          [&]() { return gate->done; })) {
+                        break;
+                    }
+                    if (cancel && cancel->load()) {
+                        lock.unlock();
+                        announceDone();
+                        if (error) *error = L"已取消";
+                        return false;
+                    }
+                }
             }
             continue;
         }

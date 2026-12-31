@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -476,6 +477,7 @@ void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir
 nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameDir,
                        const nlohmann::json& payload, std::atomic<bool>* cancel,
                        const InstallProgressFn& progress) {
+    std::lock_guard<std::recursive_mutex> instanceLock(InstanceOperationMutex());
     const std::string projectType = payload.value("projectType", std::string("mod"));
     const std::string versionId = payload.value("versionId", std::string());
     const std::string projectId = payload.value("projectId", std::string());
@@ -661,9 +663,16 @@ nlohmann::json Installed(const nlohmann::json& settings, const std::wstring& gam
 nlohmann::json Icon(const nlohmann::json& settings, const nlohmann::json& payload) {
     const std::string iconUrl = payload.value("iconUrl", std::string());
     if (iconUrl.empty()) return nlohmann::json(nullptr);
-    // 只允许 Modrinth 的 CDN，避免这个命令被当成任意 URL 抓取器
-    if (iconUrl.find("https://cdn.modrinth.com/") != 0 &&
-        iconUrl.find("https://cdn-raw.modrinth.com/") != 0) {
+    // 只允许 Modrinth 与 CurseForge(ForgeCDN) 的图标 CDN，避免这个命令被当成任意 URL 抓取器
+    const std::string iconHost = HostOf(iconUrl);
+    auto endsWith = [](const std::string& s, const char* suffix) {
+        const size_t n = std::strlen(suffix);
+        return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+    };
+    if (iconUrl.rfind("https://", 0) == 0 && endsWith(iconHost, "forgecdn.net")) {
+        // CurseForge 图标
+    } else if (iconUrl.find("https://cdn.modrinth.com/") != 0 &&
+               iconUrl.find("https://cdn-raw.modrinth.com/") != 0) {
         return nlohmann::json(nullptr);
     }
 

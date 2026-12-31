@@ -32,7 +32,10 @@ struct DeviceCode {
 };
 
 // 第一步：申请设备码。失败时 ok=false 且 error 有原因。
-DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings);
+// email 可选：传入时作为 login_hint 提交给微软，用于在官方授权页预填正版账户邮箱；
+// 密码与双重验证仍只在微软官方页面完成，启动器不接触密码。
+DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings,
+                                    const std::string& email = std::string());
 
 // 第二步：带着设备码等待用户完成授权，成功后写出并返回 Account。
 // onStatus 用于把"等待中/正在验证"之类的状态回传给界面。

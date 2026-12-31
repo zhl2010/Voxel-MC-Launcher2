@@ -78,6 +78,7 @@ cl /nologo /std:c++20 /utf-8 /EHsc %CLOPT% /W3 /DUNICODE /D_UNICODE /DNOMINMAX /
    "%ROOT%core\installer.cpp" ^
    "%ROOT%core\loader.cpp" ^
    "%ROOT%core\mods.cpp" ^
+   "%ROOT%core\curseforge.cpp" ^
    "%ROOT%core\modpack.cpp" ^
    "%ROOT%core\vmeta.cpp" ^
    "%ROOT%core\oauth.cpp" ^

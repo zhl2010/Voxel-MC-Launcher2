@@ -1104,6 +1104,7 @@ bool EnsureVersion(const ResolvedVersion& version, const nlohmann::json& setting
 bool EnsureInstance(const std::wstring& gameDir, const nlohmann::json& settings,
                     const std::string& id, std::atomic<bool>* cancel, const ProgressFn& progress,
                     std::wstring* error) {
+    std::lock_guard<std::recursive_mutex> instanceLock(InstanceOperationMutex());
     ResolvedVersion version = ResolveVersion(gameDir, settings, id, error);
     if (version.id.empty() || version.manifest.is_null() || version.manifest.empty()) {
         if (error && error->empty()) *error = L"无法解析实例 " + Utf8ToWide(id);
@@ -1114,6 +1115,7 @@ bool EnsureInstance(const std::wstring& gameDir, const nlohmann::json& settings,
 
 bool FlattenInstance(const std::wstring& gameDir, const nlohmann::json& settings,
                      const std::string& id, std::wstring* error) {
+    std::lock_guard<std::recursive_mutex> instanceLock(InstanceOperationMutex());
     const std::wstring versionsDir = fs::Join(gameDir, L"versions");
     const std::wstring dir = fs::Join(versionsDir, Utf8ToWide(id));
     const std::wstring jsonPath = fs::Join(dir, Utf8ToWide(id) + L".json");

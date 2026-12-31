@@ -375,6 +375,8 @@ const state = {
     installedLoading: false,
     // mod | resourcepack | shader
     projectType: 'mod',
+    // 搜索来源：modrinth / curseforge
+    source: 'modrinth',
     // 用户自选的筛选版本与加载器；空表示跟随当前使用版本
     gameVersion: '',
     loader: '',
@@ -401,6 +403,38 @@ const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit',
   day: '2-digit'
 })
+
+function setupAgreement() {
+  const modal = dom.agreementModal
+  if (!modal) return
+  if (state.settings && state.settings.agreementAccepted) {
+    modal.hidden = true
+    return
+  }
+  modal.hidden = false
+  const agree = dom.agreeAgreement
+  const decline = dom.declineAgreement
+  if (decline) {
+    decline.addEventListener('click', () => {
+      try { api.closeWindow() } catch (_) { window.close() }
+    })
+  }
+  if (agree) {
+    agree.addEventListener('click', async () => {
+      agree.disabled = true
+      try {
+        const data = await invoke(api.saveSettings({ agreementAccepted: true }))
+        state.settings = { ...state.settings, ...(data || {}) }
+        modal.hidden = true
+        toast('已同意用户协议', 'success')
+      } catch (error) {
+        toast('协议确认保存失败：' + error.message, 'error')
+      } finally {
+        agree.disabled = false
+      }
+    })
+  }
+}
 
 init().catch(function (e) {
   console.error('[Voxel] init 失败：', e)
@@ -443,6 +477,7 @@ async function init() {
     state.settings = bootstrap.settings
     state.account = bootstrap.account
     state.appInfo = bootstrap.appInfo
+    setupAgreement()
     if (bootstrap.gameState?.status) {
       state.launch.status = bootstrap.gameState.status
       state.launch.cancelReady = bootstrap.gameState.status === 'launching'
@@ -500,7 +535,7 @@ function cacheDom() {
     'loadMoreVersions', 'detailType', 'detailVersion', 'detailInstalled', 'detailDate',
     'loaderOptions', 'loaderHint', 'downloadVersion',
     'openVersionsFolder',
-    'modsRefresh', 'modSearchInput', 'modSearchBtn', 'modsTarget', 'modsTargetLabel',
+    'modsRefresh', 'modSourceToggle', 'modSearchInput', 'modSearchBtn', 'modsTarget', 'modsTargetLabel',
     'modsCompat', 'modsCompatTitle', 'modsCompatText', 'modsResultMeta', 'modResults', 'modPagination',
     'modsGameVersion', 'modsLoaderName', 'modsFolderPath', 'modsDirHint', 'chooseModDir',
     'installedModsCount', 'installedModsTitle', 'installedModsList',
@@ -512,7 +547,7 @@ function cacheDom() {
     'gameChinese',
     'javaModeControl', 'javaManualField', 'javaPath', 'browseJava', 'jvmArgs',
     'isolationMode',
-    'downloadSource',
+    'downloadSource', 'curseForgeApiKey',
     'uiScale', 'uiScaleValue', 'fontScale', 'fontScaleValue', 'accentColor',
     'accentColorValue', 'themeSwatches',
     'gameDirPath', 'gameDirInput', 'browseGameDir', 'applyGameDir', 'resetGameDir',
@@ -520,7 +555,9 @@ function cacheDom() {
     'resourcepacksDirPath', 'shaderpacksDirPath', 'logsDirPath', 'crashReportsDirPath', 'userDataPath',
     'aboutLauncher', 'aboutPlatform',
     'copyLogs', 'clearLogs', 'openLatestLog', 'logConsole', 'logCount', 'logLiveDot',
+    'agreementModal', 'agreeAgreement', 'declineAgreement',
     'accountModal', 'closeAccountModal', 'modalAvatar', 'modalAccountName',
+    'microsoftEmail',
     'uploadSkin', 'clearSkin', 'skinFeedback',
     'modalAccountType', 'modalAuthBadge', 'usernameInput', 'offlineLoginButton',
     'microsoftLoginButton', 'yggdrasilServer', 'yggdrasilUsername', 'yggdrasilPassword',
@@ -895,6 +932,20 @@ function bindMods() {
     toast('已刷新 mods 文件夹。', 'success')
   })
 
+  if (dom.modSourceToggle) {
+    dom.modSourceToggle.addEventListener('click', () => {
+      if ((state.mods.projectType || 'mod') === 'modpack') {
+        toast('CurseForge 整合包在线安装暂未接入，当前仅支持 Modrinth 整合包', 'info')
+        return
+      }
+      state.mods.source = state.mods.source === 'curseforge' ? 'modrinth' : 'curseforge'
+      state.mods.loadedKey = ''
+      state.mods.results = []
+      state.mods.query = ''
+      searchMods('').catch(() => {})
+    })
+  }
+
   dom.modSearchBtn.addEventListener('click', () => {
     searchMods(dom.modSearchInput.value)
   })
@@ -1049,6 +1100,13 @@ function bindSettings() {
     state.settings.downloadSource = dom.downloadSource.value.trim()
     queueSave({ downloadSource: state.settings.downloadSource })
   })
+
+  if (dom.curseForgeApiKey) {
+    dom.curseForgeApiKey.addEventListener('change', () => {
+      state.settings.curseForgeApiKey = dom.curseForgeApiKey.value.trim()
+      queueSave({ curseForgeApiKey: state.settings.curseForgeApiKey })
+    })
+  }
 
   for (const id of ['isolationMode']) {
     dom[id].addEventListener('change', () => {
@@ -2785,12 +2843,14 @@ function getModTarget() {
   const isolationOn = state.settings?.isolationMode !== 'off' && Boolean(matched?.isolated)
   const autoTarget = isolationOn ? (matched?.id || activeId) : ''
   const projectType = state.mods.projectType || 'mod'
+  const source = projectType === 'modpack' ? 'modrinth' : (state.mods.source || 'modrinth')
   return {
     version,
     loader,
+    source,
     // 整合包自带游戏版本和加载器，不受当前实例限制
     supported: projectType === 'modpack' ? true : Boolean(version),
-    key: `${version || ''}|${loader}`,
+    key: `${source}|${version || ''}|${loader}`,
     isolationOn,
     activeId,
     matchedInstance: matched ? matched.id : '',
@@ -2859,6 +2919,15 @@ function updateModsTargetUI(target) {
   }
   dom.modSearchInput.disabled = !target.supported
   dom.modSearchBtn.disabled = !target.supported
+  if (dom.modSourceToggle) {
+    dom.modSourceToggle.textContent = '来源：' + (target.source === 'curseforge' ? 'CurseForge' : 'Modrinth')
+    dom.modSourceToggle.disabled = isModpack
+  }
+  if (dom.modSearchInput) {
+    dom.modSearchInput.placeholder = target.source === 'curseforge'
+      ? '在 CurseForge 搜索模组/资源包/光影包…'
+      : '搜索 Modrinth 模组…'
+  }
 
   dom.modsCompat.className = `compat-banner${target.supported ? ' ok' : ' warn'}`
   if (isModpack) {
@@ -2959,13 +3028,14 @@ async function searchMods(query, page = 1) {
   state.mods.loading = true
   state.mods.error = ''
   dom.modSearchBtn.disabled = true
-  dom.modsResultMeta.textContent = '正在连接 MODRINTH / API V2…'
+  dom.modsResultMeta.textContent = target.source === 'curseforge' ? '正在连接 CURSEFORGE / API…' : '正在连接 MODRINTH / API V2…'
   renderModSkeletons()
 
   try {
     const data = await invoke(
       api.searchMods({
         query: normalizedQuery,
+        source: target.source,
         gameVersion: target.version,
         loader: target.loader,
         projectType: target.projectType || 'mod',
@@ -2998,7 +3068,7 @@ async function searchMods(query, page = 1) {
     retry.addEventListener('click', () => searchMods(normalizedQuery))
     empty.append(retry)
     dom.modResults.replaceChildren(empty)
-    toast(`Modrinth 搜索失败：${error.message}`, 'error')
+    toast(`${target.source === 'curseforge' ? 'CurseForge' : 'Modrinth'} 搜索失败：${error.message}`, 'error')
   } finally {
     if (requestSeq === state.mods.requestSeq) {
       state.mods.loading = false
@@ -3070,7 +3140,7 @@ function renderModResults(target) {
     if (mod.titleZh && mod.titleZh !== mod.title) title.title = mod.title
     const source = document.createElement('span')
     source.className = 'mod-source-tag'
-    source.textContent = 'MODRINTH'
+    source.textContent = target.source === 'curseforge' ? 'CURSEFORGE' : 'MODRINTH'
     titleRow.append(title, source)
 
     if (mod.titleZh && mod.titleZh !== mod.title) {
@@ -3236,7 +3306,7 @@ async function openModVersionsDialog(mod, target) {
 
   try {
     const data = await invoke(
-      api.getModVersions({ projectId: mod.projectId, gameVersion: target.version, loader: target.loader })
+      api.getModVersions({ projectId: mod.projectId, source: target.source, gameVersion: target.version, loader: target.loader })
     )
     const versions = data?.versions || []
     if (!versions.length) {
@@ -3346,6 +3416,7 @@ async function installMod(mod, button, target, chosenVersionId = '') {
         : await invoke(
             api.installMod({
               projectId: mod.projectId,
+              source: target.source || 'modrinth',
               projectType: target.projectType || 'mod',
               versionId: chosenVersionId,
               targetVersionId: target.targetVersionId || '',
@@ -3715,20 +3786,19 @@ function updateLaunchAvailability() {
       ? '正在启动…'
       : '开始游戏'
 
+  let launchHint = ''
   if (status === 'launching') {
-    dom.launchHint.textContent = '正在准备游戏文件，可以点击下方按钮取消启动。'
+    launchHint = '正在准备游戏文件，可以点击下方按钮取消启动。'
   } else if (cancelling) {
-    dom.launchHint.textContent = '正在停止下载和启动流程，请稍候。'
+    launchHint = '正在停止下载和启动流程，请稍候。'
   } else if (runningCount > 0) {
     const sameRunning = (state.runningGames || []).some((game) => game.id === state.settings.version)
-    dom.launchHint.textContent = sameRunning
+    launchHint = sameRunning
       ? '当前实例已在运行，先在下面的列表里关掉它才能再启动；换一个版本可以同时开。'
       : `已有 ${runningCount} 个游戏在运行，可以再启动一个别的实例；下面的列表里能直接关掉它们。`
-  } else if (!state.account) {
-    dom.launchHint.textContent = '登录账户后即可开始游戏。'
-  } else {
-    dom.launchHint.textContent = '首次启动会自动下载游戏文件与 Java 运行时。'
   }
+  dom.launchHint.textContent = launchHint
+  dom.launchHint.hidden = !launchHint
 }
 
 async function handleCancelLaunch() {
@@ -3820,6 +3890,7 @@ function applySettingsToUI() {
   dom.javaPath.value = settings.javaPath || ''
   dom.jvmArgs.value = settings.jvmArgs || ''
   dom.downloadSource.value = settings.downloadSource || ''
+  if (dom.curseForgeApiKey) dom.curseForgeApiKey.value = settings.curseForgeApiKey || ''
   for (const id of ['isolationMode']) {
     dom[id].value = settings[id] === 'off' || settings[id] === 'all' ? settings[id] : 'modded'
   }
@@ -4255,7 +4326,8 @@ async function handleMicrosoftLogin() {
   if (state.loginBusy) return
   setLoginBusy(true, 'microsoft')
   try {
-    state.account = await invoke(api.loginMicrosoft())
+    const email = String(dom.microsoftEmail?.value || '').trim()
+    state.account = await invoke(api.loginMicrosoft(email))
     state.settings.username = ''
     renderAccount()
     loadSkin().catch(() => {})
@@ -4410,9 +4482,14 @@ async function headFromSkinUrl(url) {
  * 离线账户的皮肤不会在游戏里生效，只能选内置的 Steve / Alex。
  */
 function updateSkinActionsVisibility() {
-  if (!dom.uploadSkin) return
-  const online = Boolean(state.account && state.account.type !== 'crack')
-  dom.uploadSkin.hidden = !online
+  // 与 Windows 原生版及后端权限保持一致：仅离线账户可上传/清除，其余账户按钮保留但置灰。
+  const offline = Boolean(state.account && state.account.type === 'crack')
+  for (const button of [dom.uploadSkin, dom.clearSkin]) {
+    if (!button) continue
+    button.hidden = false
+    button.disabled = !offline
+    button.title = offline ? '' : '仅离线账户可以上传或清除自定义皮肤'
+  }
 }
 
 /**
@@ -4492,7 +4569,6 @@ async function loadSkin() {
     state.onlineFace = ''
   }
   renderAccount()
-  if (dom.clearSkin) dom.clearSkin.hidden = !state.skinDataUrl
   updateSkinActionsVisibility()
 }
 
@@ -4520,8 +4596,9 @@ function setSkinFeedback(text, kind = '') {
 }
 
 async function handleUploadSkin() {
-  if (!state.account) {
-    setSkinFeedback('请先登录离线账户后再上传皮肤。', 'error')
+  if (!state.account || state.account.type !== 'crack') {
+    setSkinFeedback('仅离线账户可以上传自定义皮肤。', 'error')
+    updateSkinActionsVisibility()
     return
   }
   dom.uploadSkin.disabled = true
@@ -4533,21 +4610,26 @@ async function handleUploadSkin() {
     }
     state.skinDataUrl = result.dataUrl || ''
     renderAccount()
-    dom.clearSkin.hidden = !state.skinDataUrl
+    updateSkinActionsVisibility()
     setSkinFeedback(`已应用皮肤 ${result.name}`, 'ok')
   } catch (error) {
     setSkinFeedback(error.message, 'error')
   } finally {
-    dom.uploadSkin.disabled = false
+    updateSkinActionsVisibility()
   }
 }
 
 async function handleClearSkin() {
+  if (!state.account || state.account.type !== 'crack') {
+    setSkinFeedback('仅离线账户可以清除自定义皮肤。', 'error')
+    updateSkinActionsVisibility()
+    return
+  }
   try {
     await invoke(api.clearSkin())
     state.skinDataUrl = ''
     renderAccount()
-    dom.clearSkin.hidden = true
+    updateSkinActionsVisibility()
     setSkinFeedback('已恢复默认头像')
   } catch (error) {
     setSkinFeedback(error.message, 'error')

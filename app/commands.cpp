@@ -5,6 +5,7 @@
 #include "../core/auth.h"
 #include "../core/config.h"
 #include "../core/crypto.h"
+#include "../core/curseforge.h"
 #include "../core/dirs.h"
 #include "../core/fs.h"
 #include "../core/installer.h"
@@ -254,7 +255,11 @@ void Commands::Register() {
         const nlohmann::json payload =
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         try {
-            reply.Ok(voxel::mods::Search(Snapshot(), payload));
+            if (payload.value("source", std::string("modrinth")) == "curseforge") {
+                reply.Ok(voxel::curseforge::Search(Snapshot(), payload));
+            } else {
+                reply.Ok(voxel::mods::Search(Snapshot(), payload));
+            }
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -264,7 +269,11 @@ void Commands::Register() {
         const nlohmann::json payload =
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         try {
-            reply.Ok(voxel::mods::Versions(Snapshot(), payload));
+            if (payload.value("source", std::string("modrinth")) == "curseforge") {
+                reply.Ok(voxel::curseforge::Versions(Snapshot(), payload));
+            } else {
+                reply.Ok(voxel::mods::Versions(Snapshot(), payload));
+            }
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -290,8 +299,13 @@ void Commands::Register() {
                 tagged["taskId"] = taskId;
                 bridge_->Emit("game:event", EmitEnvelope("progress", tagged));
             };
-            reply.Ok(voxel::mods::Install(current, voxel::ResolveGameDir(current), payload,
-                                          cancel.get(), progress));
+            if (payload.value("source", std::string("modrinth")) == "curseforge") {
+                reply.Ok(voxel::curseforge::Install(current, voxel::ResolveGameDir(current), payload,
+                                                    cancel.get(), progress));
+            } else {
+                reply.Ok(voxel::mods::Install(current, voxel::ResolveGameDir(current), payload,
+                                              cancel.get(), progress));
+            }
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
@@ -484,6 +498,29 @@ void Commands::Register() {
     bridge_->Register("versions_delete", [this](const nlohmann::json& args) {
         const std::string id = args.value("versionId", std::string());
         if (!voxel::SafeVersionId(id)) throw std::runtime_error("版本名非法");
+        // 同步命令运行在界面线程上：用 try_lock 避免后台正在安装/启动准备时卡死界面；
+        // 真正删除前还会检查活动会话，运行中/启动中的版本及其依赖实例一律拒绝删除。
+        std::unique_lock<std::recursive_mutex> instanceLock(voxel::InstanceOperationMutex(),
+                                                             std::try_to_lock);
+        if (!instanceLock.owns_lock()) {
+            throw std::runtime_error("正在执行安装、校验或启动准备，请稍后再删除");
+        }
+        auto versionActive = [](const std::string& vid) {
+            const nlohmann::json state = voxel::Launcher::Instance().State();
+            if (!state.is_object() || !state.contains("sessions") || !state["sessions"].is_array()) {
+                return false;
+            }
+            for (const auto& session : state["sessions"]) {
+                if (!session.is_object()) continue;
+                const std::string status = session.value("status", std::string());
+                if (status == "idle") continue;
+                if (session.value("id", std::string()) == vid) return true;
+            }
+            return false;
+        };
+        if (versionActive(id)) {
+            throw std::runtime_error("该版本正在运行或启动中，请先关闭游戏后再删除");
+        }
         const std::wstring versionsDir =
             voxel::fs::Join(voxel::ResolveGameDir(Snapshot()), L"versions");
         const std::wstring dir = voxel::fs::Join(versionsDir, voxel::Utf8ToWide(id));
@@ -509,6 +546,12 @@ void Commands::Register() {
                                          voxel::WideToUtf8(dependents.front()) + " 等），请先删除这些实例");
             }
             // 用户确认连依赖一起删：先删子实例，避免留下启动不了的孤儿 json
+            for (const auto& child : dependents) {
+                if (versionActive(voxel::WideToUtf8(child))) {
+                    throw std::runtime_error("依赖实例 " + voxel::WideToUtf8(child) +
+                                             " 正在运行或启动中，请先关闭游戏后再删除");
+                }
+            }
             for (const auto& child : dependents) {
                 if (!voxel::fs::DeleteTree(voxel::fs::Join(versionsDir, child))) {
                     throw std::runtime_error("删除依赖实例 " + voxel::WideToUtf8(child) +
@@ -568,11 +611,12 @@ void Commands::Register() {
     });
 
     // ---- 第三方登录 ----
-    bridge_->RegisterAsync("auth_microsoft", [this](const nlohmann::json&, Reply reply) {
+    bridge_->RegisterAsync("auth_microsoft", [this](const nlohmann::json& args, Reply reply) {
         try {
             const nlohmann::json current = Snapshot();
+            const std::string email = args.value("email", std::string());
             const voxel::auth::DeviceCode code =
-                voxel::auth::StartMicrosoftDeviceCode(current);
+                voxel::auth::StartMicrosoftDeviceCode(current, email);
             if (!code.ok) throw std::runtime_error(code.error);
 
             reply.Event("game:event",
@@ -638,6 +682,15 @@ void Commands::Register() {
     });
 
     bridge_->Register("skin_upload", [this](const nlohmann::json&) {
+        // 自定义皮肤文件只对离线账户生效：在线账户使用 Microsoft / Yggdrasil 官方皮肤，
+        // 在打开文件选择器之前先校验，界面置灰之外后端也拒绝越权调用。
+        voxel::Account account;
+        if (!voxel::LoadAccount(account) || account.IsEmpty()) {
+            throw std::runtime_error("请先登录离线账户后再上传皮肤");
+        }
+        if (account.type != "crack") {
+            throw std::runtime_error("仅离线账户可以上传自定义皮肤");
+        }
         const std::wstring file = voxel::PickPngFile(host_.Window());
         if (file.empty()) return nlohmann::json(nullptr);
         std::string error;
@@ -652,6 +705,13 @@ void Commands::Register() {
     });
 
     bridge_->Register("skin_clear", [](const nlohmann::json&) {
+        voxel::Account account;
+        if (!voxel::LoadAccount(account) || account.IsEmpty()) {
+            throw std::runtime_error("请先登录离线账户");
+        }
+        if (account.type != "crack") {
+            throw std::runtime_error("仅离线账户可以清除自定义皮肤");
+        }
         voxel::ClearSkin();
         return nlohmann::json{{"ok", true}};
     });

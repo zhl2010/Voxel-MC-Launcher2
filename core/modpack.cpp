@@ -1,5 +1,6 @@
 #include "modpack.h"
 
+#include "config.h"
 #include "crypto.h"
 #include "fs.h"
 #include "installer.h"
@@ -234,7 +235,14 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
                       const std::wstring& zipPath, const std::string& customName,
                       std::atomic<bool>* cancel, const ProgressFn& progress) {
     if (!fs::Exists(zipPath)) throw std::runtime_error("找不到这个整合包文件");
-    std::lock_guard<std::mutex> importLock(g_modpackImportMutex);
+    // 等待另一个导入时也响应取消；拿到锁后先检查一次，已取消的排队任务不应再开始写实例。
+    std::unique_lock<std::mutex> importLock(g_modpackImportMutex, std::defer_lock);
+    while (!importLock.try_lock()) {
+        if (cancel && cancel->load()) throw std::runtime_error("已取消");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (cancel && cancel->load()) throw std::runtime_error("已取消");
+    std::lock_guard<std::recursive_mutex> instanceLock(InstanceOperationMutex());
 
     const std::wstring temp = fs::UniqueTempPath(L"voxel-modpack");
     TempDirGuard tempGuard{temp};

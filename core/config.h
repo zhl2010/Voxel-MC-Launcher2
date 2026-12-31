@@ -5,10 +5,18 @@
 
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <nlohmann/json.hpp>
 
 namespace voxel {
+
+// 实例文件系统全局操作锁：安装/更新/校验/整合包导入/删除/启动准备统一串行，
+// 防止删除正在启动的实例、安装写文件与启动读文件互相踩踏。同一线程内可重入。
+inline std::recursive_mutex& InstanceOperationMutex() {
+    static std::recursive_mutex mutex;
+    return mutex;
+}
 
 // exe 所在目录；取不到返回空串
 std::wstring ExeDir();

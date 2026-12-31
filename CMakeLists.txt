@@ -26,6 +26,7 @@ set(VOXEL_CORE_SOURCES
     core/installer.cpp
     core/loader.cpp
     core/mods.cpp
+    core/curseforge.cpp
     core/modpack.cpp
     core/vmeta.cpp
     core/oauth.cpp

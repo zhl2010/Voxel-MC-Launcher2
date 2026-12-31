@@ -12,6 +12,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace voxel::net {
@@ -22,6 +23,17 @@ std::vector<std::wstring> Candidates(const std::wstring& url, const nlohmann::js
 // 取 JSON / 小文本：先试候选列表，成功返回 2xx 的 body
 bool GetText(const std::wstring& url, const nlohmann::json& settings, std::string& out,
              std::wstring* error);
+
+// 带自定义请求头的 JSON GET（不做镜像/重试）：CurseForge 官方 API 需要 x-api-key 请求头。
+// headers 中的值不会写入日志。
+bool GetTextWithHeaders(const std::wstring& url, const nlohmann::json& settings,
+                        const std::vector<std::pair<std::string, std::string>>& headers,
+                        std::string& out, std::wstring* error);
+
+bool PostTextWithHeaders(const std::wstring& url, const nlohmann::json& settings,
+                         const std::vector<std::pair<std::string, std::string>>& headers,
+                         const std::string& contentType, const std::string& body, std::string& out,
+                         int* status, std::wstring* error);
 
 // 下载到文件：使用本任务独占的临时文件，完成后原子改名；onChunk 报告新增字节数；cancel 可中断。
 // 同一目标路径的并发下载会由内部协调器合并：后来的任务等待并复用成功结果；

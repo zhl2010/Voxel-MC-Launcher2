@@ -75,7 +75,8 @@ class Bridge : public std::enable_shared_from_this<Bridge> {
     std::map<std::string, SyncHandler> sync_;
     std::map<std::string, AsyncHandler> async_;
 
-    Transport* transport_ = nullptr;
+    // worker 线程会通过它投递回复，关闭时 UI 线程会 Detach；用原子指针避免数据竞争。
+    std::atomic<Transport*> transport_{nullptr};
 
     struct WorkerSlot {
         std::thread thread;

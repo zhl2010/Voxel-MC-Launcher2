@@ -267,6 +267,10 @@ void Gfx::DiscardTarget() {
         brush_ = nullptr;
     }
     brushOwner_ = nullptr;
+    if (transitionLayer_) {
+        transitionLayer_->Release();
+        transitionLayer_ = nullptr;
+    }
     if (offscreenTarget_) {
         offscreenTarget_->Release();
         offscreenTarget_ = nullptr;
@@ -682,6 +686,41 @@ void Gfx::PushClip(Rect r) {
 
 void Gfx::PopClip() {
     if (target_) target_->PopAxisAlignedClip();
+}
+
+bool Gfx::PushContentTransition(Rect clip, float dx, float dy, float opacity) {
+    if (!target_) return false;
+    if (!transitionLayer_) {
+        if (FAILED(target_->CreateLayer(nullptr, &transitionLayer_)) || !transitionLayer_) return false;
+    }
+    opacity = std::clamp(opacity, 0.0f, 1.0f);
+    // 层与裁剪都固定在整窗坐标：先用 UI 缩放矩阵，不随页面内容一起移动，
+    // 这样滑入的内容只会在内容区内被裁切，不会越过标题栏/侧栏。
+    target_->SetTransform(D2D1::Matrix3x2F::Scale(uiScale_, uiScale_));
+    D2D1_LAYER_PARAMETERS params{};
+    params.contentBounds = D2D1::InfiniteRect();
+    params.geometricMask = nullptr;
+    params.maskAntialiasMode = D2D1_ANTIALIAS_MODE_ALIASED;
+    params.maskTransform = D2D1::Matrix3x2F::Identity();
+    params.opacity = opacity;
+    params.opacityBrush = nullptr;
+    params.layerOptions = D2D1_LAYER_OPTIONS_NONE;
+    target_->PushLayer(params, transitionLayer_);
+    target_->PushAxisAlignedClip(D2D1::RectF(clip.x, clip.y, clip.Right(), clip.Bottom()),
+                                 D2D1_ANTIALIAS_MODE_ALIASED);
+    // 平移量按逻辑像素叠加到 UI 缩放矩阵上：物理偏移 = dx * uiScale_
+    D2D1::Matrix3x2F transform = D2D1::Matrix3x2F::Scale(uiScale_, uiScale_);
+    transform._31 = dx * uiScale_;
+    transform._32 = dy * uiScale_;
+    target_->SetTransform(transform);
+    return true;
+}
+
+void Gfx::PopContentTransition() {
+    if (!target_) return;
+    target_->SetTransform(D2D1::Matrix3x2F::Scale(uiScale_, uiScale_));
+    target_->PopAxisAlignedClip();
+    target_->PopLayer();
 }
 
 ID2D1Bitmap* Gfx::DataUrlImage(const std::string& dataUrl) {
@@ -1135,29 +1174,36 @@ bool Ui::Hotspot(const std::string& id, Rect r, bool clickable) {
 bool Ui::ButtonW(const std::string& id, Rect r, const std::wstring& label, bool primary,
                  bool disabled) {
     const bool hover = !disabled && r.In(in->mx, in->my);
-    const bool active = pressedId_ == id && hover;
-    // 网页版按钮只有两种形态：实心强调色（主操作）与描边幽灵按钮；按下时统一下沉 1px
+    const bool held = pressedId_ == id && hover;
+    // 轻量按钮反馈：悬停/离开颜色渐变，悬停上浮 1px，按下再下沉到基准下 1px，松开快速回弹。
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
+    Rect box = r;
+    if (!disabled) box.y += -k + 2.0f * p;
     const Color hoverBg = t->dark ? t->accent : Rgb(0x151714);
     const Color hoverFg = t->dark ? t->accentInk : Rgb(0xf4f5f1);
-    Color bg = primary ? t->accent : (hover ? hoverBg : Color{0, 0, 0, 0});
-    Color fg = primary ? t->accentInk : (hover ? hoverFg : t->textSoft);
-    Color border = primary ? t->accent : (hover ? hoverBg : t->lineStrong);
+    Color bg;
+    Color fg;
+    Color border;
     if (disabled) {
         bg = t->panelSoft;
         fg = t->muted;
         border = t->line;
+    } else if (primary) {
+        bg = Mix(t->accent, hoverBg, k);
+        fg = Mix(t->accentInk, hoverFg, k);
+        border = bg;
+    } else {
+        bg = WithAlpha(hoverBg, k);
+        fg = Mix(t->textSoft, hoverFg, k);
+        border = Mix(t->lineStrong, hoverBg, k);
     }
-    if (hover && primary && !disabled) {
-        bg = hoverBg;
-        fg = hoverFg;
-        border = hoverBg;
+    if (held) {
+        bg = Mix(bg, t->text, 0.06f * p);
     }
-    if (active && !disabled) {
-        bg = Mix(primary ? hoverBg : t->panelSoft, t->text, 0.06f);
-    }
-    if (bg.a > 0) g->Fill(r, bg);
-    g->Frame(r, border);
-    g->Text(label, r.Pad(10, 0, 10, 0), fg, 12.0f, 1, true, false);
+    if (bg.a > 0) g->Fill(box, bg);
+    g->Frame(box, border);
+    g->Text(label, box.Pad(10, 0, 10, 0), fg, 12.0f, 1, true, false);
     const bool clicked = Hotspot(id, r, !disabled);
     if (clicked) clickConsumed_ = true;
     return clicked;
@@ -1170,11 +1216,16 @@ bool Ui::Button(const std::string& id, Rect r, const std::string& label, bool pr
 
 bool Ui::Ghost(const std::string& id, Rect r, const std::string& label, bool disabled) {
     const bool hover = !disabled && r.In(in->mx, in->my);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
+    Rect box = r;
+    if (!disabled) box.y += -k + 2.0f * p;
     const Color hoverBg = t->dark ? t->accent : Rgb(0x151714);
     const Color hoverFg = t->dark ? t->accentInk : Rgb(0xf4f5f1);
-    if (hover) g->Fill(r, hoverBg);
-    g->Frame(r, hover ? hoverBg : t->lineStrong);
-    g->Text8(label, r.Pad(10, 0, 10, 0), disabled ? t->muted : (hover ? hoverFg : t->textSoft),
+    if (k > 0.01f) g->Fill(box, WithAlpha(hoverBg, k));
+    g->Frame(box, Mix(t->lineStrong, hoverBg, k));
+    g->Text8(label, box.Pad(10, 0, 10, 0), disabled ? t->muted : Mix(t->textSoft, hoverFg, k),
              11.5f, 1, false);
     const bool clicked = Hotspot(id, r, !disabled);
     if (clicked) clickConsumed_ = true;
@@ -1183,9 +1234,11 @@ bool Ui::Ghost(const std::string& id, Rect r, const std::string& label, bool dis
 
 bool Ui::Tab(const std::string& id, Rect r, const std::string& label, bool active) {
     const bool hover = r.In(in->mx, in->my);
-    const float k = Animate("tb-" + id, hover ? 1.0f : 0.0f);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
     Rect box = r;
-    if (pressedId_ == id && hover) box.y += 1;
+    box.y += -k + 2.0f * p;
     if (active) {
         g->Fill(box, t->accent);
     } else if (k > 0.01f) {
@@ -1200,12 +1253,16 @@ bool Ui::Tab(const std::string& id, Rect r, const std::string& label, bool activ
 
 bool Ui::Selectable(const std::string& id, Rect r, bool selected) {
     const bool hover = r.In(in->mx, in->my);
-    const float k = Animate("sl-" + id, hover ? 1.0f : 0.0f);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
+    Rect box = r;
+    box.y += -k + 2.0f * p;
     if (selected) {
-        g->Fill(r, t->selected);
-        g->Fill(Rect{r.x, r.y, 2, r.h}, t->accent);
+        g->Fill(box, Mix(t->selected, t->hover, 0.25f * k));
+        g->Fill(Rect{box.x, box.y, 2, box.h}, t->accent);
     } else if (k > 0.01f) {
-        g->Fill(r, WithAlpha(t->hover, k));
+        g->Fill(box, WithAlpha(t->hover, k));
     }
     const bool clicked = Hotspot(id, r, true);
     if (clicked) clickConsumed_ = true;
@@ -1217,10 +1274,16 @@ bool Ui::Check(const std::string& id, Rect r, bool& value, const std::string& la
     const Rect boxRect{r.x, r.y + (r.h - box) / 2, box, box};
     const Rect labelRect{r.x + box + 9, r.y, r.w - box - 9, r.h};
     const bool hover = r.In(in->mx, in->my);
-    if (value) g->Fill(boxRect, t->accent);
-    g->Frame(boxRect, value ? t->accent : (hover ? t->lineStrong : t->line));
-    if (value) DrawIcon(*g, Icon::Check, boxRect.Deflate(3), t->accentInk, 2.0f);
-    g->Text8(label, labelRect, hover ? t->text : t->textSoft, 12.0f, 0, false);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
+    const float dy = -k + 2.0f * p;
+    const Rect drawBox{boxRect.x, boxRect.y + dy, boxRect.w, boxRect.h};
+    const Rect drawLabel{labelRect.x, labelRect.y + dy, labelRect.w, labelRect.h};
+    if (value) g->Fill(drawBox, t->accent);
+    g->Frame(drawBox, value ? t->accent : Mix(t->line, t->lineStrong, k));
+    if (value) DrawIcon(*g, Icon::Check, drawBox.Deflate(3), t->accentInk, 2.0f);
+    g->Text8(label, drawLabel, Mix(t->textSoft, t->text, k), 12.0f, 0, false);
     const bool clicked = Hotspot(id, r, true);
     if (clicked) {
         value = !value;
@@ -1230,9 +1293,10 @@ bool Ui::Check(const std::string& id, Rect r, bool& value, const std::string& la
 }
 
 void Ui::DrawInputFrame(Rect r, bool hover, bool focused, const std::string& id) {
-    (void)id;
+    const float hk = Animate("in-h-" + id, hover ? 1.0f : 0.0f);
+    const float fk = Animate("in-f-" + id, focused ? 1.0f : 0.0f);
     g->Fill(r, t->bg);
-    g->Frame(r, focused ? t->text : (hover ? t->lineStrong : t->line));
+    g->Frame(r, Mix(Mix(t->line, t->lineStrong, hk), t->text, fk));
 }
 
 bool Ui::InputText(const std::string& id, Rect r, std::string& text, const std::string& hint,
@@ -1332,9 +1396,11 @@ bool Ui::ClickArea(const std::string& id, Rect r) {
 bool Ui::Primary(const std::string& id, Rect r, const std::string& label, bool disabled,
                  float fontSize) {
     const bool hover = !disabled && r.In(in->mx, in->my);
-    const float k = Animate("pr-" + id, hover ? 1.0f : 0.0f);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
     Rect box = r;
-    if (!disabled && pressedId_ == id && hover) box.y += 1;
+    if (!disabled) box.y += -k + 2.0f * p;
     const Color hoverBg = t->dark ? t->accentBright : Rgb(0x151714);
     const Color hoverFg = t->dark ? t->accentInk : Rgb(0xf4f5f1);
     Color bg = disabled ? t->panelSoft : Mix(t->accent, hoverBg, k);
@@ -1350,10 +1416,12 @@ bool Ui::Primary(const std::string& id, Rect r, const std::string& label, bool d
 bool Ui::GhostButton(const std::string& id, Rect r, const std::string& label, bool disabled,
                      Icon icon, float fontSize) {
     const bool hover = !disabled && r.In(in->mx, in->my);
-    // 悬停 100ms 渐入，按下整块下沉 1px
-    const float k = Animate("gv-" + id, hover ? 1.0f : 0.0f);
+    // 悬停渐入并轻微上浮 1px，按下时下沉，松开快速回弹；颜色始终平滑过渡。
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
     Rect box = r;
-    if (!disabled && pressedId_ == id && hover) box.y += 1;
+    if (!disabled) box.y += -k + 2.0f * p;
     const Color hoverBg = t->dark ? t->accent : Rgb(0x151714);
     const Color hoverFg = t->dark ? t->accentInk : Rgb(0xf4f5f1);
     if (k > 0.01f) g->Fill(box, WithAlpha(hoverBg, k));
@@ -1377,8 +1445,13 @@ bool Ui::GhostButton(const std::string& id, Rect r, const std::string& label, bo
 
 bool Ui::TextButton(const std::string& id, Rect r, const std::string& label, bool danger) {
     const bool hover = r.In(in->mx, in->my);
-    const Color fg = hover ? (danger ? t->danger : t->text) : t->muted;
-    g->Text8(label, r, fg, 10.5f, 1, false);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
+    Rect box = r;
+    box.y += -k + 2.0f * p;
+    const Color fg = Mix(t->muted, danger ? t->danger : t->text, k);
+    g->Text8(label, box, fg, 10.5f, 1, false);
     const bool clicked = Hotspot(id, r, true);
     if (clicked) clickConsumed_ = true;
     return clicked;
@@ -1394,14 +1467,20 @@ bool Ui::Segmented(const std::string& id, Rect r, const std::vector<std::string>
         Rect cellRect{r.x + cell * static_cast<float>(i), r.y, cell, r.h};
         const bool active = static_cast<int>(i) == index;
         const bool hover = cellRect.In(in->mx, in->my);
+        const std::string cellId = id + "-" + std::to_string(i);
+        const bool held = pressedId_ == cellId && hover;
+        const float k = Animate("hv-" + cellId, hover ? 1.0f : 0.0f);
+        const float p = Animate("ps-" + cellId, held ? 1.0f : 0.0f);
         if (i > 0) g->VLine(cellRect.x, cellRect.y + 1, cellRect.Bottom() - 1, t->lineStrong);
         if (active) {
-            g->Fill(cellRect.Deflate(1), t->accent);
-        } else if (hover) {
-            g->Fill(cellRect.Deflate(1), t->panelSoft);
+            Color fill = Mix(t->accent, t->dark ? t->accentBright : t->accent, k);
+            if (held) fill = Mix(fill, t->text, 0.06f * p);
+            g->Fill(cellRect.Deflate(1), fill);
+        } else if (k > 0.01f) {
+            g->Fill(cellRect.Deflate(1), WithAlpha(t->panelSoft, k));
         }
-        g->Text8(items[i], cellRect, active ? t->accentInk : t->textSoft, 11.5f, 1, active);
-        if (Hotspot(id + "-" + std::to_string(i), cellRect, true)) {
+        g->Text8(items[i], cellRect, active ? t->accentInk : Mix(t->textSoft, t->text, k), 11.5f, 1, active);
+        if (Hotspot(cellId, cellRect, true)) {
             if (!active) {
                 index = static_cast<int>(i);
                 changed = true;
@@ -1439,11 +1518,20 @@ bool Ui::SwitchRow(const std::string& id, Rect r, bool& value) {
     const float w = 30.0f, h = 16.0f;
     const Rect track{r.Right() - w, r.y + (r.h - h) / 2, w, h};
     const bool hover = r.In(in->mx, in->my);
-    g->Fill(track, value ? t->accent : t->panelSoft);
-    g->Frame(track, value ? t->accent : (hover ? t->lineStrong : t->line));
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
+    // 开关状态切换时让滑块在轨道内滑过去，而不是瞬间跳到另一端。
+    const std::string toggleKey = "tg-" + id;
+    anim_.emplace(toggleKey, value ? 1.0f : 0.0f);
+    const float toggle = Animate(toggleKey, value ? 1.0f : 0.0f, 26.0f);
+    Color trackFill = Mix(t->panelSoft, t->accent, toggle);
+    if (held) trackFill = Mix(trackFill, t->text, 0.05f * p);
+    g->Fill(track, trackFill);
+    g->Frame(track, Mix(Mix(t->line, t->lineStrong, k), t->accent, toggle));
     const float knobW = (w - 4) / 2;
-    const Rect knob{track.x + 2 + (value ? knobW : 0), track.y + 2, knobW, h - 4};
-    g->Fill(knob, value ? t->accentInk : t->muted);
+    const Rect knob{track.x + 2 + knobW * toggle, track.y + 2, knobW, h - 4};
+    g->Fill(knob, Mix(t->muted, t->accentInk, toggle));
     const bool clicked = Hotspot(id, r, true);
     if (clicked) {
         value = !value;
@@ -1492,11 +1580,14 @@ bool Ui::MiniButton(const std::string& id, Rect r, const std::string& label, boo
     // 小按钮的命中区往外放 3px，鼠标不用点得那么准
     const Rect hit{r.x - 3, r.y - 3, r.w + 6, r.h + 6};
     const bool hover = hit.In(in->mx, in->my);
+    const bool held = pressedId_ == id && hover;
+    const float k = Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = Animate("ps-" + id, held ? 1.0f : 0.0f);
     Rect box = r;
-    if (pressedId_ == id && hover) box.y += 1;
-    const Color fg = danger ? t->danger : (hover ? t->text : t->textSoft);
-    if (hover) g->Fill(box, WithAlpha(t->hover, alpha));
-    g->Frame(box, WithAlpha(hover ? t->lineStrong : t->line, alpha));
+    box.y += -k + 2.0f * p;
+    const Color fg = danger ? t->danger : Mix(t->textSoft, t->text, k);
+    if (k > 0.01f) g->Fill(box, WithAlpha(t->hover, k * alpha));
+    g->Frame(box, WithAlpha(Mix(t->line, t->lineStrong, k), alpha));
     g->Text8(label, box, WithAlpha(fg, alpha), fontSize, 1, false);
     // 渐显过程中不响应点击，避免「看不见却点到了」
     const bool clicked = Hotspot(id, hit, alpha > 0.5f);

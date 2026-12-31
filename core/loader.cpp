@@ -1,5 +1,7 @@
 #include "loader.h"
 
+#include "config.h"
+
 #include "crypto.h"
 #include "dirs.h"
 #include "fs.h"
@@ -1401,6 +1403,7 @@ bool RuntimeFileMissing(const std::wstring& gameDir, const std::string& loader,
 nlohmann::json InstallLoader(const nlohmann::json& settings, const std::wstring& gameDir,
                              const std::string& mcVersion, const std::string& loader,
                              const std::string& loaderVersion, const std::string& customName) {
+    std::lock_guard<std::recursive_mutex> instanceLock(InstanceOperationMutex());
     if (mcVersion.empty()) throw std::runtime_error("请先选择一个 Minecraft 版本");
     if (!SafeVersionId(mcVersion)) throw std::runtime_error("Minecraft 版本名非法");
     // 传进来的可能本身就是加载器实例：统一回溯到原版，避免实例嵌套继承。

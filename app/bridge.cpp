@@ -42,9 +42,10 @@ void Bridge::Post(std::function<void()> task) {
         std::lock_guard<std::mutex> lock(queueMutex_);
         queue_.push_back(std::move(task));
     }
-    if (!transport_) return;
+    Transport* transport = transport_.load();
+    if (!transport) return;
     auto self = shared_from_this();
-    transport_->PostToUi([self]() { self->Drain(); });
+    transport->PostToUi([self]() { self->Drain(); });
 }
 
 void Bridge::Respond(const std::string& id, bool ok, const nlohmann::json& data,
@@ -60,7 +61,7 @@ void Bridge::Respond(const std::string& id, bool ok, const nlohmann::json& data,
     const std::string text = reply.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     Post([this, text]() {
-        if (transport_) transport_->SendJson(text);
+        if (Transport* transport = transport_.load()) transport->SendJson(text);
     });
 }
 
@@ -70,7 +71,7 @@ void Bridge::Emit(const std::string& event, const nlohmann::json& payload) {
             .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     Post([this, text]() {
-        if (transport_) transport_->SendJson(text);
+        if (Transport* transport = transport_.load()) transport->SendJson(text);
     });
 }
 
@@ -91,12 +92,13 @@ void Bridge::Drain() {
 
 bool Bridge::Attach(Transport* transport) {
     if (!transport) return false;
-    transport_ = transport;
+    transport_.store(transport);
     return true;
 }
 
 void Bridge::Dispatch(const nlohmann::json& message) {
-    if (!transport_) return;
+    Transport* transport = transport_.load();
+    if (!transport) return;
 
     const std::string cmd = message.value("cmd", std::string());
     const std::string id = message.contains("id") && message["id"].is_number()
@@ -119,7 +121,7 @@ void Bridge::Dispatch(const nlohmann::json& message) {
             reply["error"] = "命令执行失败（未知错误）";
         }
         reply["id"] = message.contains("id") ? message["id"] : nlohmann::json(id);
-        transport_->SendJson(reply.dump());
+        transport->SendJson(reply.dump());
         return;
     }
 
@@ -132,7 +134,7 @@ void Bridge::Dispatch(const nlohmann::json& message) {
                 {"ok", false},
                 {"error", "后台任务过多，请稍候再试"},
             };
-            transport_->SendJson(busy.dump());
+            transport->SendJson(busy.dump());
             return;
         }
 
@@ -180,7 +182,7 @@ void Bridge::Dispatch(const nlohmann::json& message) {
         {"ok", false},
         {"error", "该功能尚未接入原生后端（" + cmd + "）"},
     };
-    transport_->SendJson(reply.dump());
+    transport->SendJson(reply.dump());
 }
 
 void Bridge::Shutdown() {
@@ -216,5 +218,5 @@ void Bridge::Detach() {
     Shutdown();
     std::lock_guard<std::mutex> lock(queueMutex_);
     queue_.clear();
-    transport_ = nullptr;
+    transport_.store(nullptr);
 }

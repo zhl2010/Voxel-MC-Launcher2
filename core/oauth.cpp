@@ -171,14 +171,33 @@ bool ExchangeMinecraftToken(const nlohmann::json& settings, const std::string& m
 
 }  // namespace
 
-DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings) {
+DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings, const std::string& email) {
     DeviceCode code;
-    nlohmann::json body = {{"client_id", kClientId}, {"scope", kScope}};
+    // 只去掉首尾空白；邮箱只作为微软官方登录页的 login_hint，不保存到设置或账户文件。
+    auto isSpace = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+    size_t begin = 0, end = email.size();
+    while (begin < end && isSpace(email[begin])) ++begin;
+    while (end > begin && isSpace(email[end - 1])) --end;
+    std::string hint = email.substr(begin, end - begin);
+    if (!hint.empty()) {
+        const size_t at = hint.find('@');
+        const size_t dot = hint.rfind('.');
+        bool clean = true;
+        for (char ch : hint) {
+            if (isSpace(ch) || static_cast<unsigned char>(ch) < 0x20) clean = false;
+        }
+        const bool valid = clean && hint.size() <= 254 && at != std::string::npos && at > 0 &&
+                           dot != std::string::npos && dot > at + 1 && dot + 1 < hint.size();
+        if (!valid) {
+            code.error = "邮箱格式不正确，请检查后重试（也可以留空用其他方式登录）";
+            return code;
+        }
+    }
+    std::string form = "client_id=" + std::string(kClientId) + "&scope=" + UrlEncode(kScope);
+    if (!hint.empty()) form += "&login_hint=" + UrlEncode(hint);
     nlohmann::json resp;
     std::string error;
-    if (!PostForm(settings, kDeviceCodeUrl,
-                  "client_id=" + std::string(kClientId) + "&scope=" + UrlEncode(kScope), resp,
-                  &error)) {
+    if (!PostForm(settings, kDeviceCodeUrl, form, resp, &error)) {
         code.error = error;
         return code;
     }
@@ -190,7 +209,6 @@ DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings) {
     code.interval = resp.value("interval", 5);
     code.ok = !code.userCode.empty() && !code.verifyUrl.empty();
     if (!code.ok) code.error = "设备码响应缺少必要字段";
-    (void)body;
     return code;
 }
 

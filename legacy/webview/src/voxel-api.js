@@ -394,8 +394,8 @@
     loginOffline: function (username) {
       return call('auth_offline', { username: username })
     },
-    loginMicrosoft: function () {
-      return call('auth_microsoft')
+    loginMicrosoft: function (email) {
+      return call('auth_microsoft', { email: String(email || '').trim() })
     },
     loginYggdrasil: function (credentials) {
       return call('auth_yggdrasil', { credentials: credentials })

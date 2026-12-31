@@ -173,6 +173,11 @@ class Gfx {
     void PushClip(Rect r);
     void PopClip();
 
+    // 切页过渡：先固定裁剪出内容区域，再把整块内容按逻辑像素偏移并整体淡入/淡出。
+    // 与直接给目标叠底色不同，这里不会遮住背景；Push 失败时返回 false，调用方按无动画绘制。
+    bool PushContentTransition(Rect clip, float dx, float dy, float opacity);
+    void PopContentTransition();
+
     // 矢量小图元：网页版的图标是 24×24 的 SVG 描边路径，这里用同样的坐标系逐段重画
     void StrokeLine(float x1, float y1, float x2, float y2, Color c, float width = 1.6f);
     void StrokePoly(const std::vector<D2D1_POINT_2F>& points, bool closed, Color c,
@@ -253,6 +258,7 @@ class Gfx {
     IWICImagingFactory* wic_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
     ID2D1RenderTarget* brushOwner_ = nullptr;
+    ID2D1Layer* transitionLayer_ = nullptr;  // 切页过渡的离屏层（归属当前主目标，随目标重建释放）
     float dpi_ = 96.0f;
     float translateX_ = 0.0f, translateY_ = 0.0f;
     unsigned width_ = 0, height_ = 0;
@@ -319,6 +325,8 @@ class Ui {
     bool Slider(const std::string& id, Rect r, int& value, int minValue, int maxValue, int step,
                 bool exponential = false);
     bool Focused(const std::string& id) const { return focus_ == id; }
+    // 自绘控件可据此给按下状态做下沉/变色反馈（与 Hotspot/ClickArea 的 pressedId_ 同步）
+    bool Held(const std::string& id) const { return pressedId_ == id; }
 
     // 返回滚动后的内容起点 y；view 内滚轮有效
     float BeginScroll(const std::string& id, Rect view, float contentHeight);

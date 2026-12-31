@@ -178,18 +178,21 @@ void Shell::PageContent(nui::Rect area) {
             fieldRects_[field] = box;
             const bool hover = box.In(input_.mx, input_.my);
             const bool open = contentField_ == field;
+            const std::string cfId = "cf-" + std::to_string(field);
             const float hk = ui_.Animate("cf-hover-" + std::to_string(field), hover ? 1.0f : 0.0f);
-            gfx_.Fill(box, open ? theme_.panelSoft : theme_.panel);
-            gfx_.Frame(box, open ? theme_.accent : nui::Mix(theme_.line, theme_.lineStrong, hk));
-            gfx_.Text8(captions[field], nui::Rect{box.x + 12, box.y + 7, box.w - 40, 12}, theme_.muted2,
+            const float pk = ui_.Animate("ps-" + cfId, ui_.Held(cfId) && hover ? 1.0f : 0.0f, 32.0f);
+            nui::Rect drawBox{box.x, box.y - hk + 2.0f * pk, box.w, box.h};
+            gfx_.Fill(drawBox, open ? theme_.panelSoft : nui::Mix(theme_.panelSoft, theme_.panel, hk));
+            gfx_.Frame(drawBox, open ? theme_.accent : nui::Mix(theme_.line, theme_.lineStrong, hk));
+            gfx_.Text8(captions[field], nui::Rect{drawBox.x + 12, drawBox.y + 7, drawBox.w - 40, 12}, theme_.muted2,
                        7.5f, 0, false, false, true);
             gfx_.Text8(fieldLabel(field, values[field]),
-                       nui::Rect{box.x + 12, box.y + 22, box.w - 40, 18}, theme_.text, 11.0f, 0,
+                       nui::Rect{drawBox.x + 12, drawBox.y + 22, drawBox.w - 40, 18}, theme_.text, 11.0f, 0,
                        true);
-            const float ax = box.Right() - 17;
-            const float ay = box.y + 22;
-            gfx_.FillPoly({{ax - 4, ay}, {ax + 4, ay}, {ax, ay + 5}}, theme_.muted);
-            if (ui_.ClickArea("cf-" + std::to_string(field), box)) {
+            const float ax = drawBox.Right() - 17;
+            const float ay = drawBox.y + 22;
+            gfx_.FillPoly({{ax - 4, ay}, {ax + 4, ay}, {ax, ay + 5}}, nui::Mix(theme_.muted, theme_.text, hk));
+            if (ui_.ClickArea(cfId, box)) {
                 contentField_ = open ? -1 : field;
             }
         }
@@ -199,8 +202,24 @@ void Shell::PageContent(nui::Rect area) {
 
     // 搜索行
     nui::Rect searchRow = area.CutTop(36);
-    ui_.InputText("content-query", nui::Rect{searchRow.x, searchRow.y, searchRow.w - 108, 32},
-                  contentQuery_, "搜索 Modrinth，中文会自动映射成英文关键词");
+    {
+        int sourceIndex = contentSource_ == "curseforge" ? 1 : 0;
+        const int before = sourceIndex;
+        if (ui_.Segmented("content-source", nui::Rect{searchRow.x, searchRow.y, 172, 32},
+                          {"Modrinth", "CurseForge"}, sourceIndex) &&
+            sourceIndex != before) {
+            contentSource_ = sourceIndex == 1 ? "curseforge" : "modrinth";
+            ++searchRequest_;
+            search_.clear();
+            contentLoadedKey_.clear();
+            contentLoadedQuery_.clear();
+        }
+    }
+    ui_.InputText("content-query",
+                  nui::Rect{searchRow.x + 180, searchRow.y, searchRow.w - 180 - 108, 32},
+                  contentQuery_, contentSource_ == "curseforge"
+                                     ? "在 CurseForge 搜索模组/整合包（需配置 API Key）"
+                                     : "搜索 Modrinth，中文会自动映射成英文关键词");
     const bool triggerSearch =
         ui_.Primary("content-search", nui::Rect{searchRow.Right() - 100, searchRow.y, 100, 32},
                     searchLoading_ ? "搜索中…" : "搜索", searchLoading_);
@@ -213,12 +232,12 @@ void Shell::PageContent(nui::Rect area) {
         : contentTab_ == "shader" ? contentLoader_ : ContentLoader();
     if (searchLoader == "vanilla") searchLoader.clear();
     if (contentTab_ == "shader" && searchLoader != "iris" && searchLoader != "optifine") searchLoader.clear();
-    const std::string searchKey = contentTab_ + "|" + searchGameVersion + "|" + searchLoader;
+    const std::string searchKey = contentSource_ + "|" + contentTab_ + "|" + searchGameVersion + "|" + searchLoader;
     const bool autoPopular = contentQuery_.empty() && !searchLoading_ &&
         (contentLoadedKey_ != searchKey || !contentLoadedQuery_.empty());
     if (triggerSearch || autoPopular) {
         Json payload{{"query", contentQuery_}, {"projectType", contentTab_},
-                     {"limit", 20},         {"offset", 0}};
+                     {"source", contentSource_}, {"limit", 20}, {"offset", 0}};
         if (!searchGameVersion.empty()) payload["gameVersion"] = searchGameVersion;
         if (!searchLoader.empty()) payload["loader"] = searchLoader;
         const std::string query = contentQuery_;
@@ -246,6 +265,7 @@ void Shell::PageContent(nui::Rect area) {
                 row.iconUrl = JStr(item, "iconUrl");
                 row.author = JStr(item, "author");
                 row.projectType = JStr(item, "projectType", contentTab_);
+                row.source = contentSource_;
                 row.downloads = JInt(item, "downloads");
                 search_.push_back(std::move(row));
             }
@@ -260,7 +280,8 @@ void Shell::PageContent(nui::Rect area) {
     ui_.Card(left);
     gfx_.Text8("搜索结果", nui::Rect{left.x + 16, left.y + 10, 200, 16}, theme_.muted2, 8.5f, 0,
                false, false, true);
-    gfx_.Text8(searchLoading_ ? "正在查询 Modrinth…" : std::to_string(search_.size()) + " 条结果",
+    gfx_.Text8(searchLoading_ ? (contentSource_ == "curseforge" ? "正在查询 CurseForge…" : "正在查询 Modrinth…")
+                              : std::to_string(search_.size()) + " 条结果",
                nui::Rect{left.Right() - 180, left.y + 10, 164, 16}, theme_.muted2, 8.5f, 2);
 
     nui::Rect leftView = left.Pad(1, 32, 6, 6);
@@ -326,7 +347,8 @@ void Shell::PageContent(nui::Rect area) {
     }
     ui_.EndScroll();
     if (search_.empty()) {
-        gfx_.Text8("输入关键词后点「搜索」，结果来自 Modrinth 官方接口",
+        gfx_.Text8(contentSource_ == "curseforge" ? "输入关键词后点「搜索」，结果来自 CurseForge 官方 API"
+                                                   : "输入关键词后点「搜索」，结果来自 Modrinth 官方接口",
                    nui::Rect{leftView.x + 18, leftView.y + 14, 460, 18}, theme_.muted, 9.5f);
     }
 
@@ -353,14 +375,19 @@ void Shell::PageContent(nui::Rect area) {
         int picked = -1;
         for (size_t i = 0; i < items.size(); ++i) {
             nui::Rect r{view.x, top + rowH * static_cast<float>(i), view.w, rowH - 2};
-            if (r.In(input_.mx, input_.my)) gfx_.Fill(r, theme_.hover);
+            const std::string optId = "cf-opt-" + std::to_string(i);
+            const bool hover = r.In(input_.mx, input_.my);
+            const float k = ui_.Animate("hv-cf-" + std::to_string(field) + "-" + std::to_string(i), hover ? 1.0f : 0.0f);
+            const float p = ui_.Animate("ps-" + optId, ui_.Held(optId) && hover ? 1.0f : 0.0f, 32.0f);
+            nui::Rect drawR{r.x, r.y - k + 2.0f * p, r.w, r.h};
+            if (k > 0.01f) gfx_.Fill(drawR, nui::WithAlpha(theme_.hover, k));
             if (items[i] == current) {
-                gfx_.Fill(nui::Rect{r.x + 4, r.y + 7, 2, r.h - 14}, theme_.accent);
+                gfx_.Fill(nui::Rect{drawR.x + 4, drawR.y + 7, 2, drawR.h - 14}, theme_.accent);
             }
-            gfx_.Text8(fieldLabel(field, items[i]), nui::Rect{r.x + 12, r.y, r.w - 24, r.h},
-                       items[i] == current ? theme_.text : theme_.textSoft, 10.0f, 0, false, false,
+            gfx_.Text8(fieldLabel(field, items[i]), nui::Rect{drawR.x + 12, drawR.y, drawR.w - 24, drawR.h},
+                       items[i] == current ? theme_.text : nui::Mix(theme_.textSoft, theme_.text, k), 10.0f, 0, false, false,
                        true);
-            if (ui_.ClickArea("cf-opt-" + std::to_string(i), r)) picked = static_cast<int>(i);
+            if (ui_.ClickArea(optId, r)) picked = static_cast<int>(i);
         }
         ui_.EndScroll();
         if (picked >= 0) {
@@ -440,7 +467,8 @@ void Shell::PageModpacks(nui::Rect area) {
         const PackRow& row = packs_[i];
         nui::Rect r{packView.x, packTop + 2 + packRowH * static_cast<float>(i), packView.w,
                     packRowH - 2};
-        if (r.In(input_.mx, input_.my)) gfx_.Fill(r, theme_.hover);
+        const float rowK = ui_.Animate("packs-row-" + std::to_string(i), r.In(input_.mx, input_.my) ? 1.0f : 0.0f, 22.0f);
+        if (rowK > 0.01f) gfx_.Fill(r, nui::WithAlpha(theme_.hover, rowK));
         gfx_.HLine(r.x, r.Right(), r.Bottom() - 1, theme_.line);
         gfx_.Text8(row.name, nui::Rect{r.x + 14, r.y + 8, r.w - 260, 18}, theme_.text, 11.0f, 0,
                    true);
@@ -481,7 +509,8 @@ void Shell::PageModpacks(nui::Rect area) {
         const SearchRow& row = search_[i];
         nui::Rect r{packListView.x, listTop + 2 + itemH * static_cast<float>(i),
                     packListView.w, itemH - 2};
-        if (r.In(input_.mx, input_.my)) gfx_.Fill(r, theme_.hover);
+        const float rowK = ui_.Animate("pack-hit-" + row.projectId, r.In(input_.mx, input_.my) ? 1.0f : 0.0f, 22.0f);
+        if (rowK > 0.01f) gfx_.Fill(r, nui::WithAlpha(theme_.hover, rowK));
         gfx_.HLine(r.x, r.Right(), r.Bottom() - 1, theme_.line);
         gfx_.Text8(row.title, nui::Rect{r.x + 12, r.y + 8, r.w - 210, 18}, theme_.text, 11.0f, 0,
                    true);
@@ -609,15 +638,8 @@ void Shell::PageAccount(nui::Rect area) {
                7.5f, 0, false, false, true);
     gfx_.Text(L"账户中心", nui::Rect{head.x + 16, head.y + 26, 300, 24}, theme_.text, 17.0f, 0,
               true);
-    if (ui_.ClickArea("account-close", nui::Rect{head.Right() - 44, head.y + 15, 28, 28})) {
+    if (DrawCloseButton("account-close", nui::Rect{head.Right() - 44, head.y + 15, 28, 28}, 8.0f)) {
         page_ = Page::Home;
-    }
-    {
-        nui::Rect close{head.Right() - 44, head.y + 15, 28, 28};
-        const bool hover = close.In(input_.mx, input_.my);
-        gfx_.Frame(close, hover ? theme_.lineStrong : theme_.line);
-        nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8),
-                      hover ? theme_.text : theme_.muted, 1.5f);
     }
     gfx_.HLine(card.x + 1, card.Right() - 1, head.Bottom(), theme_.line);
 
@@ -687,22 +709,30 @@ void Shell::PageAccount(nui::Rect area) {
                nui::Rect{offline.x + 16, offline.y + 94, offline.w - 32, 16}, theme_.muted2, 8.0f);
 
     block(microsoft, "Microsoft 登录", "正版账户与官方皮肤服务");
-    if (ui_.Primary("account-ms-go", nui::Rect{microsoft.x + 16, microsoft.y + 54, 132, 32},
+    // 可选邮箱：作为 login_hint 预填到微软官方授权页；密码/2FA 永远在微软页面完成，启动器不接触密码。
+    ui_.InputText("account-ms-email",
+                  nui::Rect{microsoft.x + 16, microsoft.y + 51, microsoft.w - 32, 30}, msEmail_,
+                  "邮箱（可选，用于预填微软登录页）");
+    if (ui_.Primary("account-ms-go", nui::Rect{microsoft.x + 16, microsoft.y + 88, 132, 30},
                     authPending_ ? "等待授权…" : "设备码登录", authPending_)) {
         LoginMicrosoft();
     }
     if (!deviceCode_.empty()) {
         gfx_.Text8("代码 " + deviceCode_,
-                   nui::Rect{microsoft.x + 158, microsoft.y + 58, 160, 24}, theme_.text, 13.0f, 0,
+                   nui::Rect{microsoft.x + 158, microsoft.y + 88, 170, 30}, theme_.text, 13.0f, 0,
                    true);
         if (ui_.GhostButton("account-ms-open",
-                            nui::Rect{microsoft.x + 16, microsoft.y + 94, 120, 28}, "打开页面")) {
+                            nui::Rect{microsoft.x + 16, microsoft.y + 126, 120, 28}, "打开页面")) {
             if (host_) host_->OpenUrl(nui::Widen(deviceUrl_));
         }
+        gfx_.Text8("在微软页面输入左侧代码完成授权",
+                   nui::Rect{microsoft.x + 146, microsoft.y + 130, microsoft.w - 162, 20},
+                   theme_.muted2, 7.8f);
     } else {
-        gfx_.Text8("浏览器打开后输入代码，完成后自动返回",
-                   nui::Rect{microsoft.x + 16, microsoft.y + 94, microsoft.w - 32, 16},
-                   theme_.muted2, 8.0f);
+        gfx_.Text8(msEmail_.empty() ? "留空邮箱或填写后点击设备码登录，完成后自动返回"
+                                    : "邮箱会预填到微软官方授权页，密码与验证仍在微软完成",
+                   nui::Rect{microsoft.x + 16, microsoft.y + 128, microsoft.w - 32, 28},
+                   theme_.muted2, 7.8f, 0, false, true);
     }
 
     block(external, "外置登录（Yggdrasil）", "Littleskin 等第三方认证服务器");
@@ -721,6 +751,8 @@ void Shell::PageAccount(nui::Rect area) {
     }
 
     block(skin, "皮肤", "游戏内使用的角色模型与贴图");
+    // 自定义皮肤只对离线账户生效；未登录、Microsoft、Yggdrasil 下上传/清除均置灰不可点。
+    const bool offlineSkinAllowed = logged && type == "crack";
     const std::string model = JStr(skin_, "model", "steve");
     if (ui_.Tab("skin-steve", nui::Rect{skin.x + 16, skin.y + 52, 76, 30}, "Steve",
                 model != "alex")) {
@@ -746,7 +778,8 @@ void Shell::PageAccount(nui::Rect area) {
             Invalidate();
         });
     }
-    if (ui_.GhostButton("skin-upload", nui::Rect{skin.x + 16, skin.y + 90, 96, 28}, "上传皮肤")) {
+    if (ui_.GhostButton("skin-upload", nui::Rect{skin.x + 16, skin.y + 90, 96, 28}, "上传皮肤",
+                        !offlineSkinAllowed)) {
         api_->Call("skin_upload", Json::object(), [this](bool ok, const Json& data,
                                                          const std::string& error) {
             if (!ok) {
@@ -758,7 +791,8 @@ void Shell::PageAccount(nui::Rect area) {
             ShowToast("皮肤已更新");
         });
     }
-    if (ui_.GhostButton("skin-clear", nui::Rect{skin.x + 120, skin.y + 90, 88, 28}, "清除")) {
+    if (ui_.GhostButton("skin-clear", nui::Rect{skin.x + 120, skin.y + 90, 88, 28}, "清除",
+                        !offlineSkinAllowed)) {
         api_->Call("skin_clear", Json::object(), [this](bool ok, const Json&,
                                                         const std::string& error) {
             if (!ok) {
@@ -769,16 +803,18 @@ void Shell::PageAccount(nui::Rect area) {
             ShowToast("已清除自定义皮肤");
         });
     }
-    gfx_.Text8(JBool(skin_, "custom") ? "使用自定义皮肤" : "使用默认皮肤（按用户名生成）",
-               nui::Rect{skin.x + 16, skin.y + 126, skin.w - 32, 16}, theme_.muted2, 8.0f);
+    const std::string skinHint =
+        !logged ? std::string("登录离线账户后可上传自定义皮肤")
+        : !offlineSkinAllowed ? std::string("仅离线账户支持自定义皮肤，在线账户使用官方皮肤")
+        : (JBool(skin_, "custom") ? std::string("使用自定义皮肤") : std::string("使用默认皮肤（按用户名生成）"));
+    gfx_.Text8(skinHint, nui::Rect{skin.x + 16, skin.y + 126, skin.w - 32, 16}, theme_.muted2, 8.0f);
 }
 
 // ------------------------------------------------------------------ 设置
 
 void Shell::PageSettings(nui::Rect area) {
     area = area.Pad(kSidePad, kPad, kSidePad, 30);
-    const float headH = PageHead(area, "LAUNCH OPTIONS", L"设置",
-                                 "改动会立即写入配置文件；游戏目录变更会重新扫描 Java 与版本");
+    const float headH = PageHead(area, "LAUNCH OPTIONS", L"设置", "");
     {
         nui::Rect done{area.Right() - 128, area.y + 26, 128, 24};
         nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{done.x + 4, done.y + 6, 12, 12},
@@ -790,7 +826,7 @@ void Shell::PageSettings(nui::Rect area) {
     if (area.h < 160) return;
 
     // 七个分组，高度固定，整页一起滚动
-    const float heights[] = {118, 188, 232, 144, 144, 188, 84, 762};
+    const float heights[] = {118, 188, 232, 144, 144, 232, 84, 762};
     const float gap = 14.0f;
     float total = 8.0f;
     for (float h : heights) total += h + gap;
@@ -969,10 +1005,14 @@ void Shell::PageSettings(nui::Rect area) {
             const unsigned rgb = static_cast<unsigned>(std::stoul(swatches[i].hex + 1, nullptr, 16));
             const bool active = (currentAccent == swatches[i].hex);
             const bool swHover = sw.In(input_.mx, input_.my);
-            gfx_.Fill(sw, nui::Rgb(rgb));
-            gfx_.Frame(sw, active ? theme_.text : (swHover ? theme_.lineStrong : theme_.lineStrong));
-            if (active) gfx_.Frame(nui::Rect{sw.x - 3, sw.y - 3, sw.w + 6, sw.h + 6}, theme_.text);
-            if (ui_.ClickArea(std::string("set-accent-") + std::to_string(i), sw)) {
+            const std::string swId = "set-accent-" + std::to_string(i);
+            const float sk = ui_.Animate("hv-" + swId, swHover ? 1.0f : 0.0f);
+            const float sp = ui_.Animate("ps-" + swId, ui_.Held(swId) && swHover ? 1.0f : 0.0f, 32.0f);
+            nui::Rect swBox{sw.x, sw.y - sk + 2.0f * sp, sw.w, sw.h};
+            gfx_.Fill(swBox, nui::Rgb(rgb));
+            gfx_.Frame(swBox, active ? theme_.text : nui::Mix(theme_.line, theme_.text, sk));
+            if (active) gfx_.Frame(nui::Rect{swBox.x - 3, swBox.y - 3, swBox.w + 6, swBox.h + 6}, theme_.text);
+            if (ui_.ClickArea(swId, sw)) {
                 SaveSetting("accentColor", std::string(swatches[i].hex));
             }
         }
@@ -1109,6 +1149,15 @@ void Shell::PageSettings(nui::Rect area) {
                 });
             });
         }
+        nui::Rect r4 = row(body, 3, "CurseForge API Key");
+        std::string cfKey = JStr(settings_, "curseForgeApiKey");
+        ui_.InputText("set-cf-key", nui::Rect{r4.x + 200, r4.y + 6, r4.w - 350, 28}, cfKey,
+                      "官方 API Key（也可用环境变量 CURSEFORGE_API_KEY）", true);
+        if (ui_.GhostButton("set-cf-key-save", nui::Rect{r4.Right() - 116, r4.y + 6, 112, 28},
+                            "保存")) {
+            SaveSetting("curseForgeApiKey", cfKey);
+            ShowToast("CurseForge API Key 已保存");
+        }
     }
     y += heights[5] + gap;
 
@@ -1209,10 +1258,15 @@ void Shell::PageSettings(nui::Rect area) {
         nui::Rect rp = row(body, 3, "背景颜色（关闭壁纸时生效）");
         for (int i = 0; i < 6; ++i) {
             nui::Rect sw{rp.Right() - 6 * 38 + i * 38.0f, rp.y + 8, 30, 24};
-            float r0, g0, b0; hexToRgb(kPresets[i][0], r0, g0, b0); gfx_.Fill(sw, nui::Rgb((static_cast<unsigned>(r0 * 255) << 16) | (static_cast<unsigned>(g0 * 255) << 8) | static_cast<unsigned>(b0 * 255)));
-            float r1, g1, b1; hexToRgb(kPresets[i][1], r1, g1, b1); gfx_.Fill(nui::Rect{sw.x, sw.y + sw.h / 3, sw.w, sw.h / 3}, nui::Rgb((static_cast<unsigned>(r1 * 255) << 16) | (static_cast<unsigned>(g1 * 255) << 8) | static_cast<unsigned>(b1 * 255)));
-            if (sw.In(input_.mx, input_.my)) gfx_.Frame(sw, theme_.text, 1.5f); else gfx_.Frame(sw, theme_.lineStrong);
-            if (ui_.ClickArea("bg-preset-" + std::to_string(i), sw)) {
+            const bool swHover = sw.In(input_.mx, input_.my);
+            const std::string bgId = "bg-preset-" + std::to_string(i);
+            const float sk = ui_.Animate("hv-" + bgId, swHover ? 1.0f : 0.0f);
+            const float sp = ui_.Animate("ps-" + bgId, ui_.Held(bgId) && swHover ? 1.0f : 0.0f, 32.0f);
+            nui::Rect swBox{sw.x, sw.y - sk + 2.0f * sp, sw.w, sw.h};
+            float r0, g0, b0; hexToRgb(kPresets[i][0], r0, g0, b0); gfx_.Fill(swBox, nui::Rgb((static_cast<unsigned>(r0 * 255) << 16) | (static_cast<unsigned>(g0 * 255) << 8) | static_cast<unsigned>(b0 * 255)));
+            float r1, g1, b1; hexToRgb(kPresets[i][1], r1, g1, b1); gfx_.Fill(nui::Rect{swBox.x, swBox.y + swBox.h / 3, swBox.w, swBox.h / 3}, nui::Rgb((static_cast<unsigned>(r1 * 255) << 16) | (static_cast<unsigned>(g1 * 255) << 8) | static_cast<unsigned>(b1 * 255)));
+            gfx_.Frame(swBox, nui::Mix(theme_.lineStrong, theme_.text, sk), 1.0f + 0.5f * sk);
+            if (ui_.ClickArea(bgId, sw)) {
                 SaveSettings(Json{{gradKey, Json::array({kPresets[i][0], kPresets[i][1], kPresets[i][2]})}, {"bgFollowAccent", false}});
             }
         }
@@ -1313,8 +1367,7 @@ void Shell::PageSettings(nui::Rect area) {
 
 void Shell::PageLogs(nui::Rect area) {
     area = area.Pad(kSidePad, kPad, kSidePad, 30);
-    const float headH = PageHead(area, "SESSION CONSOLE", L"运行日志",
-                                 "跟踪启动、下载与游戏输出。此处的日志仅保留本次运行。");
+    const float headH = PageHead(area, "SESSION CONSOLE", L"运行日志", "");
     float bx = area.Right() - 96;
     if (ui_.GhostButton("logs-game", nui::Rect{bx, area.y + 20, 96, 34}, "游戏日志", false,
                         nui::Icon::External)) {
@@ -1467,6 +1520,17 @@ void Shell::PageLogs(nui::Rect area) {
 
 // ------------------------------------------------------------------ 浮层
 
+bool Shell::DrawCloseButton(const std::string& id, nui::Rect r, float iconInset) {
+    const bool hover = r.In(input_.mx, input_.my);
+    const bool held = ui_.Held(id) && hover;
+    const float k = ui_.Animate("hv-" + id, hover ? 1.0f : 0.0f);
+    const float p = ui_.Animate("ps-" + id, held ? 1.0f : 0.0f, 32.0f);
+    nui::Rect box{r.x, r.y - k + 2.0f * p, r.w, r.h};
+    if (k > 0.01f) gfx_.Fill(box, nui::WithAlpha(theme_.hover, k));
+    nui::DrawIcon(gfx_, nui::Icon::Close, box.Deflate(iconInset), nui::Mix(theme_.muted, theme_.text, k), 1.6f);
+    return ui_.ClickArea(id, r);
+}
+
 void Shell::DrawTasks(nui::Rect content) {
     if (tasks_.empty()) return;
     const int count = std::min<int>(5, static_cast<int>(tasks_.size()));
@@ -1479,11 +1543,7 @@ void Shell::DrawTasks(nui::Rect content) {
                false, false, true);
     // 右上角叉号：关掉任务面板（未完成的请求取消，已完成的直接移除）
     const nui::Rect closeBtn{panel.Right() - 30, panel.y + 5, 22, 22};
-    const bool closeHover = closeBtn.In(input_.mx, input_.my);
-    if (closeHover) gfx_.Fill(closeBtn, theme_.hover);
-    nui::DrawIcon(gfx_, nui::Icon::Close, closeBtn.Deflate(5),
-                  closeHover ? theme_.text : theme_.muted, 1.6f);
-    if (ui_.ClickArea("tasks-clear", closeBtn)) {
+    if (DrawCloseButton("tasks-clear", closeBtn, 5.0f)) {
         // 先记下 id 再清空，避免上面已算好的 count 在循环里越界
         std::vector<std::string> cancelIds;
         for (const auto& task : tasks_) {
@@ -1618,6 +1678,96 @@ void Shell::DrawDebugOverlay(nui::Rect content) {
 }
 
 
+// ------------------------------------------------------------------ 首次启动协议弹层
+
+void Shell::DrawAgreementModal(nui::Rect full) {
+    struct Section {
+        const char* title;
+        const char* body;
+    };
+    static const Section sections[] = {
+        {"一、协议适用",
+         "Voxel Launcher 2 由 zhl2010 维护，采用 PolyForm Noncommercial License 1.0.0（源码公开、非商业许可）。继续使用本软件，即表示你已阅读并同意本协议及随软件分发的 LICENSE、NOTICE.md；如不同意，请选择“不同意并退出”。"},
+        {"二、非商业使用",
+         "允许个人游玩、学习研究、实验、业余爱好及公益、教育、研究机构等非商业用途；这些用途永久免费。未经作者事先书面授权，不得出售本软件、收费分发、将其作为付费产品或服务的组成部分，或用于其他商业用途。"},
+        {"三、分发与修改",
+         "你可以为非商业目的修改本软件或制作衍生作品；分发软件或修改版时，必须附带本协议文本或协议链接，保留 Required Notice、版权声明及其他权利声明，不得删除、隐藏或篡改。"},
+        {"四、非官方声明与第三方规则",
+         "本软件是非官方 Minecraft 启动器，与 Mojang Studios、Microsoft 没有关联、合作或背书关系；Minecraft 是 Mojang Studios 的商标。下载、登录、安装模组或整合包以及启动游戏时，你还需要遵守游戏官方用户协议、第三方资源许可及适用法律。"},
+        {"五、账户与本地数据",
+         "离线账户的自定义皮肤仅保存在本机，只对离线账户生效。Microsoft 正版登录使用微软官方设备码流程，启动器不接触或保存你的微软密码；登录令牌、配置、皮肤与日志等数据保存在本机用户数据目录中，退出账户会清除本地登录凭据。"},
+        {"六、使用风险",
+         "请从官方仓库或可信来源获取本软件，并自行判断第三方整合包、模组、光影、镜像源与服务器内容的安全性。启动器仅提供下载、安装、管理与启动辅助，不对第三方内容及其造成的数据丢失或账号风险负责。"},
+        {"七、免责声明",
+         "在法律允许的最大范围内，本软件按“现状”提供，不附带任何明示或默示的担保，包括适销性、特定用途适用性及不侵权担保。作者不对因使用、无法使用本软件或依赖其下载内容而产生的任何直接、间接或附带损失承担责任。"},
+        {"八、协议变更",
+         "如果未来版本对协议作出重要变更，启动器将在更新后再次提示。变更生效后你继续使用本软件，视为接受更新后的协议；如不同意，应停止使用并退出。"},
+    };
+
+    // 全窗遮罩：只压暗背景，不替换底层内容，保证是“弹出协议”而不是切到新页面。
+    gfx_.Fill(full, nui::Color{0.025f, 0.03f, 0.04f, theme_.dark ? 0.72f : 0.58f});
+    const float cardW = std::min(820.0f, full.w - 72.0f);
+    const float cardH = std::min(650.0f, full.h - 52.0f);
+    nui::Rect card{(full.w - cardW) * 0.5f, (full.h - cardH) * 0.5f, cardW, cardH};
+    // 协议正文必须清晰可读：玻璃主题下 theme_.panel 可能是半透明的，这里强制使用不透明实底，
+    // 避免底层首页/侧栏文字透出来与条款叠在一起（遮罩只负责压暗背景）。
+    nui::Color modalSurface = theme_.panel;
+    modalSurface.a = 1.0f;
+    gfx_.Fill(card, modalSurface);
+    gfx_.Frame(card, theme_.lineStrong);
+
+    // 标题区
+    gfx_.Fill(nui::Rect{card.x + 24, card.y + 22, 4, 38}, theme_.accent);
+    gfx_.Text8("用户协议与使用须知", nui::Rect{card.x + 40, card.y + 18, card.w - 80, 32},
+               theme_.text, 19.0f, 0, true);
+    gfx_.Text8("首次启动请阅读以下条款；点击“同意并继续”后进入启动器。",
+               nui::Rect{card.x + 40, card.y + 51, card.w - 80, 16}, theme_.muted, 9.5f);
+    gfx_.HLine(card.x + 24, card.Right() - 24, card.y + 80, theme_.line);
+
+    const float footerH = 64.0f;
+    nui::Rect view{card.x + 24, card.y + 88, card.w - 48, card.h - 88 - footerH};
+    const float textW = std::max(120.0f, view.w - 24.0f);
+    const int sectionCount = static_cast<int>(sizeof(sections) / sizeof(sections[0]));
+    float contentH = 4.0f;
+    for (int i = 0; i < sectionCount; ++i) {
+        const float bodyH = gfx_.MeasureWrapped8(sections[i].body, textW, 9.8f);
+        contentH += 22.0f + bodyH + 14.0f;
+    }
+    const float startY = ui_.BeginScroll("agreement-scroll", view, contentH);
+    float textY = startY + 2.0f;
+    for (int i = 0; i < sectionCount; ++i) {
+        gfx_.Text8(sections[i].title, nui::Rect{view.x + 2, textY, textW, 18}, theme_.text, 11.5f, 0,
+                   true);
+        textY += 22.0f;
+        const float bodyH = gfx_.MeasureWrapped8(sections[i].body, textW, 9.8f);
+        gfx_.Text8(sections[i].body, nui::Rect{view.x + 2, textY, textW, bodyH + 4.0f},
+                   theme_.textSoft, 9.8f, 0, false, true);
+        textY += bodyH + 14.0f;
+    }
+    ui_.EndScroll();
+
+    // 页脚：说明 + 两个明确选择
+    const float footerY = card.Bottom() - footerH;
+    gfx_.HLine(card.x + 24, card.Right() - 24, footerY, theme_.line);
+    gfx_.Text8("滚轮可查看全部条款 · 同意状态仅保存在本机设置中",
+               nui::Rect{card.x + 24, footerY + 14, card.w - 24 * 2 - 300, 34}, theme_.muted2, 8.5f,
+               0, false, true);
+    const float btnH = 34.0f;
+    const float btnY = footerY + (footerH - btnH) * 0.5f;
+    nui::Rect declineRect{card.Right() - 24 - 140 - 10 - 132, btnY, 132, btnH};
+    nui::Rect agreeRect{card.Right() - 24 - 140, btnY, 140, btnH};
+    const bool declined =
+        ui_.GhostButton("agreement-decline", declineRect, "不同意并退出");
+    const bool agreed = ui_.Primary("agreement-agree", agreeRect, "同意并继续");
+    if (agreed) {
+        agreementAccepted_ = true;
+        SaveSetting("agreementAccepted", true);
+        ShowToast("已同意用户协议");
+    } else if (declined) {
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    }
+}
+
 // ------------------------------------------------------------------ 版本图标选择器
 
 void Shell::ApplyVersionIcon(const std::string& versionId, const std::string& iconKey) {
@@ -1671,10 +1821,7 @@ void Shell::DrawIconPicker(nui::Rect content) {
     gfx_.Frame(card, theme_.lineStrong);
     gfx_.Text8("选择版本图标", nui::Rect{card.x + 18, card.y + 12, 260, 22}, theme_.text, 13.0f, 0, true);
     const nui::Rect close{card.Right() - 38, card.y + 10, 26, 26};
-    const bool closeHover = close.In(input_.mx, input_.my);
-    if (closeHover) gfx_.Fill(close, theme_.hover);
-    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(7), closeHover ? theme_.text : theme_.muted, 1.6f);
-    if (ui_.ClickArea("icon-picker-close", close)) {
+    if (DrawCloseButton("icon-picker-close", close)) {
         iconPickerVersion_.clear();
         return;
     }
@@ -1695,10 +1842,15 @@ void Shell::DrawIconPicker(nui::Rect content) {
                        gridY + static_cast<float>(row) * (cellH + gap), cellW, cellH};
         const bool selected = currentIcon == choices[i].key;
         const bool hover = cell.In(input_.mx, input_.my);
-        gfx_.Fill(cell, selected ? theme_.selected : (hover ? theme_.hover : theme_.panelSoft));
-        gfx_.Frame(cell, selected ? theme_.accent : (hover ? theme_.lineStrong : theme_.line));
+        const std::string iconId = "icon-choice-" + std::to_string(i);
+        const float k = ui_.Animate("hv-" + iconId, hover ? 1.0f : 0.0f);
+        const float p = ui_.Animate("ps-" + iconId, ui_.Held(iconId) && hover ? 1.0f : 0.0f, 32.0f);
+        nui::Rect drawCell{cell.x, cell.y - k + 2.0f * p, cell.w, cell.h};
+        nui::Color cellFill = selected ? theme_.selected : nui::Mix(theme_.panelSoft, theme_.hover, k);
+        gfx_.Fill(drawCell, cellFill);
+        gfx_.Frame(drawCell, selected ? theme_.accent : nui::Mix(theme_.line, theme_.lineStrong, k));
         if (ID2D1Bitmap* bmp = gfx_.ResourceImage(choices[i].res)) {
-            nui::Rect box{cell.x + 13, cell.y + 5, 46, 46};
+            nui::Rect box{drawCell.x + 13, drawCell.y + 5, 46, 46};
             const D2D1_SIZE_F bs = bmp->GetSize();
             if (bs.width > 0 && bs.height > 0) {
                 const float k = std::min(box.w / bs.width, box.h / bs.height);
@@ -1707,9 +1859,9 @@ void Shell::DrawIconPicker(nui::Rect content) {
             }
             gfx_.Image(bmp, box);
         }
-        gfx_.Text8(choices[i].label, nui::Rect{cell.x + 2, cell.y + 55, cell.w - 4, 18},
-                   selected ? theme_.text : theme_.textSoft, 9.0f, 1, selected);
-        if (ui_.ClickArea(std::string("icon-choice-") + std::to_string(i), cell)) {
+        gfx_.Text8(choices[i].label, nui::Rect{drawCell.x + 2, drawCell.y + 55, drawCell.w - 4, 18},
+                   selected ? theme_.text : nui::Mix(theme_.textSoft, theme_.text, k), 9.0f, 1, selected);
+        if (ui_.ClickArea(iconId, cell)) {
             pickedKey = choices[i].key;
         }
     }
@@ -1765,10 +1917,7 @@ void Shell::DrawLoaderVersionPicker(nui::Rect content) {
     gfx_.Text8("选择 " + loader->label + " 版本", nui::Rect{card.x + 18, card.y + 12, w - 80, 24},
                theme_.text, 13.0f, 0, true);
     const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
-    const bool ch = close.In(input_.mx, input_.my);
-    if (ch) gfx_.Fill(close, theme_.hover);
-    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8), ch ? theme_.text : theme_.muted, 1.6f);
-    if (ui_.ClickArea("lver-close", close)) { loaderVersionPickerOpen_ = false; return; }
+    if (DrawCloseButton("lver-close", close, 8.0f)) { loaderVersionPickerOpen_ = false; return; }
     gfx_.Text8("未选择时默认使用最新稳定版", nui::Rect{card.x + 18, card.y + 36, w - 36, 16},
                theme_.muted2, 8.5f);
     nui::Rect view{card.x + 12, card.y + 58, w - 24, h - 70};
@@ -1784,17 +1933,21 @@ void Shell::DrawLoaderVersionPicker(nui::Rect content) {
         const std::string versionText = isDefault ? (loader->version.empty() ? std::string("最新版") : loader->version) : loader->versions[static_cast<size_t>(i - 1)];
         const bool selected = isDefault ? selectedLoaderVersion_.empty() : (!selectedLoaderVersion_.empty() && loader->versions[static_cast<size_t>(i - 1)] == selectedLoaderVersion_);
         const bool hover = r.In(input_.mx, input_.my);
-        if (selected) gfx_.Fill(r, theme_.selected);
-        else if (hover) gfx_.Fill(r, theme_.hover);
+        const std::string lvId = "lver-item-" + std::to_string(i);
+        const float k = ui_.Animate("hv-" + lvId, hover ? 1.0f : 0.0f);
+        const float p = ui_.Animate("ps-" + lvId, ui_.Held(lvId) && hover ? 1.0f : 0.0f, 32.0f);
+        nui::Rect drawR{r.x, r.y - k + 2.0f * p, r.w, r.h};
+        if (selected) gfx_.Fill(drawR, theme_.selected);
+        else if (k > 0.01f) gfx_.Fill(drawR, nui::WithAlpha(theme_.hover, k));
         if (i > 0) gfx_.HLine(r.x, r.Right(), r.y, theme_.line);
         gfx_.Text8(isDefault ? "默认（最新版）  " + versionText : versionText,
-                   nui::Rect{r.x + 10, r.y, r.w - 20, r.h}, selected ? theme_.text : theme_.textSoft,
+                   nui::Rect{drawR.x + 10, drawR.y, drawR.w - 20, drawR.h}, selected ? theme_.text : nui::Mix(theme_.textSoft, theme_.text, k),
                    10.5f, 0, selected);
         if (selected) {
-            nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{r.Right() - 24, r.y + 9, 14, 14},
+            nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{drawR.Right() - 24, drawR.y + 9, 14, 14},
                           theme_.accent, 1.8f);
         }
-        if (ui_.ClickArea("lver-item-" + std::to_string(i), r)) {
+        if (ui_.ClickArea(lvId, r)) {
             if (isDefault) pickedDefault = true;
             else { picked = versionText; }
             hasPick = true;
@@ -1830,10 +1983,7 @@ void Shell::DrawModPicker(nui::Rect content) {
     gfx_.Text8("选择 " + modPickerTitle_ + " 版本", nui::Rect{card.x + 18, card.y + 12, w - 80, 24},
                theme_.text, 13.0f, 0, true);
     const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
-    const bool ch = close.In(input_.mx, input_.my);
-    if (ch) gfx_.Fill(close, theme_.hover);
-    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8), ch ? theme_.text : theme_.muted, 1.6f);
-    if (ui_.ClickArea("modpk-close", close)) { modPickerOpen_ = false; modDepsConfirm_ = false; return; }
+    if (DrawCloseButton("modpk-close", close, 8.0f)) { modPickerOpen_ = false; modDepsConfirm_ = false; return; }
     if (!modPickerLoadingProject_.empty()) {
         gfx_.Text8("正在获取可用版本…", nui::Rect{card.x + 18, card.y + 70, w - 36, 24}, theme_.muted, 10.5f);
         return;
@@ -1878,18 +2028,22 @@ void Shell::DrawModPicker(nui::Rect content) {
             nui::Rect r{listView.x, top + rowH * static_cast<float>(i), listView.w - 8, rowH - 2};
             const bool sel = v.id == selected->id;
             const bool hov = r.In(input_.mx, input_.my);
-            if (sel) gfx_.Fill(r, theme_.selected);
-            else if (hov) gfx_.Fill(r, theme_.hover);
+            const std::string mvId = "modpk-ver-" + std::to_string(i);
+            const float mk = ui_.Animate("hv-" + mvId, hov ? 1.0f : 0.0f);
+            const float mp = ui_.Animate("ps-" + mvId, ui_.Held(mvId) && hov ? 1.0f : 0.0f, 32.0f);
+            nui::Rect drawR{r.x, r.y - mk + 2.0f * mp, r.w, r.h};
+            if (sel) gfx_.Fill(drawR, theme_.selected);
+            else if (mk > 0.01f) gfx_.Fill(drawR, nui::WithAlpha(theme_.hover, mk));
             if (i > 0) gfx_.HLine(r.x, r.Right(), r.y, theme_.line);
             gfx_.Text8(v.versionNumber.empty() ? v.name : v.versionNumber,
-                       nui::Rect{r.x + 10, r.y + 5, r.w - 260, 16}, theme_.text, 10.5f, 0, true);
+                       nui::Rect{drawR.x + 10, drawR.y + 5, drawR.w - 260, 16}, theme_.text, 10.5f, 0, true);
             std::string meta = "MC " + v.gameVersions + " · " + v.loaders;
             if (!v.datePublished.empty()) meta += " · " + v.datePublished.substr(0, 10);
-            gfx_.Text8(meta, nui::Rect{r.x + 10, r.y + 22, r.w - 260, 14}, theme_.muted, 8.5f);
-            if (i == 0) gfx_.Text8("最新", nui::Rect{r.Right() - 48, r.y + 5, 38, 16}, theme_.accent, 8.5f, 2);
-            if (sel) nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{r.Right() - 30, r.y + 13, 14, 14},
+            gfx_.Text8(meta, nui::Rect{drawR.x + 10, drawR.y + 22, drawR.w - 260, 14}, theme_.muted, 8.5f);
+            if (i == 0) gfx_.Text8("最新", nui::Rect{drawR.Right() - 48, drawR.y + 5, 38, 16}, theme_.accent, 8.5f, 2);
+            if (sel) nui::DrawIcon(gfx_, nui::Icon::Check, nui::Rect{drawR.Right() - 30, drawR.y + 13, 14, 14},
                                    theme_.accent, 1.8f);
-            if (ui_.ClickArea("modpk-ver-" + std::to_string(i), r)) action = static_cast<int>(i) + 1;
+            if (ui_.ClickArea(mvId, r)) action = static_cast<int>(i) + 1;
         }
         ui_.EndScroll();
         // 已选版本信息 + 依赖列表
@@ -2005,10 +2159,7 @@ void Shell::DrawContentManager(nui::Rect content) {
     gfx_.Text8("仅管理这个已安装实例里的文件：可单独启用、禁用或删除，不影响下载页搜索。",
                nui::Rect{card.x + 20, card.y + 38, w - 84, 16}, theme_.muted, 9.0f);
     const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
-    const bool ch = close.In(input_.mx, input_.my);
-    if (ch) gfx_.Fill(close, theme_.hover);
-    nui::DrawIcon(gfx_, nui::Icon::Close, close.Deflate(8), ch ? theme_.text : theme_.muted, 1.6f);
-    if (ui_.ClickArea("cm-close", close)) { contentManagerOpen_ = false; ++managedContentRequest_; return; }
+    if (DrawCloseButton("cm-close", close, 8.0f)) { contentManagerOpen_ = false; ++managedContentRequest_; return; }
 
     // 类型标签：默认模组，也可切到资源包/光影包管理该实例的对应文件
     float tabX = card.x + 20;
@@ -2057,8 +2208,9 @@ void Shell::DrawContentManager(nui::Rect content) {
         const int gridRow = static_cast<int>(i) / kCols;
         nui::Rect r{view.x + static_cast<float>(col) * (cellW + gap), top + static_cast<float>(gridRow) * stepY, cellW, cellH};
         const bool hover = r.In(input_.mx, input_.my);
-        gfx_.Fill(r, hover ? theme_.hover : theme_.panelSoft);
-        gfx_.Frame(r, theme_.line);
+        const float cmK = ui_.Animate("cm-hover-" + std::to_string(i), hover ? 1.0f : 0.0f);
+        gfx_.Fill(r, nui::Mix(theme_.panelSoft, theme_.hover, cmK));
+        gfx_.Frame(r, nui::Mix(theme_.line, theme_.lineStrong, cmK));
         if (row.enabled) gfx_.Fill(nui::Rect{r.x, r.y + 1, 3, r.h - 2}, theme_.accent);
         gfx_.Text8(row.fileName, nui::Rect{r.x + 13, r.y + 8, r.w - 26, 19},
                    row.enabled ? theme_.text : theme_.muted, 11.0f, 0, true);

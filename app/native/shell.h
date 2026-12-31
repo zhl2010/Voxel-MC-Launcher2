@@ -78,6 +78,7 @@ struct SearchRow {
     std::string iconUrl;
     std::string author;
     std::string projectType;
+    std::string source = "modrinth";  // modrinth / curseforge
     long long downloads = 0;
 };
 
@@ -192,7 +193,11 @@ class Shell {
     void DrawTasks(nui::Rect content);
     void DrawToasts(nui::Rect content);
     void DrawBoot();
+    // 首次启动的协议确认弹层：全窗模态，阻止底层控件响应，同意后持久化标记。
+    void DrawAgreementModal(nui::Rect full);
     void DrawDebugOverlay(nui::Rect content);
+    // 自绘小叉号/图标关闭按钮：统一悬停渐显、上浮 1px、按下下沉；返回是否点击
+    bool DrawCloseButton(const std::string& id, nui::Rect r, float iconInset = 7.0f);
     void DrawIconPicker(nui::Rect content);
     void DrawLoaderVersionPicker(nui::Rect content);
     void DrawModPicker(nui::Rect content);
@@ -247,12 +252,17 @@ class Shell {
     int height_ = 800;
 
     Page page_ = Page::Home;
+    Page paintedPage_ = Page::Home;      // 上一帧绘制的页面，用于检测切页方向
+    ULONGLONG pageTransitionStart_ = 0;  // 切页缓动起点（0 = 无过渡）
+    float pageTransitionDir_ = 1.0f;     // 目标页相对上一页的横向方向：+1 从右滑入，-1 从左滑入
     bool booted_ = false;
     bool booting_ = false;
+    bool agreementAccepted_ = false;  // 来自 settings.agreementAccepted；false 时首次启动弹出协议
     std::string bootError_;
     std::string statusText_;
 
     Json settings_ = Json::object();
+    unsigned settingsSaveRevision_ = 0;  // 乐观保存序号：只接受最后一次保存的服务端回包，避免旧回包把刚切的设置倒回去
     Json appInfo_ = Json::object();
     Json account_ = Json::object();
     Json gameState_ = Json::object();
@@ -310,8 +320,6 @@ class Shell {
     std::map<std::string, int> appliedNum_;
     std::string pendingNumKey_;
     int pendingNumValue_ = 0;
-    Page lastPage_ = Page::Home;
-    ULONGLONG pageChangedAt_ = 0;      // 切页时间，用于 120ms 淡入
     UINT timerMs_ = 1000;              // 当前重绘定时器间隔，避免每帧重启定时器
     std::string selectedVersion_;
     std::string selectedLoader_ = "vanilla";  // 下载页当前选中的加载器（选项卡片，点主按钮才开始安装）
@@ -323,6 +331,7 @@ class Shell {
     std::string versionFilter_;
     std::string renameBuffer_;
     std::string contentTab_ = "mod";
+    std::string contentSource_ = "modrinth";  // 内容搜索来源：Modrinth / CurseForge
     std::string contentQuery_;
     std::string contentTarget_;
     std::string contentLoadedKey_ = "\x01";  // 已加载搜索结果对应的 tab|gameVersion|loader 筛选键
@@ -334,6 +343,7 @@ class Shell {
     std::string importName_;
     std::string pendingPackPath_;
     std::string offlineName_;
+    std::string msEmail_;         // Microsoft 登录可选邮箱：仅作为 login_hint，不写入磁盘
     std::string extServer_ = "https://littleskin.cn/api/yggdrasil";
     std::string extUser_;
     std::string extPass_;

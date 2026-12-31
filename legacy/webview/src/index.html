@@ -280,7 +280,7 @@
                 <span class="launch-btn-key">↵</span>
               </button>
               <button id="cancelLaunch" type="button" class="ghost-btn full cancel-launch" hidden>取消启动</button>
-              <p id="launchHint" class="launch-hint">首次启动会自动下载游戏文件与 Java 运行时。</p>
+              <p id="launchHint" class="launch-hint" hidden></p>
               <div id="runningGames" class="running-games" hidden></div>
               </div>
               <div class="launch-side">
@@ -529,6 +529,7 @@
               </div>
 
               <div class="mod-toolbar">
+                <button id="modSourceToggle" type="button" class="ghost-btn small" title="切换 Modrinth / CurseForge">来源：Modrinth</button>
                 <label class="mod-search-field">
                   <svg><use href="#i-search"></use></svg>
                   <input id="modSearchInput" type="search" placeholder="搜索 Modrinth 模组…" autocomplete="off" spellcheck="false" />
@@ -824,6 +825,11 @@
                 <input id="downloadSource" type="text" placeholder="例如 https://mirror.example.com（留空则自动测速选择最快源）" spellcheck="false" />
               </label>
               <p class="field-hint">填写后会优先使用该地址下载运行库与资源；留空时启动器会先测速，再自动选用最快的镜像。地址需要是 http:// 或 https:// 开头。</p>
+              <label class="field">
+                <span>CurseForge API Key</span>
+                <input id="curseForgeApiKey" type="password" placeholder="官方 API Key（也可用环境变量 CURSEFORGE_API_KEY）" autocomplete="off" spellcheck="false" />
+              </label>
+              <p class="field-hint">CurseForge 官方 API 需要 x-api-key。Key 仅保存在本机配置，不写入日志；未填写时 CurseForge 来源会明确提示。</p>
             </section>
 
             <section class="settings-card storage-settings">
@@ -924,7 +930,6 @@
             <div>
               <p class="eyebrow"><span class="eyebrow-line"></span>SESSION CONSOLE</p>
               <h1 id="logsHeading">运行日志</h1>
-              <p class="page-subtitle">跟踪启动、下载与游戏输出。此处的日志仅保留本次运行。</p>
             </div>
             <div class="head-actions">
               <button id="copyLogs" class="ghost-btn"><svg><use href="#i-copy"></use></svg>复制</button>
@@ -947,6 +952,32 @@
           </section>
         </section>
       </main>
+    </div>
+
+    <div id="agreementModal" class="modal-backdrop agreement-backdrop" hidden>
+      <section class="modal-card agreement-card" role="dialog" aria-modal="true" aria-labelledby="agreementTitle">
+        <header class="modal-head">
+          <div>
+            <span class="modal-eyebrow">FIRST RUN AGREEMENT</span>
+            <h2 id="agreementTitle">用户协议与使用须知</h2>
+          </div>
+        </header>
+        <p class="agreement-lead">首次启动请阅读以下条款；点击“同意并继续”后进入启动器。</p>
+        <div class="agreement-body" tabindex="0">
+          <h3>一、协议适用</h3><p>Voxel Launcher 2 由 zhl2010 维护，采用 PolyForm Noncommercial License 1.0.0（源码公开、非商业许可）。继续使用即表示你已阅读并同意本协议及随软件分发的 LICENSE、NOTICE.md；如不同意，请选择“不同意并退出”。</p>
+          <h3>二、非商业使用</h3><p>允许个人游玩、学习研究、实验、业余爱好及公益、教育、研究机构等非商业用途；这些用途永久免费。未经作者事先书面授权，不得出售、收费分发、作为付费产品或服务的组成部分或用于其他商业用途。</p>
+          <h3>三、分发与修改</h3><p>可为非商业目的修改软件或制作衍生作品；分发时须附带本协议文本或链接，保留 Required Notice、版权声明及其他权利声明，不得删除、隐藏或篡改。</p>
+          <h3>四、非官方声明与第三方规则</h3><p>本软件是非官方 Minecraft 启动器，与 Mojang Studios、Microsoft 无关联或背书；Minecraft 是 Mojang Studios 的商标。下载、登录、安装模组或整合包及启动游戏时，还须遵守游戏官方协议、第三方资源许可及适用法律。</p>
+          <h3>五、账户与本地数据</h3><p>离线账户自定义皮肤仅保存在本机且仅离线可用。Microsoft 登录使用官方设备码流程，启动器不接触或保存微软密码；登录令牌、配置、皮肤与日志保存在本机用户数据目录，退出账户会清除本地凭据。</p>
+          <h3>六、使用风险与免责声明</h3><p>请从官方仓库或可信来源获取本软件，并自行判断第三方整合包、模组、光影、镜像源与服务器内容的风险。在法律允许的最大范围内，软件按“现状”提供，不附带明示或默示担保，作者不对使用或无法使用本软件造成的损失承担责任。</p>
+          <h3>七、协议变更</h3><p>未来版本若对协议作出重要变更，将在更新后再次提示；变更生效后继续使用视为接受更新后的协议，如不同意应停止使用并退出。</p>
+        </div>
+        <div class="agreement-actions">
+          <span>同意状态仅保存在本机设置中</span>
+          <button id="declineAgreement" type="button" class="ghost-btn small">不同意并退出</button>
+          <button id="agreeAgreement" type="button" class="primary-btn compact">同意并继续</button>
+        </div>
+      </section>
     </div>
 
     <div id="accountModal" class="modal-backdrop" hidden>
@@ -981,9 +1012,9 @@
             </button>
           </div>
           <div class="skin-actions">
-            <!-- 上传自己是正版/外置账户的能力；离线账户只需在 Steve / Alex 之间选 -->
-            <button id="uploadSkin" type="button" class="ghost-btn small" hidden>上传皮肤（64×64 PNG）</button>
-            <button id="clearSkin" type="button" class="ghost-btn small" hidden>恢复默认皮肤</button>
+            <!-- 自定义皮肤仅离线账户可用；其他账户下按钮保留但置灰不可点 -->
+            <button id="uploadSkin" type="button" class="ghost-btn small">上传皮肤（64×64 PNG）</button>
+            <button id="clearSkin" type="button" class="ghost-btn small">恢复默认皮肤</button>
             <span id="skinFeedback" class="directory-feedback" role="status"></span>
           </div>
         </div>
@@ -1006,6 +1037,10 @@
         </div>
 
         <div class="auth-pane" data-auth-pane="microsoft" hidden>
+          <label class="modal-field">
+            <span>Microsoft 账户邮箱（可选）</span>
+            <input id="microsoftEmail" type="email" placeholder="用于预填微软官方登录页，可留空" autocomplete="email" spellcheck="false" />
+          </label>
           <button id="microsoftLoginButton" class="microsoft-btn">
             <span class="ms-mark"><svg><use href="#i-microsoft"></use></svg></span>
             <span>

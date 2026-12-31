@@ -161,8 +161,13 @@ std::string SkinDataUrl() {
 
 bool ApplySkin(const std::wstring& pngPath, std::string* error) {
     Account account;
-    if (!LoadAccount(account)) {
+    if (!LoadAccount(account) || account.IsEmpty()) {
         if (error) *error = "请先登录离线账户";
+        return false;
+    }
+    // 自定义皮肤是离线账户的本地外观；正版 / 外置登录使用其在线皮肤，不允许写入本地自定义皮肤。
+    if (account.type != "crack") {
+        if (error) *error = "仅离线账户可以上传自定义皮肤";
         return false;
     }
 

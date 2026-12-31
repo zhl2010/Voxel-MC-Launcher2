@@ -217,6 +217,8 @@ nlohmann::json DefaultSettings() {
         {"themeMode", "light"},
         {"gameDir", ""},
         {"proxyUrl", ""},
+        // CurseForge 官方 API 的 x-api-key；留空时还会读取环境变量 CURSEFORGE_API_KEY
+        {"curseForgeApiKey", ""},
         {"mirrorMojang", true},
         {"mirrorFabric", true},
         {"mirrorForge", true},
@@ -225,6 +227,8 @@ nlohmann::json DefaultSettings() {
         // 默认每个版本都单独隔离：mods、存档等各自独立管理
         {"isolationMode", "all"},
         {"downloadSource", ""},
+        // 首次启动的用户协议确认标记：仅在用户主动点击“同意并继续”后写入；旧配置默认 false 会补弹一次。
+        {"agreementAccepted", false},
         {"lastPlayed", ""}};
 }
 
