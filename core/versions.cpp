@@ -125,8 +125,12 @@ nlohmann::json ScanLocalVersions(const std::wstring& gameDir, const nlohmann::js
 
     for (const std::wstring& name : fs::ListDirs(dir)) {
         if (UnsafeVersionId(name)) continue;
+        // 整合包安装中的半成品目录带此标记：下载/解压未完成前不进入版本列表，避免被选中启动后缺模组。
+        // 正常完成会移除标记；取消/失败会回滚目录；异常退出留下的标记使残留目录保持不可见。
+        const std::wstring instanceDir = fs::Join(dir, name);
+        if (fs::Exists(fs::Join(instanceDir, L".voxel-installing"))) continue;
 
-        const std::wstring jsonPath = fs::Join(fs::Join(dir, name), name + L".json");
+        const std::wstring jsonPath = fs::Join(instanceDir, name + L".json");
         if (!fs::Exists(jsonPath)) continue;
 
         nlohmann::json manifest =

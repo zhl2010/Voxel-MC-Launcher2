@@ -374,12 +374,31 @@ void Shell::RefreshLoaders() {
     const VersionRow* row = CurrentVersion();
     if (!row) {
         ++loaderRequest_;
+        loaderInFlightKey_.clear();
         loaders_.clear();
+        loadersKey_.clear();
+        loadersLoading_ = false;
+        loaderVersionPickerOpen_ = false;
         return;
     }
 
     std::string mcVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
-    if (mcVersion.empty()) return;
+    if (mcVersion.empty()) {
+        ++loaderRequest_;
+        loaderInFlightKey_.clear();
+        loaders_.clear();
+        loadersKey_.clear();
+        loadersLoading_ = false;
+        return;
+    }
+    // 切到另一个 Minecraft 版本：旧版本的加载器清单立即作废，界面先显示骨架，
+    // 等本次请求返回后再填入新版本的 Fabric/Forge/NeoForge 等选项。
+    if (loadersKey_ != mcVersion) {
+        loaders_.clear();
+        loadersKey_ = mcVersion;
+        loaderVersionPickerOpen_ = false;
+    }
+    loadersLoading_ = true;
     // 同一个 mcVersion 的加载器清单请求还在执行时不重复发起（同时允许切换版本后并行各一个）
     if (loaderInFlightKey_ == mcVersion) return;
     loaderInFlightKey_ = mcVersion;
@@ -392,9 +411,11 @@ void Shell::RefreshLoaders() {
             if (loaderInFlightKey_ == mcVersion) loaderInFlightKey_.clear();
             // 连续切版本时，只接受最后一次请求的响应；旧结果直接丢弃
             if (request != loaderRequest_) return;
+            loadersLoading_ = false;
             if (!ok || !data.is_object()) {
                 loaders_.clear();
                 ShowToast("加载器信息获取失败：" + error, true);
+                Invalidate();
                 return;
             }
             std::vector<LoaderRow> nextLoaders;

@@ -8,6 +8,7 @@
 #include <windowsx.h>
 #include <dbghelp.h>
 #include <objbase.h>
+#include <mmsystem.h>
 
 #include <cmath>
 #include <cstdarg>
@@ -24,6 +25,7 @@
 #include "launch/launch.h"
 
 #pragma comment(lib, "dbghelp.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace {
 
@@ -367,6 +369,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         MessageBoxW(nullptr, L"COM 初始化失败，启动器无法运行。", kAppTitle, MB_ICONERROR);
         return 1;
     }
+    // 把系统定时器精度提高到 1ms：否则 Windows 默认 15.6ms 粒度会把 33ms 重绘定时器取整成 46.9ms
+    // （约 21fps），导致动态壁纸、玻璃模糊和 CPU/GPU 折线图看起来发卡、帧间隔抖动。
+    timeBeginPeriod(1);
 
     MainWindow window;
     if (!window.Create(hInstance, kAppTitle, 1240, 800, RGB(0x08, 0x09, 0x09))) {
@@ -417,6 +422,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     bridge->Detach();
     CoUninitialize();
     if (mutex) CloseHandle(mutex);
+    timeEndPeriod(1);
     ExitProcess(static_cast<UINT>(msg.wParam));
     return static_cast<int>(msg.wParam);
 }

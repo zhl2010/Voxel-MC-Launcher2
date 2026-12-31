@@ -226,6 +226,10 @@ void Gfx::Shutdown() {
         if (kv.second) kv.second->Release();
     }
     formats_.clear();
+    for (auto& kv : pathCache_) {
+        if (kv.second.geometry) kv.second.geometry->Release();
+    }
+    pathCache_.clear();
     if (wic_) {
         wic_->Release();
         wic_ = nullptr;
@@ -364,6 +368,8 @@ ID2D1SolidColorBrush* Gfx::Brush(Color c) {
 }
 
 void Gfx::Fill(Rect r, Color c) {
+    r.x += translateX_;
+    r.y += translateY_;
     if (!target_ || r.w <= 0 || r.h <= 0 || c.a <= 0) return;
     // 液态玻璃真模糊：玻璃方框先铺上对应区域的模糊背景，再按原颜色/透明度染色，
     // 文字、图标等后续绘制仍直接画在清晰图层上。
@@ -409,9 +415,29 @@ void Gfx::DrawGlassBackdrop(Rect r) {
     const float sx = static_cast<float>(bp.width) / backdropLogicalW_;
     const float sy = static_cast<float>(bp.height) / backdropLogicalH_;
     const D2D1_RECT_F clipboard = D2D1::RectF(x0, y0, x1, y1);
-    const D2D1_RECT_F source = D2D1::RectF(x0 * sx, y0 * sy, x1 * sx, y1 * sy);
     target_->PushAxisAlignedClip(clipboard, D2D1_ANTIALIAS_MODE_ALIASED);
-    target_->DrawBitmap(backdrop_, &clipboard, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+    float shift = std::fmod(backdropShiftX_, backdropLogicalW_);
+    if (shift < 0.0f) shift += backdropLogicalW_;
+    if (shift < 0.001f || shift > backdropLogicalW_ - 0.001f) {
+        const D2D1_RECT_F source = D2D1::RectF(x0 * sx, y0 * sy, x1 * sx, y1 * sy);
+        target_->DrawBitmap(backdrop_, &clipboard, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+    } else {
+        // 屏幕 x 显示的是场景内 (x + shift) mod W 的位置；跨过场景右边界时分成两段绘制
+        const float split = backdropLogicalW_ - shift;
+        const float end1 = std::min(x1, split);
+        if (end1 > x0) {
+            const D2D1_RECT_F dest = D2D1::RectF(x0, y0, end1, y1);
+            const D2D1_RECT_F source = D2D1::RectF((x0 + shift) * sx, y0 * sy, (end1 + shift) * sx, y1 * sy);
+            target_->DrawBitmap(backdrop_, &dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+        }
+        const float start2 = std::max(x0, split);
+        if (x1 > start2) {
+            const D2D1_RECT_F dest = D2D1::RectF(start2, y0, x1, y1);
+            const D2D1_RECT_F source = D2D1::RectF((start2 + shift - backdropLogicalW_) * sx, y0 * sy,
+                                                   (x1 + shift - backdropLogicalW_) * sx, y1 * sy);
+            target_->DrawBitmap(backdrop_, &dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+        }
+    }
     target_->PopAxisAlignedClip();
 }
 
@@ -837,11 +863,70 @@ void Gfx::FillPoly(const std::vector<D2D1_POINT_2F>& points, Color c) {
     geometry->Release();
 }
 
+namespace {
+unsigned long long HashPolyPoints(const std::vector<D2D1_POINT_2F>& points, bool closed) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (const auto& p : points) {
+        const float vals[2] = {p.x, p.y};
+        for (float f : vals) {
+            unsigned int bits = 0;
+            std::memcpy(&bits, &f, sizeof(bits));
+            h ^= bits;
+            h *= 1099511628211ULL;
+        }
+    }
+    h ^= closed ? 0x9e3779b97f4a7c15ULL : 0x123456789abcdef0ULL;
+    return h * 1099511628211ULL;
+}
+}  // namespace
+
+ID2D1PathGeometry* Gfx::CachedGeometry(const std::string& key, const std::vector<D2D1_POINT_2F>& points, bool closed) {
+    if (!factory_) return nullptr;
+    const unsigned long long h = HashPolyPoints(points, closed);
+    CachedPath& entry = pathCache_[key];
+    if (entry.geometry && entry.hash == h && entry.closed == closed) return entry.geometry;
+    if (entry.geometry) {
+        entry.geometry->Release();
+        entry.geometry = nullptr;
+    }
+    entry.geometry = BuildGeometry(factory_, points, closed);
+    entry.hash = h;
+    entry.closed = closed;
+    return entry.geometry;
+}
+
+void Gfx::FillPolyCached(const std::string& key, const std::vector<D2D1_POINT_2F>& points, Color c) {
+    if (!target_) return;
+    ID2D1PathGeometry* geometry = CachedGeometry(key, points, true);
+    if (!geometry) return;
+    auto* brush = Brush(c);
+    if (brush) {
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        target_->FillGeometry(geometry, brush);
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    }
+}
+
+void Gfx::StrokePolyCached(const std::string& key, const std::vector<D2D1_POINT_2F>& points, bool closed,
+                           Color c, float width) {
+    if (!target_) return;
+    ID2D1PathGeometry* geometry = CachedGeometry(key, points, closed);
+    if (!geometry) return;
+    auto* brush = Brush(c);
+    if (brush) {
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        target_->DrawGeometry(geometry, brush, std::max(0.5f, width));
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    }
+}
+
 void Gfx::StrokeCircle(float cx, float cy, float radius, Color c, float width) {
     StrokeArc(cx, cy, radius, 0.0f, 360.0f, c, width);
 }
 
 void Gfx::FillCircle(float cx, float cy, float radius, Color c) {
+    cx += translateX_;
+    cy += translateY_;
     if (!target_ || radius <= 0) return;
     auto* brush = Brush(c);
     if (brush) target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), brush);

@@ -1,4 +1,4 @@
-﻿// 界面绘制与输入：Direct2D 立即模式，一帧之内完成布局、命中与绘制。
+// 界面绘制与输入：Direct2D 立即模式，一帧之内完成布局、命中与绘制。
 //
 // 规则：
 // 1. 列表里只记录「点中了第几行」，滚动区关闭后再执行动作，避免动作把容器清空后
@@ -30,7 +30,7 @@ constexpr float kTitleH = 46.0f;
 constexpr float kSideW = 228.0f;
 constexpr float kPad = 28.0f;
 constexpr float kSidePad = 32.0f;
-// 必须与 main_native.cpp 里的 kTickTimer 一致：动画期间把间隔压到 33ms
+// 与 main_native.cpp 里的 kTickTimer 共用同一个定时器 ID：动画期间把间隔压到 16ms
 constexpr UINT_PTR kRepaintTimer = 1;
 
 nui::Rect RowAt(nui::Rect view, float contentTop, int index, float rowH) {
@@ -130,8 +130,9 @@ void Shell::Mouse(UINT message, WPARAM wparam, LPARAM lparam) {
         case WM_MOUSEWHEEL: {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ScreenToClient(hwnd_, &point);
-            input_.mx = static_cast<float>(point.x) / safe;
-            input_.my = static_cast<float>(point.y) / safe;
+            // 与 WM_MOUSEMOVE / 点击保持同一套逻辑坐标：DPI 缩放 ×「显示大小」uiScale
+            input_.mx = static_cast<float>(point.x) / unit;
+            input_.my = static_cast<float>(point.y) / unit;
             input_.wheel += static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / 120.0f;
             break;
         }
@@ -412,27 +413,22 @@ void Shell::Paint() {
     }
     if (wantGlassBlur) {
         // 底图缓存策略：
-        //  · 静态壁纸 / 关闭壁纸：同一尺寸+设置下背景不会动，模糊底图只算一次，之后所有重绘、悬停动画直接复用；
-        //  · 动态壁纸：约每 50ms 刷新一次（30fps 定时器下约为隔帧更新，15Hz），中间帧复用上一张底图。
-        //    玻璃后的背景本来就是低频模糊画面，15~20Hz 足够顺滑，却能把 CPU 离屏抓取/模糊开销减半以上，
-        //    同时避免每帧都逼近 33ms 预算造成偶发掉帧。
-        const std::string suffix = theme_.dark ? "Dark" : "Light";
-        const bool animatedWallpaper = JStr(settings_, ("wallpaperMode" + suffix).c_str(), "off") == "dynamic";
+        //  · 关闭 / 静态壁纸：同一尺寸+设置下背景不会动，模糊底图只算一次。
+        //  · 动态壁纸（单页走马灯）：底图按“未滚动的基准场景”缓存一次，之后只按当前滚动像素做水平环绕采样，
+        //    不再每 50ms 重绘离屏场景 + CPU 模糊 + 上传位图，拖慢动态壁纸和 CPU/GPU 折线图的周期卡顿随之消失。
         const std::string cacheKey = std::to_string(width_) + "x" + std::to_string(height_) + "|blur=" +
                                     std::to_string(glassBlurPx_) + "|" + settings_.dump();
         const ULONGLONG nowTick = GetTickCount64();
         const bool cacheMatches = glassCacheValid_ && gfx_.HasGlassBackdrop() && cacheKey == glassCacheKey_;
-        const bool reuseForStatic = cacheMatches && !animatedWallpaper;
-        const bool reuseBetweenRefresh = cacheMatches && animatedWallpaper && nowTick - glassCacheTime_ < 50;
-        if (reuseForStatic || reuseBetweenRefresh) {
+        if (cacheMatches) {
             glassBackdropUsed_ = true;
             glassBlurMs_ = 0;
         } else {
             const ULONGLONG blurStart = nowTick;
             bool captured = gfx_.BeginGlassCapture();
             if (captured) {
-                // 这次 DrawScenery 只画进低分辨率离屏位图，不显示到窗口
-                DrawScenery();
+                // 这次只把“未滚动、静态的基准场景”画进低分辨率离屏位图，不显示到窗口
+                DrawScenery(true);
                 captured = gfx_.EndGlassCapture(glassBlurPx_);
             }
             glassBlurMs_ = static_cast<double>(GetTickCount64() - blurStart);
@@ -457,6 +453,7 @@ void Shell::Paint() {
     // 主目标始终保留清晰背景：玻璃方框在 Fill 时只把方框内换成模糊底图，方框外保持清晰
     DrawScenery();
     if (glassBackdropUsed_) {
+        gfx_.SetGlassBackdropShift(sceneryShiftPx_);
         gfx_.EnableGlassBackdrop(static_cast<float>(width_), static_cast<float>(height_), theme_.panel);
     }
     gfx_.Fill(nui::Rect{0, 0, static_cast<float>(width_), static_cast<float>(height_)}, nui::Color{0, 0, 0, 0});
@@ -519,7 +516,7 @@ void Shell::Paint() {
     gfx_.End();
     EndPaint(hwnd_, &ps);
 
-    // 诊断叠层用的帧耗时；开着叠层时也保持 33ms 刷新做实时监视
+    // 诊断叠层用的帧耗时；开着叠层时也保持 16ms 刷新做实时监视
     const ULONGLONG paintEnd = GetTickCount64();
     frameMs_ = static_cast<double>(paintEnd - paintStart);
     if (lastPaintAt_ != 0) frameIntervalMs_ = static_cast<double>(paintEnd - lastPaintAt_);
@@ -530,12 +527,12 @@ void Shell::Paint() {
                                 glassPerfSamples_, frameMs_, frameIntervalMs_, glassBlurMs_);
     }
 
-    // 有动画在跑就把重绘定时器压到 33ms，停下来回到 1s 省电
+    // 有动画在跑就把重绘定时器压到 16ms（实际帧间隔约 30fps 左右），停下来回到 1s 省电
     const bool animating = ui_.Animating();
     ui_.EndFrame();
-    // 场景动画：仅当 AdvanceSceneryClock 判定前台/未最小化/dynamic/允许动画时用 33ms 刷新；
+    // 场景动画：仅当 AdvanceSceneryClock 判定前台/未最小化/dynamic/允许动画时用 16ms 刷新；
     // 失焦、最小化、静态/关闭或系统减少动画时只保留 1s 的普通重绘，且绘制使用冻结的时钟。
-    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 33 : (sceneryAnimating_ ? 33 : 1000);
+    const UINT nextTimer = animating || (debug_ && debugOverlay_) ? 16 : (sceneryAnimating_ ? 16 : 1000);
     if (nextTimer != timerMs_) {
         timerMs_ = nextTimer;
         SetTimer(hwnd_, kRepaintTimer, timerMs_, nullptr);
@@ -1124,7 +1121,7 @@ void Shell::PageHome(nui::Rect area) {
             const float graphX = cpuX;
             const float graphW = left.Right() - 18.0f - cpuX;
 
-            auto drawUsage = [&](const std::string& label, double percent, const std::vector<float>& history,
+            auto drawUsage = [&](const std::string& id, const std::string& label, double percent, const std::vector<float>& history,
                                  const std::string& model, float top) {
                 const std::string value = percent < 0.0 ? std::string("--") : std::to_string(static_cast<int>(percent + 0.5)) + "%";
                 const std::string headline = label + " " + value;
@@ -1161,8 +1158,9 @@ void Shell::PageHome(nui::Rect area) {
                         area.assign(line.begin(), line.end());
                         area.push_back(D2D1::Point2F(line.back().x, baseY));
                         area.push_back(D2D1::Point2F(line.front().x, baseY));
-                        gfx_.FillPoly(area, nui::WithAlpha(theme_.accent, theme_.dark ? 0.20f : 0.14f));
-                        gfx_.StrokePoly(line, false, theme_.accent, 1.8f);
+                        // 数据每秒才变化一次；30fps 重绘时复用缓存的路径几何，避免每帧重建折线/面积多边形
+                        gfx_.FillPolyCached(id + "-area", area, nui::WithAlpha(theme_.accent, theme_.dark ? 0.20f : 0.14f));
+                        gfx_.StrokePolyCached(id + "-line", line, false, theme_.accent, 1.8f);
                     }
                     const D2D1_POINT_2F last = line.back();
                     gfx_.FillCircle(last.x, last.y, 2.6f, percent >= 85.0 ? theme_.danger : theme_.accent);
@@ -1173,8 +1171,8 @@ void Shell::PageHome(nui::Rect area) {
                 gfx_.Text8("0%", nui::Rect{graph.Right() - 42, graph.Bottom() - 12, 36, 10}, theme_.muted2, scaleSize, 2, false, false, true);
             };
 
-            drawUsage("CPU 占用", cpuPercent_, cpuHistory_, cpuName_, sectionTop);
-            drawUsage("GPU 占用", gpuPercent_, gpuHistory_, gpuName_, sectionTop + kTitleRowH + kTitleGap + chartH + kBetween);
+            drawUsage("cpu", "CPU 占用", cpuPercent_, cpuHistory_, cpuName_, sectionTop);
+            drawUsage("gpu", "GPU 占用", gpuPercent_, gpuHistory_, gpuName_, sectionTop + kTitleRowH + kTitleGap + chartH + kBetween);
         }
 
         // 最新正式版
@@ -1534,16 +1532,20 @@ void Shell::PageVersions(nui::Rect area) {
         }
         gfx_.HLine(r.x + 2, r.Right(), r.Bottom() - 1, theme_.line);
 
-        nui::Rect mark{r.x + 16, r.y + r.h / 2 - 6, 12, 12};
-        gfx_.Frame(mark, active ? theme_.accent : theme_.lineStrong);
-        if (row.installed) {
-            nui::DrawIcon(gfx_, nui::Icon::Check, mark.Deflate(2.5f), theme_.accent, 2.0f);
+        // 版本名左侧统一显示草方块图标（替换原来的 12×12 选择/安装复选框）
+        nui::Rect icon{r.x + 14, r.y + (r.h - 32) / 2, 32, 32};
+        if (ID2D1Bitmap* grass = gfx_.ResourceImage(108)) {
+            gfx_.Image(grass, icon);
+        } else {
+            gfx_.Fill(icon, theme_.panelSoft);
+            gfx_.Frame(icon, theme_.line);
+            nui::DrawIcon(gfx_, nui::Icon::Cube, icon.Deflate(8), theme_.textSoft, 1.5f);
         }
-        gfx_.Text8(row.id, nui::Rect{mark.Right() + 12, r.y + 8, r.w - 140, 18},
+        gfx_.Text8(row.id, nui::Rect{icon.Right() + 12, r.y + 8, r.w - 158, 18},
                    active ? theme_.text : theme_.textSoft, 11.5f, 0, true);
         std::string sub = "Minecraft " + (row.baseVersion.empty() ? row.id : row.baseVersion);
         if (!row.releaseTime.empty()) sub += " · " + row.releaseTime.substr(0, 10);
-        gfx_.Text8(sub, nui::Rect{mark.Right() + 12, r.y + 27, r.w - 140, 14}, theme_.muted, 8.5f);
+        gfx_.Text8(sub, nui::Rect{icon.Right() + 12, r.y + 27, r.w - 158, 14}, theme_.muted, 8.5f);
         gfx_.Text8(VersionTypeLabel(row.type), nui::Rect{r.Right() - 64, r.y + 8, 54, 16},
                    theme_.muted2, 8.0f, 2, false, false, true);
         if (ui_.ClickArea("vitem-" + row.id, r)) clickedRow = visible[n];
@@ -1781,6 +1783,7 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
             const std::string chosenKey = chosen ? chosen->key : selectedLoader_;
             const std::string loaderName = chosen ? chosen->label : std::string("加载器");
             const bool chosenAvailable = chosen && chosen->available;
+            const bool loadersPending = loadersLoading_ && loaders_.empty();
             std::string primaryLabel;
             if (chosenKey == "vanilla") {
                 primaryLabel = current->installed ? "重新下载此版本" : "下载此版本";
@@ -1788,7 +1791,8 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 const std::string showVer = selectedLoaderVersion_.empty() ? (chosen ? chosen->version : std::string()) : selectedLoaderVersion_;
                 primaryLabel = "安装 " + loaderName + (showVer.empty() ? "" : " " + showVer);
             }
-            if (ui_.Primary("ver-install", nui::Rect{cx, y, cw, 36}, primaryLabel, !chosenAvailable)) {
+            if (loadersPending) primaryLabel = "正在加载加载器…";
+            if (ui_.Primary("ver-install", nui::Rect{cx, y, cw, 36}, primaryLabel, !chosenAvailable || loadersPending)) {
                 loaderIndex = static_cast<int>(100);
             }
             y += 42;

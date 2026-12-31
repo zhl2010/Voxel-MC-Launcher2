@@ -111,14 +111,19 @@ void Commands::Register() {
     const auto emitGame = [bridge](const std::string& event, const nlohmann::json& payload) {
         bridge->Emit(event, payload);
     };
+    // 后台任务登记：同一 taskId 同时只允许一个。之前直接覆盖 map，重复点击同一整合包/版本会起多个
+    // worker，旧任务失去取消令牌后即使界面报“失败/取消”仍在后台下载并写同一个实例目录。
     const auto setDownloadCancel = [this](const std::string& id,
-                                          std::shared_ptr<std::atomic<bool>> flag) {
+                                          const std::shared_ptr<std::atomic<bool>>& flag) -> bool {
         std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
-        downloadCancels_[id] = std::move(flag);
+        return downloadCancels_.emplace(id, flag).second;
     };
-    const auto clearDownloadCancel = [this](const std::string& id) {
+    // 只允许任务清除自己的令牌，不能把后来者的令牌顺手删掉
+    const auto clearDownloadCancel = [this](const std::string& id,
+                                            const std::shared_ptr<std::atomic<bool>>& flag) {
         std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
-        downloadCancels_.erase(id);
+        const auto it = downloadCancels_.find(id);
+        if (it != downloadCancels_.end() && it->second == flag) downloadCancels_.erase(it);
     };
 
     // ---- 引导与设置 ----
@@ -208,7 +213,10 @@ void Commands::Register() {
                 loaderInstalls_.erase(installKey);
             });
         auto cancel = std::make_shared<std::atomic<bool>>(false);
-        setDownloadCancel(taskId, cancel);
+        if (!setDownloadCancel(taskId, cancel)) {
+            reply.Fail("该任务正在进行中，请等待完成或先在任务列表取消它");
+            return;
+        }
         const auto progress = [this, taskId](const nlohmann::json& data) {
             nlohmann::json tagged = data;
             tagged["taskId"] = taskId;
@@ -238,7 +246,7 @@ void Commands::Register() {
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
-        clearDownloadCancel(taskId);
+        clearDownloadCancel(taskId, cancel);
     });
 
     // ---- Modrinth 内容：模组 / 资源包 / 光影包 ----
@@ -271,7 +279,10 @@ void Commands::Register() {
         const std::string taskId =
             "mod:" + (projectId.empty() ? payload.value("versionId", std::string()) : projectId);
         auto cancel = std::make_shared<std::atomic<bool>>(false);
-        setDownloadCancel(taskId, cancel);
+        if (!setDownloadCancel(taskId, cancel)) {
+            reply.Fail("该模组内容正在安装中，请等待完成或先在任务列表取消它");
+            return;
+        }
         try {
             const nlohmann::json current = Snapshot();
             const auto progress = [this, taskId](const nlohmann::json& data) {
@@ -284,7 +295,7 @@ void Commands::Register() {
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
-        clearDownloadCancel(taskId);
+        clearDownloadCancel(taskId, cancel);
     });
 
     bridge_->RegisterAsync("mods_installed", [this](const nlohmann::json& args, Reply reply) {
@@ -314,7 +325,10 @@ void Commands::Register() {
         }
         const std::string taskId = "modpack:" + zipPath;
         auto cancel = std::make_shared<std::atomic<bool>>(false);
-        setDownloadCancel(taskId, cancel);
+        if (!setDownloadCancel(taskId, cancel)) {
+            reply.Fail("这个整合包文件正在导入中，请等待完成或先在任务列表取消它");
+            return;
+        }
         try {
             const nlohmann::json current = Snapshot();
             const auto progress = [this, taskId](const nlohmann::json& data) {
@@ -329,7 +343,7 @@ void Commands::Register() {
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
-        clearDownloadCancel(taskId);
+        clearDownloadCancel(taskId, cancel);
     });
 
     bridge_->RegisterAsync("modpack_install", [this, setDownloadCancel,
@@ -340,7 +354,10 @@ void Commands::Register() {
         const std::string projectId = payload.value("projectId", std::string());
         const std::string taskId = "modpack:" + projectId;
         auto cancel = std::make_shared<std::atomic<bool>>(false);
-        setDownloadCancel(taskId, cancel);
+        if (!setDownloadCancel(taskId, cancel)) {
+            reply.Fail("该整合包正在安装中，请等待完成或先在任务列表取消它");
+            return;
+        }
         try {
             const nlohmann::json current = Snapshot();
             const auto progress = [this, taskId](const nlohmann::json& data) {
@@ -355,7 +372,7 @@ void Commands::Register() {
         } catch (const std::exception& error) {
             reply.Fail(error.what());
         }
-        clearDownloadCancel(taskId);
+        clearDownloadCancel(taskId, cancel);
     });
 
     bridge_->RegisterAsync("modpack_list", [this](const nlohmann::json&, Reply reply) {
@@ -929,7 +946,10 @@ void Commands::Register() {
         }
         const std::string taskId = "install:" + versionId;
         auto cancel = std::make_shared<std::atomic<bool>>(false);
-        setDownloadCancel(taskId, cancel);
+        if (!setDownloadCancel(taskId, cancel)) {
+            reply.Fail("该版本正在下载安装中，请等待完成或先在任务列表取消它");
+            return;
+        }
         const nlohmann::json current = Snapshot();
         const std::wstring gameDir = voxel::ResolveGameDir(current);
         std::wstring error;
@@ -940,7 +960,7 @@ void Commands::Register() {
         };
         const bool ok = voxel::EnsureInstance(gameDir, current, versionId, cancel.get(), progress,
                                               &error);
-        clearDownloadCancel(taskId);
+        clearDownloadCancel(taskId, cancel);
         if (!ok) {
             reply.Fail(cancel->load() ? "下载已取消"
                                       : (error.empty() ? "安装失败" : voxel::WideToUtf8(error)));
@@ -959,7 +979,10 @@ void Commands::Register() {
         }
         const std::string taskId = "verify:" + versionId;
         auto cancel = std::make_shared<std::atomic<bool>>(false);
-        setDownloadCancel(taskId, cancel);
+        if (!setDownloadCancel(taskId, cancel)) {
+            reply.Fail("该版本正在校验中，请等待完成或先在任务列表取消它");
+            return;
+        }
         const nlohmann::json current = Snapshot();
         const std::wstring gameDir = voxel::ResolveGameDir(current);
         std::wstring error;
@@ -970,7 +993,7 @@ void Commands::Register() {
         };
         const nlohmann::json result =
             voxel::VerifyVersion(gameDir, current, versionId, cancel.get(), progress, &error);
-        clearDownloadCancel(taskId);
+        clearDownloadCancel(taskId, cancel);
         if (result.is_null()) {
             reply.Fail(cancel->load() ? "下载已取消"
                                       : (error.empty() ? "校验失败" : voxel::WideToUtf8(error)));

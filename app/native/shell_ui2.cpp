@@ -1,4 +1,4 @@
-﻿// 内容 / 整合包 / 账户 / 设置 / 日志页，以及任务浮层与启动蒙版。
+// 内容 / 整合包 / 账户 / 设置 / 日志页，以及任务浮层与启动蒙版。
 #include "shell.h"
 #include <array>
 
@@ -551,8 +551,13 @@ void Shell::PageModpacks(nui::Rect area) {
             }
             Json payload{{"projectId", projectId}, {"versionId", versionId}};
             if (!importName_.empty()) payload["name"] = importName_;
+            // 重新发起同一整合包时恢复它的进度行（之前点过取消/清除会记入 dismissedTaskIds_）
+            dismissedTaskIds_.erase("modpack:" + projectId);
             api_->Call("modpack_install", Json{{"payload", payload}},
-                       [this](bool installed, const Json& result, const std::string& err) {
+                       [this, projectId](bool installed, const Json& result, const std::string& err) {
+                // 成功/失败/取消都必须收尾任务行；否则取消或外层下载失败时任务中心会永远停在最后一个进度、
+                // 既不显示“失败”也不会自动清理，用户以为后台还在跑。
+                FinishTask("modpack:" + projectId, installed, err);
                 if (!installed) {
                     ShowToast("整合包安装失败：" + err, true);
                     return;
@@ -1152,7 +1157,8 @@ void Shell::PageSettings(nui::Rect area) {
         }
         // 壁纸场景
         {
-            nui::Rect r = row(body, 1, "壁纸场景");
+            const std::string curMode = JStr(settings_, modeKey.c_str(), "dynamic");
+            nui::Rect r = row(body, 1, curMode == "dynamic" ? "壁纸场景（动态为单页走马灯）" : "壁纸场景");
             const std::string cur = JStr(settings_, sceneKey.c_str(), theme_.dark ? "dusk" : "morning");
             std::vector<std::string> labels{"清晨", "黄昏", "夜晚", "雨天"};
             const char* keys[] = {"morning", "dusk", "night", "rain"};
@@ -2239,19 +2245,53 @@ void Shell::OnWindowActivationChanged() {
     Invalidate();
 }
 
-void Shell::DrawScenery() {
+void Shell::DrawScenery(bool forGlassBase) {
     const float W = static_cast<float>(width_);
     const float H = static_cast<float>(height_);
     if (W < 10.0f || H < 10.0f) return;
     const std::string suffix = theme_.dark ? "Dark" : "Light";
     const std::string mode = JStr(settings_, ("wallpaperMode" + suffix).c_str(), "dynamic");
-    if (mode == "off") { DrawPlainBackground(); return; }
+    if (mode == "off") { sceneryShiftPx_ = 0.0f; gfx_.SetTranslate(0.0f, 0.0f); DrawPlainBackground(); return; }
     const std::string scene = JStr(settings_, ("wallpaperScene" + suffix).c_str(), theme_.dark ? "dusk" : "morning");
+    const bool animate = mode == "dynamic";
+    const int speedPercent = std::clamp(static_cast<int>(JInt(settings_, "animationSpeed", 100)), 50, 200);
+    if (!animate || forGlassBase) {
+        // 静态壁纸或玻璃模糊底图基准：不滚动；模糊底图使用静态场景（不含云/雨/落日的时序动画）
+        sceneryShiftPx_ = 0.0f;
+        DrawSceneryScene(scene, 0.0f, animate && !forGlassBase, speedPercent);
+        gfx_.SetTranslate(0.0f, 0.0f);
+        return;
+    }
+
+    // 单页走马灯：同一个场景整幅画面连续向左滚动，首尾无缝相接，不切换场景。
+    // 走完一个窗口宽度所需时间随“动态速度”缩放（100% 时约 60 秒）。
+    const double speedFactor = static_cast<double>(speedPercent) / 100.0;
+    const double periodMs = 60000.0 / speedFactor;
+    const double shift = std::fmod(static_cast<double>(sceneryTimeMs_ % 100000000ULL) / periodMs, 1.0) *
+                         static_cast<double>(W);
+    sceneryShiftPx_ = static_cast<float>(shift);
+    DrawSceneryScene(scene, -static_cast<float>(shift), true, speedPercent);
+    DrawSceneryScene(scene, static_cast<float>(W - shift), true, speedPercent);
+    gfx_.SetTranslate(0.0f, 0.0f);
+}
+
+void Shell::DrawSceneryScene(const std::string& scene, float offsetX, bool animate, int speedPercent) {
+    const float W = static_cast<float>(width_);
+    const float H = static_cast<float>(height_);
+    if (W < 10.0f || H < 10.0f) return;
     const bool dark = theme_.dark;
     const bool night = scene == "night";
     const bool rain = scene == "rain";
-    const bool animate = mode == "dynamic";
-    const int speedPercent = std::clamp(static_cast<int>(JInt(settings_, "animationSpeed", 100)), 50, 200);
+    static const char* kSceneKeys[4] = {"morning", "dusk", "night", "rain"};
+    int sceneIdx = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (scene == kSceneKeys[i]) { sceneIdx = i; break; }
+    }
+    gfx_.SetTranslate(offsetX, 0.0f);
+    // 走马灯两份场景只绘制各自落在窗口内的那一半，避免整幅提交后在窗口外被裁掉
+    const float minVisibleX = -offsetX;
+    const float maxVisibleX = W - offsetX;
+    auto xVisible = [&](float x, float width) { return x + width > minVisibleX && x < maxVisibleX; };
 
     struct Rng {
         unsigned int state;
@@ -2350,11 +2390,21 @@ void Shell::DrawScenery() {
         const double d = static_cast<double>(x - sunX) / (static_cast<double>(w) * 0.3);
         return std::exp(-d * d);
     };
+    // 单页走马灯需要场景在水平方向上首尾相接，光晕距离也按周期 W 环绕计算
+    auto glowWrap = [&](int x) -> double {
+        int xm = x % w;
+        if (xm < 0) xm += w;
+        const double dxs = std::abs(static_cast<double>(xm) - sunX);
+        const double pd = std::min(dxs, static_cast<double>(w) - dxs);
+        const double d = pd / (static_cast<double>(w) * 0.3);
+        return std::exp(-d * d);
+    };
 
     // 1) 暮色天空：按 texel 行绘制渐变，再叠加落日周围椭圆暖光晕
     for (int y = 0; y <= horizon; ++y) {
         const unsigned c = skyAt(static_cast<double>(y));
-        gfx_.Fill(nui::Rect{0.0f, static_cast<float>(y) * static_cast<float>(texel), W,
+        gfx_.Fill(nui::Rect{std::max(0.0f, minVisibleX), static_cast<float>(y) * static_cast<float>(texel),
+                            std::max(0.0f, std::min(W, maxVisibleX) - std::max(0.0f, minVisibleX)),
                             static_cast<float>(texel) + 1.0f}, col(c));
     }
     for (int y = std::max(0, sunY - 5 * rSun); y <= horizon; ++y) {
@@ -2362,28 +2412,33 @@ void Shell::DrawScenery() {
         const double dy = (static_cast<double>(y) - sunY) / (static_cast<double>(rSun) * 3.6);
         const double band = std::exp(-dy * dy) * 0.10;
         if (band > 0.004) {
-            gfx_.Fill(nui::Rect{0.0f, static_cast<float>(y) * static_cast<float>(texel), W,
+            gfx_.Fill(nui::Rect{std::max(0.0f, minVisibleX), static_cast<float>(y) * static_cast<float>(texel),
+                                std::max(0.0f, std::min(W, maxVisibleX) - std::max(0.0f, minVisibleX)),
                                 static_cast<float>(texel) + 1.0f},
                       col(dark ? 0xff8d6a : 0xffe6b0, static_cast<float>(band)));
         }
     }
     // M-4 静态层缓存：尺寸/明暗/场景不变时，星空、云 mask、山脊、树剪影、萤火虫只在首帧生成。
-    static bool sceneryCacheReady = false;
-    static int cachedW = -1, cachedH = -1;
-    static bool cachedDark = false;
-    static std::string cachedScene;
-    const bool rebuildScenery = !sceneryCacheReady || cachedW != width_ || cachedH != height_ ||
-                                cachedDark != dark || cachedScene != scene;
+    // 走马灯切换期间会同时绘制两幅场景，静态层缓存必须按场景分别保存
+    static bool sceneryCacheReady[4] = {};
+    static int cachedW[4] = {-1, -1, -1, -1};
+    static int cachedH[4] = {-1, -1, -1, -1};
+    static bool cachedDark[4] = {};
+    static std::string cachedScene[4];
+    const bool rebuildScenery = !sceneryCacheReady[sceneIdx] || cachedW[sceneIdx] != width_ ||
+                                cachedH[sceneIdx] != height_ || cachedDark[sceneIdx] != dark ||
+                                cachedScene[sceneIdx] != scene;
     if (rebuildScenery) {
-        cachedW = width_; cachedH = height_; cachedDark = dark; cachedScene = scene;
-        sceneryCacheReady = true;
+        cachedW[sceneIdx] = width_; cachedH[sceneIdx] = height_;
+        cachedDark[sceneIdx] = dark; cachedScene[sceneIdx] = scene;
+        sceneryCacheReady[sceneIdx] = true;
     }
     // 2) 星星（固定种子与 Horizon 场景一致），只在天空上方区域；闪烁相位是固定值，同样可静态缓存
     Rng rng(7u);
     struct StarFill { nui::Rect rect; nui::Color color; };
-    static std::vector<StarFill> starFills;
+    static std::vector<StarFill> starFills[4];
     if (rebuildScenery) {
-        starFills.clear();
+        starFills[sceneIdx].clear();
         const int starCount = static_cast<int>(std::round(W * skyHeight / 5200.0));
         for (int i = 0; i < starCount; ++i) {
             const double sx = rng.next() * W;
@@ -2400,21 +2455,24 @@ void Shell::DrawScenery() {
             const float twinkle = static_cast<float>(0.72 + 0.28 * std::sin(phase));
             const float alpha = static_cast<float>(b) * twinkle * (dark ? 1.0f : (night ? 0.9f : 0.55f));
             const unsigned starHex = cool ? 0xd2c8ffu : 0xfff3e4u;
-            starFills.push_back({nui::Rect{static_cast<float>(sx), static_cast<float>(sy),
+            starFills[sceneIdx].push_back({nui::Rect{static_cast<float>(sx), static_cast<float>(sy),
                                            static_cast<float>(size), static_cast<float>(size)},
                                  col(starHex, alpha)});
             if (sparkle && dark) {
-                starFills.push_back({nui::Rect{static_cast<float>(sx - 3), static_cast<float>(sy + size / 2 - 0.5), 7.0f, 1.0f}, col(0xfff3e4, alpha * 0.5f)});
-                starFills.push_back({nui::Rect{static_cast<float>(sx + size / 2 - 0.5), static_cast<float>(sy - 3), 1.0f, 7.0f}, col(0xfff3e4, alpha * 0.5f)});
+                starFills[sceneIdx].push_back({nui::Rect{static_cast<float>(sx - 3), static_cast<float>(sy + size / 2 - 0.5), 7.0f, 1.0f}, col(0xfff3e4, alpha * 0.5f)});
+                starFills[sceneIdx].push_back({nui::Rect{static_cast<float>(sx + size / 2 - 0.5), static_cast<float>(sy - 3), 1.0f, 7.0f}, col(0xfff3e4, alpha * 0.5f)});
             }
         }
     }
-    for (const auto& star : starFills) gfx_.Fill(star.rect, star.color);
+    for (const auto& star : starFills[sceneIdx]) {
+        if (!xVisible(star.rect.x, star.rect.w)) continue;
+        gfx_.Fill(star.rect, star.color);
+    }
     // 3) 像素云：与 Horizon 相同的随机序列和体素轮廓算法
     struct Cloud { double x0; int y, w, h; std::vector<unsigned char> mask; double speed, depth; unsigned body; double rimBase; };
-    static std::vector<Cloud> clouds;
+    static std::vector<Cloud> clouds[4];
     if (rebuildScenery) {
-    clouds.clear();
+    clouds[sceneIdx].clear();
     auto makeCloud = [&](int cw, int ch) -> std::vector<unsigned char> {
         std::vector<unsigned char> mask(static_cast<size_t>(std::max(0, cw * ch)), 0);
         auto lobe = [&](int from, int to) {
@@ -2457,7 +2515,7 @@ void Shell::DrawScenery() {
         unsigned bodyHex = mixHex(skyAt(y), cloudMix, 0.55);
         if (dark) bodyHex = mixHex(skyAt(y), cloudMix, 0.55); else bodyHex = mixHex(skyAt(y), cloudMix, 0.72);
         c.body = bodyHex; c.rimBase = 0.25 + t * 0.45;
-        clouds.push_back(std::move(c));
+        clouds[sceneIdx].push_back(std::move(c));
     };
     for (int i = 0; i < 3; ++i) {
         const double cw = (120.0 + rng.next() * 140.0) / texel;
@@ -2477,7 +2535,7 @@ void Shell::DrawScenery() {
     // M-2：不再每帧直接读系统时间跳帧；使用 Paint 每帧推进/冻结的动画时钟。
     const double rawTime = static_cast<double>(sceneryTimeMs_ % 100000000ULL) * 0.001;
     const double time = animate ? rawTime * static_cast<double>(speedPercent) / 100.0 : 0.0;
-    for (const auto& c : clouds) {
+    for (const auto& c : clouds[sceneIdx]) {
         const double span = static_cast<double>(w + c.w + 16);
         double shifted = std::fmod(c.x0 + c.speed * time, span);
         if (shifted < 0) shifted += span;
@@ -2489,23 +2547,34 @@ void Shell::DrawScenery() {
             auto flush = [&](int end) {
                 if (runStart < 0 || end <= runStart) return;
                 const float yy = static_cast<float>(y) * static_cast<float>(texel);
-                gfx_.Fill(nui::Rect{static_cast<float>(runStart) * static_cast<float>(texel), yy,
-                                    static_cast<float>(end - runStart) * static_cast<float>(texel) + 0.5f,
-                                    static_cast<float>(texel) + 0.5f},
-                          col(static_cast<unsigned>(runColor), dark ? 0.92f : 0.80f));
+                const int len = end - runStart;
+                int start = runStart % w;
+                if (start < 0) start += w;
+                const int first = std::min(len, w - start);
+                const nui::Color rc = col(static_cast<unsigned>(runColor), dark ? 0.92f : 0.80f);
+                // 单页走马灯：云在场景左右边界处首尾环绕，避免整幅滚动时出现断口
+                const float sx0 = static_cast<float>(start) * static_cast<float>(texel);
+                const float sw0 = static_cast<float>(first) * static_cast<float>(texel) + 0.5f;
+                if (xVisible(sx0, sw0))
+                    gfx_.Fill(nui::Rect{sx0, yy, sw0, static_cast<float>(texel) + 0.5f}, rc);
+                if (len > first) {
+                    const float sw1 = static_cast<float>(len - first) * static_cast<float>(texel) + 0.5f;
+                    if (xVisible(0.0f, sw1))
+                        gfx_.Fill(nui::Rect{0.0f, yy, sw1, static_cast<float>(texel) + 0.5f}, rc);
+                }
                 runStart = -1;
             };
             for (int cx = 0; cx < c.w; ++cx) {
                 const int x = left + cx;
                 const unsigned char m = c.mask[static_cast<size_t>(cy * c.w + cx)];
-                if (m == 0 || x < 0 || x >= w) { flush(x); continue; }
+                if (m == 0) { flush(x); continue; }
                 unsigned color;
                 if (dark) {
-                    if (m == 2) color = mixHex(c.body, 0xffb27c, c.rimBase + 0.5 * glowAt(x));
+                    if (m == 2) color = mixHex(c.body, 0xffb27c, c.rimBase + 0.5 * glowWrap(x));
                     else if (m == 3) color = mixHex(c.body, 0xf3a6bd, 0.14);
                     else color = c.body;
                 } else {
-                    if (m == 2) color = mixHex(c.body, 0xffc2a8, c.rimBase + 0.4 * glowAt(x));
+                    if (m == 2) color = mixHex(c.body, 0xffc2a8, c.rimBase + 0.4 * glowWrap(x));
                     else if (m == 3) color = mixHex(c.body, 0xffffff, 0.30);
                     else color = c.body;
                 }
@@ -2538,13 +2607,24 @@ void Shell::DrawScenery() {
         const double f = v * 6.0;
         const int i = std::max(0, std::min(5, static_cast<int>(std::floor(f))));
         const unsigned c = mixHex(sunPal[i], sunPal[i + 1], f - i);
-        const int from = std::max(0, static_cast<int>(std::round(sunX - half)));
-        const int to = std::min(w, static_cast<int>(std::round(sunX + half)));
-        if (to > from) {
-            gfx_.Fill(nui::Rect{static_cast<float>(from) * static_cast<float>(texel),
-                                static_cast<float>(y) * static_cast<float>(texel),
-                                static_cast<float>(to - from) * static_cast<float>(texel) + 0.5f,
-                                static_cast<float>(texel) + 0.5f}, col(c, dark ? 1.0f : 0.96f));
+        const int from = static_cast<int>(std::round(sunX - half));
+        const int to = static_cast<int>(std::round(sunX + half));
+        const int len = to - from;
+        if (len > 0) {
+            int start = from % w;
+            if (start < 0) start += w;
+            const int firstLen = std::min(len, w - start);
+            const nui::Color sc = col(c, dark ? 1.0f : 0.96f);
+            const float yy = static_cast<float>(y) * static_cast<float>(texel);
+            const float sx0 = static_cast<float>(start) * static_cast<float>(texel);
+            const float sw0 = static_cast<float>(firstLen) * static_cast<float>(texel) + 0.5f;
+            if (xVisible(sx0, sw0))
+                gfx_.Fill(nui::Rect{sx0, yy, sw0, static_cast<float>(texel) + 0.5f}, sc);
+            if (len > firstLen) {
+                const float sw1 = static_cast<float>(len - firstLen) * static_cast<float>(texel) + 0.5f;
+                if (xVisible(0.0f, sw1))
+                    gfx_.Fill(nui::Rect{0.0f, yy, sw1, static_cast<float>(texel) + 0.5f}, sc);
+            }
         }
     }
     (void)fogTop;
@@ -2552,63 +2632,92 @@ void Shell::DrawScenery() {
     // M-4：噪声/阶梯轮廓/轮廓色/树剪影/萤火虫随机位置全部属于静态层，只生成一次并缓存为绘制指令；
     // 每帧只需提交这些已算好的矩形，不再重建 Noise、遍历云 mask 生成树或重新做随机采样。
     const int cols = w + 40;
-    struct RidgeDef { unsigned seed; double baseAmpMul; int block; double feature; double valley; double depth; unsigned color; unsigned rim; double rimStrength; };
+    // seed/baseAmpMul/ampMul 决定每层山体的基准线与起伏幅度；feature 越小峰谷越密，valley 是太阳附近的低谷保留比例。
+    struct RidgeDef { unsigned seed; double baseAmpMul; double ampMul; int block; double feature; double valley; unsigned color; unsigned rim; double rimStrength; };
     const unsigned farColor = dark ? (night ? 0x1c2248 : rain ? 0x1d2b40 : 0x3f1f5c) : (night ? 0x9fa4d4 : rain ? 0x97a9bc : 0xb594c9);
     const unsigned farRim = dark ? (night ? 0x7685cc : rain ? 0x57748c : 0xc45a7f) : (night ? 0xe9ecff : rain ? 0xeef6ff : 0xffd9c2);
     const unsigned midColor = dark ? (night ? 0x111631 : rain ? 0x131e30 : 0x25123e) : (night ? 0x7e84bb : rain ? 0x778ca3 : 0x8e72b0);
     const unsigned midRim = dark ? (night ? 0x495495 : rain ? 0x39546c : 0x7a3068) : (night ? 0xc7cdf2 : rain ? 0xd4e2ee : 0xf3b5be);
     const unsigned nearColor = dark ? (night ? 0x080b19 : rain ? 0x0a1320 : 0x100a1f) : (night ? 0x565b94 : rain ? 0x51657e : 0x6a4b8e);
     const unsigned nearRim = dark ? (night ? 0x2f3766 : rain ? 0x21364a : 0x2c1640) : (night ? 0x9ea4d0 : rain ? 0xaebfd0 : 0xd7a0bb);
+    // 三层都提高起伏幅度并缩小 feature：远山是连绵高峰，中景丘陵错落，近景山脊高低落差最大；
+    // 仍保留太阳附近的低谷，确保落日与暖色轮廓光可见。原来是 land*0.30/0.36/0.38，轮廓接近一条平线。
     const RidgeDef rdefs[3] = {
-        {11u, 0.0, 2, 170.0, 0.20, 0.25, farColor, farRim, 1.0},
-        {23u, 0.22, 3, 130.0, 0.35, 0.55, midColor, midRim, 0.8},
-        {37u, 0.50, 4, 100.0, 0.50, 1.0, nearColor, nearRim, 0.6},
+        {11u, 0.00, 0.72, 2, 112.0, 0.16, farColor, farRim, 1.0},
+        {23u, 0.26, 0.88, 3, 78.0, 0.20, midColor, midRim, 0.8},
+        {37u, 0.54, 1.04, 4, 54.0, 0.26, nearColor, nearRim, 0.6},
     };
     struct SceneryFill { nui::Rect rect; nui::Color color; };
-    static std::vector<SceneryFill> ridgeFills;
+    static std::vector<SceneryFill> ridgeFills[4];
     struct FlyFill {
         float x, y;
         nui::Color halo, core, sparkColor;
         nui::Rect spark;
     };
-    static std::vector<FlyFill> fireflies;
+    static std::vector<FlyFill> fireflies[4];
     if (rebuildScenery) {
-        ridgeFills.clear();
-        fireflies.clear();
+        ridgeFills[sceneIdx].clear();
+        fireflies[sceneIdx].clear();
         std::vector<int> nearTop;
         for (int layer = 0; layer < 3; ++layer) {
             const RidgeDef& rd = rdefs[layer];
-            const double amp = (layer == 0 ? land * 0.30 : (layer == 1 ? land * 0.36 : land * 0.38));
+            const double amp = land * rd.ampMul;
             const double base = static_cast<double>(horizon) + land * rd.baseAmpMul;
             Noise noise(rd.seed);
-            std::vector<int> top(static_cast<size_t>(cols), 0);
-            int i = 0;
-            while (i < cols) {
-                const double x = static_cast<double>(i - 20) + rd.block / 2.0;
-                const double d = std::abs(x - sunX) / (w * 0.5);
+            // 山脊高度按场景宽度 w 周期性生成，保证单页走马灯首尾无缝相接
+            std::vector<int> heightAt(static_cast<size_t>(w), 0);
+            for (int i = 0; i < w; i += rd.block) {
+                const double x = static_cast<double>(i) + rd.block / 2.0;
+                const double dxs = std::abs(x - sunX);
+                const double d = std::min(dxs, static_cast<double>(w) - dxs) / (w * 0.5);
                 const double env = rd.valley + (1.0 - rd.valley) * std::min(1.0, d * d * 1.8);
                 const double v = clampd((noise.at(x * texel / rd.feature) - 0.2) / 0.6, 0.0, 1.0);
                 const int y = static_cast<int>(std::round((base - amp * env * v) / rd.block)) * rd.block;
-                for (int k = 0; k < rd.block && i + k < cols; ++k) top[static_cast<size_t>(i + k)] = y;
-                i += rd.block;
+                for (int k = 0; k < rd.block; ++k) heightAt[static_cast<size_t>((i + k) % w)] = y;
             }
-            if (layer == 2) nearTop = top;
+            std::vector<int> top(static_cast<size_t>(cols), 0);
             for (int c = 0; c < cols; ++c) {
-                const int t = top[static_cast<size_t>(c)];
+                int sceneCol = (c - 20) % w;
+                if (sceneCol < 0) sceneCol += w;
+                top[static_cast<size_t>(c)] = heightAt[static_cast<size_t>(sceneCol)];
+            }
+            if (layer == 2) nearTop = heightAt;
+            const float bottom = (static_cast<float>(h) + 1.0f) * static_cast<float>(texel);
+            auto rimAt = [&](int c, int t, int& rowsOut) -> unsigned {
                 const int left = top[static_cast<size_t>(std::max(0, c - 1))];
                 const int right = top[static_cast<size_t>(std::min(cols - 1, c + 1))];
-                const double glow = glowAt(std::max(0, std::min(w - 1, c - 20)));
-                const unsigned rimHex = mixHex(rd.color, rd.rim, glow * rd.rimStrength);
-                const unsigned bodyHex = rd.color;
-                const float x = static_cast<float>(c - 20) * static_cast<float>(texel);
-                const int rimRows = std::max(0, std::max(left, right) - t) + 1;
+                rowsOut = std::max(0, std::max(left, right) - t) + 1;
+                // 光晕量化到 20 档，让相邻列可以合并成更宽的绘制矩形，显著减少每帧 Fill 提交数量
+                const double glow = std::round(glowWrap(c - 20) * 20.0) / 20.0;
+                return mixHex(rd.color, rd.rim, glow * rd.rimStrength);
+            };
+            // 把同一高度的连续列合并成整块（每层从每列 2 次 Fill 降为每段高原 1 次主体 + 少量 rim 条）
+            int c = 0;
+            while (c < cols) {
+                const int t = top[static_cast<size_t>(c)];
+                const int start = c;
+                while (c < cols && top[static_cast<size_t>(c)] == t) ++c;
                 const float y0 = static_cast<float>(t) * static_cast<float>(texel);
-                const float bottom = (static_cast<float>(h) + 1.0f) * static_cast<float>(texel);
-                // 先填主体（rim 条覆盖顶部若干 texel）
-                ridgeFills.push_back({nui::Rect{x, y0, static_cast<float>(texel) + 0.6f, bottom - y0}, col(bodyHex)});
-                ridgeFills.push_back({nui::Rect{x, y0, static_cast<float>(texel) + 0.6f,
-                                                static_cast<float>(rimRows) * static_cast<float>(texel) + 0.4f},
-                                      col(rimHex, dark ? 0.95f : 0.90f)});
+                const float x0 = static_cast<float>(start - 20) * static_cast<float>(texel);
+                const float runW = static_cast<float>(c - start) * static_cast<float>(texel) + 0.6f;
+                ridgeFills[sceneIdx].push_back({nui::Rect{x0, y0, runW, bottom - y0}, col(rd.color)});
+                int k = start;
+                while (k < c) {
+                    int rows = 0;
+                    const unsigned rimHex = rimAt(k, t, rows);
+                    const int k0 = k;
+                    ++k;
+                    while (k < c) {
+                        int rows2 = 0;
+                        const unsigned rim2 = rimAt(k, t, rows2);
+                        if (rows2 != rows || rim2 != rimHex) break;
+                        ++k;
+                    }
+                    const float rx = static_cast<float>(k0 - 20) * static_cast<float>(texel);
+                    const float rw = static_cast<float>(k - k0) * static_cast<float>(texel) + 0.6f;
+                    ridgeFills[sceneIdx].push_back({nui::Rect{rx, y0, rw, static_cast<float>(rows) * static_cast<float>(texel) + 0.4f},
+                                                   col(rimHex, dark ? 0.95f : 0.90f)});
+                }
             }
             if (layer == 2) {
                 // 近景山脊上的树剪影：随机列 + 三种像素树形
@@ -2618,8 +2727,8 @@ void Shell::DrawScenery() {
                     {".###.", "#####", "#####", "..#..", "..#..", nullptr, nullptr, nullptr, nullptr}
                 };
                 static const int kTreeRows[3] = {7, 8, 5};
-                int col0 = 20 + static_cast<int>(std::floor(rng.next() * 12.0));
-                while (col0 < cols - 8) {
+                int col0 = static_cast<int>(std::floor(rng.next() * 12.0));
+                while (col0 < w - 4) {
                     const int sprite = static_cast<int>(std::floor(rng.next() * 3.0));
                     const int rowsT = kTreeRows[sprite];
                     const int ground = nearTop[static_cast<size_t>(col0)];
@@ -2630,13 +2739,14 @@ void Shell::DrawScenery() {
                             const char* row = kTrees[sprite][ty];
                             for (int tx = 0; tx < 7 && row[tx]; ++tx) {
                                 if (row[tx] != '#') continue;
-                                const int c = col0 - trunk + tx;
-                                if (c < 0 || c >= cols) continue;
+                                int sceneCol = (col0 - trunk + tx) % w;
+                                if (sceneCol < 0) sceneCol += w;
+                                const int c = 20 + sceneCol;
                                 const int yT = ground - rowsT + ty;
-                                ridgeFills.push_back({nui::Rect{static_cast<float>(c - 20) * static_cast<float>(texel),
-                                                                 static_cast<float>(yT) * static_cast<float>(texel),
-                                                                 static_cast<float>(texel) + 0.6f, static_cast<float>(texel) + 0.6f},
-                                                      col(rd.color)});
+                                ridgeFills[sceneIdx].push_back({nui::Rect{static_cast<float>(c - 20) * static_cast<float>(texel),
+                                                                          static_cast<float>(yT) * static_cast<float>(texel),
+                                                                          static_cast<float>(texel) + 0.6f, static_cast<float>(texel) + 0.6f},
+                                                               col(rd.color)});
                             }
                         }
                     }
@@ -2655,13 +2765,17 @@ void Shell::DrawScenery() {
             (void)pulse;
             const float px = static_cast<float>(fx * texel);
             const float py = static_cast<float>(fy * texel);
-            fireflies.push_back({px, py, col(0xffd98c, dark ? 0.12f : 0.16f), col(0xffe4a8, dark ? 0.72f : 0.6f),
-                                 col(0xfff6d4, dark ? 0.95f : 0.8f), nui::Rect{px - 1, py - 1, 2, 2}});
+            fireflies[sceneIdx].push_back({px, py, col(0xffd98c, dark ? 0.12f : 0.16f), col(0xffe4a8, dark ? 0.72f : 0.6f),
+                                          col(0xfff6d4, dark ? 0.95f : 0.8f), nui::Rect{px - 1, py - 1, 2, 2}});
         }
     }
-    for (const auto& fill : ridgeFills) gfx_.Fill(fill.rect, fill.color);
+    for (const auto& fill : ridgeFills[sceneIdx]) {
+        if (!xVisible(fill.rect.x, fill.rect.w)) continue;
+        gfx_.Fill(fill.rect, fill.color);
+    }
     // 6) 山间萤火虫：暖黄小光点 + 光晕（位置与颜色来自缓存）
-    for (const auto& fly : fireflies) {
+    for (const auto& fly : fireflies[sceneIdx]) {
+        if (!xVisible(fly.x - 5.0f, 10.0f)) continue;
         gfx_.FillCircle(fly.x, fly.y, 5.0f, fly.halo);
         gfx_.FillCircle(fly.x, fly.y, 2.0f, fly.core);
         gfx_.Fill(fly.spark, fly.sparkColor);
@@ -2693,9 +2807,11 @@ void Shell::DrawScenery() {
             const float wrappedX = static_cast<float>(std::fmod(static_cast<double>(x), static_cast<double>(W)));
             const float y = static_cast<float>(yy) - static_cast<float>(d.len);
             const float thick = d.depth == 0 ? 1.0f : d.depth == 1 ? 1.3f : 1.8f;
-            gfx_.Fill(nui::Rect{wrappedX, y, thick, static_cast<float>(d.len)}, col(d.hue, static_cast<float>(d.alpha) * rainAlpha));
+            if (xVisible(wrappedX, thick))
+                gfx_.Fill(nui::Rect{wrappedX, y, thick, static_cast<float>(d.len)}, col(d.hue, static_cast<float>(d.alpha) * rainAlpha));
             if (d.depth == 2) {
-                gfx_.Fill(nui::Rect{static_cast<float>(wrappedX + d.len * 0.12), y + static_cast<float>(d.len), thick * 0.8f, 5.0f}, col(d.hue, static_cast<float>(d.alpha * 0.45) * rainAlpha));
+                if (xVisible(static_cast<float>(wrappedX + d.len * 0.12), thick * 0.8f))
+                    gfx_.Fill(nui::Rect{static_cast<float>(wrappedX + d.len * 0.12), y + static_cast<float>(d.len), thick * 0.8f, 5.0f}, col(d.hue, static_cast<float>(d.alpha * 0.45) * rainAlpha));
             }
         }
     }

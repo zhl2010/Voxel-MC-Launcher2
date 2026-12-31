@@ -14,14 +14,42 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace voxel::modpack {
 namespace {
 
 namespace stdfs = std::filesystem;
+
+// 所有整合包导入串行执行：两个导入同时 UniqueInstanceId 可能拿到同名，也会互相删对方半成品。
+std::mutex g_modpackImportMutex;
+constexpr wchar_t kInstallingMarker[] = L".voxel-installing";
+
+// 临时目录 RAII：任何提前 return/throw 都会清理（旧代码多处漏删临时包）。
+struct TempDirGuard {
+    std::wstring path;
+    ~TempDirGuard() {
+        if (!path.empty()) fs::DeleteTree(path);
+    }
+};
+
+// 回滚失败的新建实例：文件句柄/杀软短暂占用时重试；若仍删不干净必须补回安装中标记，
+// 保证版本列表永远不暴露半成品。进程异常退出也会留下该标记。
+void RollbackFailedImport(const std::wstring& dir) {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (fs::DeleteTree(dir)) return;
+        if (!fs::Exists(dir)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(120 * (attempt + 1)));
+    }
+    if (fs::Exists(dir)) {
+        fs::EnsureDir(dir);
+        fs::WriteTextAtomic(fs::Join(dir, kInstallingMarker), "installing");
+    }
+}
 
 bool EndsWith(const std::string& text, const std::string& suffix) {
     return text.size() >= suffix.size() &&
@@ -206,8 +234,12 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
                       const std::wstring& zipPath, const std::string& customName,
                       std::atomic<bool>* cancel, const ProgressFn& progress) {
     if (!fs::Exists(zipPath)) throw std::runtime_error("找不到这个整合包文件");
+    std::lock_guard<std::mutex> importLock(g_modpackImportMutex);
 
     const std::wstring temp = fs::UniqueTempPath(L"voxel-modpack");
+    TempDirGuard tempGuard{temp};
+    std::string rollbackId;
+    try {
     PackTarget target;
     const std::wstring indexDir = fs::Join(temp, L"index");
     bool manifestOk = ReadIndex(zipPath, indexDir, &target);
@@ -241,11 +273,18 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
 
     // 有加载器就交给 loader 走标准安装，装出来的实例和手动装的一模一样
     std::string id = baseName;
+    rollbackId = id;
+    {
+        const std::wstring stagingDir = InstanceDirOf(gameDir, id);
+        fs::EnsureDir(stagingDir);
+        fs::WriteTextAtomic(fs::Join(stagingDir, kInstallingMarker), "installing");
+    }
     if (!target.loader.empty() && !target.gameVersion.empty() && target.loader != "quilt") {
         const nlohmann::json installed =
             loader::InstallLoader(settings, gameDir, target.gameVersion, target.loader,
                                  target.loaderVersion, baseName);
         id = installed.value("id", baseName);
+        rollbackId = id;
     } else {
         WriteVanillaInstance(gameDir, id, target.gameVersion);
     }
@@ -271,6 +310,7 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
         std::wstring ensureError;
         if (!EnsureInstance(gameDir, settings, id, cancel, ScaledProgress(progress, 0.0, 72.0),
                             &ensureError)) {
+            if (cancel && cancel->load()) throw std::runtime_error("已取消");
             throw std::runtime_error("游戏本体安装失败：" + WideToUtf8(ensureError));
         }
     }
@@ -326,23 +366,25 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
         }
         std::wstring error;
         if (!net::GetFileParallel(Utf8ToWide(url), dest, settings, &error, {}, cancel)) {
-            failedFiles.push_back(path);
-            ++done;
-            continue;
+            if (cancel && cancel->load()) throw std::runtime_error("已取消");
+            // 必需文件下载失败不能静默跳过：旧逻辑记入 failedFiles 后仍返回成功并留下实例，
+            // 启动时 Fabric 才发现缺少 fabric-api 等前置。现在直接失败并回滚整个安装。
+            const std::string why = error.empty() ? std::string("下载失败") : WideToUtf8(error);
+            throw std::runtime_error("整合包文件下载失败：" + path + "（" + why + "）");
         }
         // 有 sha1 就校验，防止 CDN 被换文件
         if (file.contains("hashes") && file["hashes"].is_object()) {
             const std::string sha1 = file["hashes"].value("sha1", std::string());
             if (sha1.size() == 40 && crypto::Sha1FileHex(dest) != sha1) {
                 fs::DeleteTree(dest);
-                failedFiles.push_back(path);
-                ++done;
-                continue;
+                throw std::runtime_error("整合包文件校验失败：" + path);
             }
         }
         installedFiles.push_back(path);
         ++done;
     }
+
+    if (cancel && cancel->load()) throw std::runtime_error("已取消");
 
     // 覆盖目录：overrides 所有平台都要，client-overrides 只进客户端
     if (progress) {
@@ -379,9 +421,14 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
                         {"installedAt", std::chrono::duration_cast<std::chrono::seconds>(
                                             std::chrono::system_clock::now().time_since_epoch())
                                             .count()}};
-    fs::WriteTextAtomic(fs::Join(dir, L"voxel-modpack.json"), meta.dump(2));
+    if (cancel && cancel->load()) throw std::runtime_error("已取消");
+    if (!fs::WriteTextAtomic(fs::Join(dir, L"voxel-modpack.json"), meta.dump(2))) {
+        throw std::runtime_error("写入整合包元数据失败");
+    }
 
     fs::DeleteTree(temp);
+    // 收尾：元数据已落盘，最后才移除“安装中”标记，实例此刻起才对版本列表可见。
+    fs::DeleteTree(fs::Join(dir, kInstallingMarker));
 
     if (progress) {
         progress(nlohmann::json{{"stage", "done"}, {"percent", 100}, {"finished", true}});
@@ -395,6 +442,10 @@ nlohmann::json Import(const nlohmann::json& settings, const std::wstring& gameDi
                           {"files", static_cast<int>(installedFiles.size())},
                           {"failed", failedFiles},
                           {"fromManifest", manifestOk}};
+    } catch (...) {
+        if (!rollbackId.empty()) RollbackFailedImport(InstanceDirOf(gameDir, rollbackId));
+        throw;
+    }
 }
 
 nlohmann::json InstallOnline(const nlohmann::json& settings, const std::wstring& gameDir,

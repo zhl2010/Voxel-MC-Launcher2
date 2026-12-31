@@ -180,7 +180,10 @@ class Shell {
 
     // ---- 绘制
     void AdvanceSceneryClock();  // 仅在前台/未最小化/允许动画时推进壁纸时钟；暂停时冻结而非跳帧
-    void DrawScenery();
+    // forGlassBase=true 时按未滚动、静态的基准场景绘制，供玻璃模糊底图缓存
+    void DrawScenery(bool forGlassBase = false);
+    // 绘制单个壁纸场景；offsetX 为单页走马灯横向滚动偏移（逻辑像素）
+    void DrawSceneryScene(const std::string& scene, float offsetX, bool animate, int speedPercent);
     void DrawPlainBackground();  // 关闭壁纸时的纯色/多段渐变背景（跟随强调色或手动色标）
     void ApplyGlassTheme();      // 按液态玻璃设置刷新主题面板的透明度/染色/描边高光  // Horizon 风格像素日落背景（渐变天空/落日/云/山脊/萤火虫）
     void DrawTitlebar(nui::Rect bar);
@@ -358,6 +361,8 @@ class Shell {
     std::string installedInFlightKey_;   // 同一个 版本+类型 的本地内容请求仍在执行时不重复发起
     unsigned installedRequest_ = 0;
     std::string loaderInFlightKey_;     // 同一个 mcVersion 的加载器列表请求仍在执行时不重复发起
+    std::string loadersKey_;            // 当前 loaders_ 对应的 mcVersion，切版本时清空旧清单
+    bool loadersLoading_ = false;       // 正在获取加载器清单（界面显示骨架并禁用主按钮）
     bool searchLoading_ = false;
     bool contentLoading_ = false;
     bool authPending_ = false;
@@ -406,6 +411,7 @@ class Shell {
     int glassPerfSamples_ = 0;         // --debug 下采样前几帧真实耗时（帧总耗时 / 其中玻璃计算）
     // 壁纸动画时钟（M-2）：只累计真正允许动画的帧间隔，暂停时冻结而不是继续读系统时间
     unsigned long long sceneryTimeMs_ = 0;
+    float sceneryShiftPx_ = 0.0f;  // 单页走马灯当前横向滚动像素（供玻璃底图同步偏移）
     ULONGLONG sceneryLastTick_ = 0;
     bool sceneryClockRunning_ = false;
     bool sceneryAnimating_ = false;

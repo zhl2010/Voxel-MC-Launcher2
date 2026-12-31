@@ -154,6 +154,8 @@ class Gfx {
     bool End();  // false = 设备丢失，需要重建 RenderTarget
 
     void Fill(Rect r, Color c);
+    // 走马灯场景横向滑动：仅作用于直接图元 Fill/FillCircle 的逻辑像素偏移，UI 绘制前须归零
+    void SetTranslate(float dx, float dy) { translateX_ = dx; translateY_ = dy; }
     void Frame(Rect r, Color c, float width = 1.0f);
     void HLine(float x1, float x2, float y, Color c, float width = 1.0f);
     void VLine(float x, float y1, float y2, Color c, float width = 1.0f);
@@ -176,6 +178,10 @@ class Gfx {
     void StrokePoly(const std::vector<D2D1_POINT_2F>& points, bool closed, Color c,
                     float width = 1.6f);
     void FillPoly(const std::vector<D2D1_POINT_2F>& points, Color c);
+    // 折线统计图专用：按 key 缓存路径几何，数据未变化时（30fps 重绘）不再每帧重建 D2D 几何体
+    void FillPolyCached(const std::string& key, const std::vector<D2D1_POINT_2F>& points, Color c);
+    void StrokePolyCached(const std::string& key, const std::vector<D2D1_POINT_2F>& points, bool closed,
+                          Color c, float width = 1.6f);
     void StrokeCircle(float cx, float cy, float radius, Color c, float width = 1.6f);
     void FillCircle(float cx, float cy, float radius, Color c);
     // 角度制，0° 指向右侧，顺时针递增（与屏幕坐标一致）
@@ -201,6 +207,8 @@ class Gfx {
     bool EndGlassCapture(int blurPx);
     // 开启/关闭玻璃填充拦截：RGB 与 key 相同的 Fill 先铺模糊底图，再叠加原染色透明度。
     void EnableGlassBackdrop(float logicalWidth, float logicalHeight, Color tintKey);
+    // 单页走马灯：模糊底图只按未滚动时的场景缓存一次，绘制时按当前滚动像素做水平环绕采样
+    void SetGlassBackdropShift(float logicalPx) { backdropShiftX_ = logicalPx; }
     void DisableGlassBackdrop();
     bool GlassBackdropActive() const { return glassBackdrop_; }
     bool HasGlassBackdrop() const { return backdrop_ != nullptr; }
@@ -220,6 +228,12 @@ class Gfx {
                       bool wrap, bool mono);
 
     void DrawGlassBackdrop(Rect r);
+    struct CachedPath {
+        ID2D1PathGeometry* geometry = nullptr;
+        unsigned long long hash = 0;
+        bool closed = false;
+    };
+    ID2D1PathGeometry* CachedGeometry(const std::string& key, const std::vector<D2D1_POINT_2F>& points, bool closed);
     bool GlassTintMatches(Color c) const;
 
     HWND hwnd_ = nullptr;
@@ -231,6 +245,7 @@ class Gfx {
     ID2D1Bitmap* backdrop_ = nullptr;       // 模糊后的背景底图（归主目标所有）
     float captureScaleX_ = 1.0f, captureScaleY_ = 1.0f;
     float backdropLogicalW_ = 1.0f, backdropLogicalH_ = 1.0f;
+    float backdropShiftX_ = 0.0f;
     bool glassBackdrop_ = false;
     Color glassTint_{};
     bool glassTintSet_ = false;
@@ -239,9 +254,11 @@ class Gfx {
     ID2D1SolidColorBrush* brush_ = nullptr;
     ID2D1RenderTarget* brushOwner_ = nullptr;
     float dpi_ = 96.0f;
+    float translateX_ = 0.0f, translateY_ = 0.0f;
     unsigned width_ = 0, height_ = 0;
     bool resizePending_ = false;
     std::map<std::wstring, ID2D1Bitmap*> images_;
+    std::map<std::string, CachedPath> pathCache_;
     std::map<long long, IDWriteTextFormat*> formats_;
 };
 
