@@ -138,7 +138,7 @@ std::string PlatformName() {
 #else
     const char* os = "Linux";
 #endif
-    // 安卓（Termux / proot）上 sizeof(void*) 也是 8，按 x64 打印会误导排查
+    // aarch64 上 sizeof(void*) 也是 8，按 x64 打印会误导排查
 #if defined(__aarch64__)
     const char* arch = "arm64";
 #else
@@ -697,7 +697,7 @@ bool EndsWithPng(const std::string& name) {
 }
 
 // 目录浏览式选文件：Enter 进目录或选中 PNG，Esc 取消。
-// 不依赖任何系统文件对话框，Termux / SSH 里也能用。
+// 不依赖任何系统文件对话框，无桌面环境 / SSH 里也能用。
 std::string PickPngFile(App& app) {
     std::wstring dir = CurrentDir();
     for (;;) {

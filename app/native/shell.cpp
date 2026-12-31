@@ -134,7 +134,13 @@ class NativeHost final : public voxel::app::Host {
 
     voxel::platform::WindowHandle Window() override { return hwnd_; }
     const char* Platform() const override { return "win32"; }
-    const char* Arch() const override { return sizeof(void*) == 8 ? "x64" : "x86"; }
+    const char* Arch() const override {
+#if defined(_M_ARM64) || defined(__aarch64__)
+        return "arm64";
+#else
+        return sizeof(void*) == 8 ? "x64" : "x86";
+#endif
+    }
 
     // 原生界面按 DPI 自绘，不存在网页缩放这回事
     void ApplyZoom(int) override {}
@@ -694,6 +700,7 @@ void Shell::RefreshGameState() {
         for (const auto& item : JArr(data, "sessions")) {
             SessionRow row;
             row.sessionId = JInt(item, "sessionId");
+            row.id = JStr(item, "id");
             row.name = JStr(item, "name", JStr(item, "id"));
             row.loader = JStr(item, "loader");
             row.status = JStr(item, "status");
@@ -769,6 +776,7 @@ void Shell::SelectVersion(const std::string& id) {
 }
 
 void Shell::Launch() {
+    if (launchPending_) return;  // 启动准备进行中，重复点击不再重复发起
     if (!loaderInstallPendingId_.empty()) {
         ShowToast("正在安装加载器 " + loaderInstallPendingId_ + "，请稍候再试", true);
         return;
@@ -788,12 +796,16 @@ void Shell::Launch() {
 
     dismissedTaskIds_.erase("launch");
     launchPending_ = true;
+    launchProgress_ = 0.0;
+    launchVersion_ = id;
     launchPhase_ = "准备启动…";
     // game_launch 只读磁盘上的配置，必须先落盘再启动
     api_->Call("settings_save", Json{{"patch", Json{{"version", id}}}},
                [this](bool ok, const Json& data, const std::string& error) {
         if (!ok) {
             launchPending_ = false;
+            launchProgress_ = 0.0;
+            launchPhase_.clear();
             ShowToast("配置保存失败：" + error, true);
             return;
         }
@@ -802,6 +814,8 @@ void Shell::Launch() {
                                                          const std::string& launchError) {
             if (!launched) {
                 launchPending_ = false;
+                launchProgress_ = 0.0;
+                launchPhase_.clear();
                 ShowToast(launchError, true);
                 AddLog("ERROR", "启动失败：" + launchError);
                 return;
@@ -1175,20 +1189,46 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
         for (const auto& item : JArr(data, "sessions")) {
             SessionRow row;
             row.sessionId = JInt(item, "sessionId");
+            row.id = JStr(item, "id");
             row.name = JStr(item, "name", JStr(item, "id"));
             row.loader = JStr(item, "loader");
             row.status = JStr(item, "status");
             sessions_.push_back(std::move(row));
         }
-        if (sessions_.empty()) launchPending_ = false;
+        if (sessions_.empty()) {
+            launchPending_ = false;
+            launchProgress_ = 0.0;
+        }
         Invalidate();
     } else if (type == "progress") {
         UpdateTask(data);
     } else if (type == "phase") {
         const std::string label = JStr(data, "label");
         const std::string detail = JStr(data, "detail");
+        const int step = JInt(data, "step", -1);
+        const bool done = JBool(data, "done");
         launchPhase_ = detail.empty() ? label : label + " · " + detail;
-        if (JBool(data, "done")) launchPhase_.clear();
+        if (launchPending_) {
+            if (done) {
+                if (step >= 3) {
+                    launchProgress_ = 1.0;
+                    launchPending_ = false;
+                } else if (step == 0) {
+                    launchProgress_ = std::max(launchProgress_, 0.03);
+                } else if (step == 1) {
+                    launchProgress_ = std::max(launchProgress_, 0.06);
+                } else if (step == 2) {
+                    launchProgress_ = std::max(launchProgress_, 0.84);
+                }
+            } else if (step == 1) {
+                launchProgress_ = std::max(launchProgress_, 0.06);
+            } else if (step == 2) {
+                launchProgress_ = std::max(launchProgress_, 0.84);
+            } else if (step >= 3) {
+                launchProgress_ = std::max(launchProgress_, 0.94);
+            }
+        }
+        if (done) launchPhase_.clear();
         Invalidate();
     } else if (type == "log") {
         const std::string message = JStr(data, "message");
@@ -1213,6 +1253,8 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
     } else if (type == "error") {
         const std::string message = JStr(data, "message");
         launchPending_ = false;
+        launchProgress_ = 0.0;
+        launchPhase_.clear();
         AddLog("ERROR", message);
         ShowToast(message, true);
     } else if (type == "crash") {
@@ -1222,6 +1264,7 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
     } else if (type == "closed" || type == "cancelled") {
         launchPhase_.clear();
         launchPending_ = false;
+        launchProgress_ = 0.0;
         RefreshGameState();
         Invalidate();
     }
@@ -1230,6 +1273,17 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
 void Shell::UpdateTask(const Json& data) {
     const std::string taskId = JStr(data, "taskId");
     if (taskId.empty()) return;
+    // 启动游戏不是“下载任务”：它的文件检查/下载进度只驱动首页启动进度条，
+    // 不再混进左侧下载任务列表（否则会出现「下载任务：启动游戏 / 解压文件 / 完成 / 移除」的错位显示）。
+    if (taskId.rfind("launch:", 0) == 0) {
+        if (launchPending_) {
+            const double percent = JNum(data, "percent", 0);
+            const double p = std::clamp(percent, 0.0, 99.0) / 99.0;
+            launchProgress_ = std::max(launchProgress_, 0.06 + p * 0.74);
+            Invalidate();
+        }
+        return;
+    }
     // 用户已经清除/取消过的任务：忽略迟到与收尾的进度事件，避免方框又跳出来
     if (dismissedTaskIds_.count(taskId)) return;
 

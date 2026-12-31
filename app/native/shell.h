@@ -103,6 +103,7 @@ struct ModVersionRow {
 };
 struct SessionRow {
     long long sessionId = 0;
+    std::string id;  // 运行中的实例/版本 id（用于按实例判断，而不是全局阻塞）
     std::string name;
     std::string loader;
     std::string status;
@@ -350,6 +351,8 @@ class Shell {
     std::string deviceUrl_;
     std::string deviceCode_;
     std::string launchPhase_;
+    double launchProgress_ = 0.0;  // 启动进度 0..1，由阶段事件与启动下载任务进度共同推进
+    std::string launchVersion_;    // 当前启动准备对应的实例 id
     std::string iconPickerVersion_;  // 正在选择图标的版本 id；空表示弹层关闭
     // Modrinth 模组版本选择与依赖确认弹窗
     bool modPickerOpen_ = false;

@@ -19,7 +19,7 @@
 ```bash
 # Debian/Ubuntu 依赖 libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-openssl-dev libssl-dev
 ./build-linux-gtk.sh
-VOXEL_GTK_TRACE=1 ./build/linux-gtk/voxel-launcher     # 可选：打印宿主启动阶段与桥消息摘要
+VOXEL_GTK_TRACE=1 ./build/linux-gtk/voxel-2.6.1-linux-x64     # 可选：打印宿主启动阶段与桥消息摘要
 ```
 
 前端开发可用 `VOXEL_DEV=1` 或 `--dev` 读取磁盘上的 `src/` 并启用 WebKit 开发者工具。

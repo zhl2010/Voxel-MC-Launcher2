@@ -4,8 +4,10 @@
 #include "util.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cwctype>
+#include <mutex>
 #include <set>
 
 #ifdef _WIN32
@@ -232,7 +234,7 @@ int SystemMemoryMb() {
 #endif
 }
 
-std::vector<JavaInfo> DetectJava(const std::wstring& gameDir) {
+std::vector<JavaInfo> DetectJavaUncached(const std::wstring& gameDir) {
     std::vector<JavaInfo> found;
     std::set<std::wstring> seen;
 
@@ -318,6 +320,31 @@ std::vector<JavaInfo> DetectJava(const std::wstring& gameDir) {
         if (a.major != b.major) return a.major < b.major;
         return Lower(a.home) < Lower(b.home);
     });
+    return found;
+}
+
+// Java 探测要扫描注册表、多个安装目录与 PATH；应用启动信息(UI 线程)和真正启动游戏(worker)
+// 会在短时间内各调用一次。缓存 30 秒避免重复全盘扫描，手动指定 Java 路径的流程完全绕过缓存。
+std::vector<JavaInfo> DetectJava(const std::wstring& gameDir) {
+    static std::mutex cacheMutex;
+    static std::wstring cachedDir;
+    static std::chrono::steady_clock::time_point cachedAt{};
+    static std::vector<JavaInfo> cached;
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        if (cachedDir == gameDir && !cached.empty() &&
+            now - cachedAt < std::chrono::seconds(30)) {
+            return cached;
+        }
+    }
+    std::vector<JavaInfo> found = DetectJavaUncached(gameDir);
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cachedDir = gameDir;
+        cachedAt = now;
+        cached = found;
+    }
     return found;
 }
 

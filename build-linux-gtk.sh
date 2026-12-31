@@ -8,6 +8,15 @@ cd "$(dirname "$0")"
 BUILD_DIR="${BUILD_DIR:-build/linux-gtk}"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+APP_VERSION="${VOXEL_APP_VERSION:-2.6.1}"
+case "$(uname -m)" in
+  x86_64|amd64) APP_ARCH="x64" ;;
+  i386|i686) APP_ARCH="x86" ;;
+  aarch64|arm64) APP_ARCH="arm64" ;;
+  armv7l|armv6l) APP_ARCH="arm" ;;
+  *) APP_ARCH="$(uname -m)" ;;
+esac
+OUTPUT_NAME="voxel-$APP_VERSION-linux-$APP_ARCH"
 
 if ! pkg-config --exists gtk+-3.0; then
   echo "[build] 缺少 GTK3 开发包：请安装 libgtk-3-dev" >&2
@@ -18,7 +27,7 @@ if ! pkg-config --exists webkit2gtk-4.1 && ! pkg-config --exists webkit2gtk-4.0;
   exit 1
 fi
 
-cmake -S . -B "$BUILD_DIR" -DVOXEL_GUI=ON -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+cmake -S . -B "$BUILD_DIR" -DVOXEL_GUI=ON -DVOXEL_APP_VERSION="$APP_VERSION" -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
 cmake --build "$BUILD_DIR" --target voxel-launcher -j"$JOBS"
-echo "[build] OK: $BUILD_DIR/voxel-launcher"
-echo "[build] 运行: $BUILD_DIR/voxel-launcher"
+echo "[build] OK: $BUILD_DIR/$OUTPUT_NAME"
+echo "[build] 运行: $BUILD_DIR/$OUTPUT_NAME"

@@ -5,13 +5,21 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 build_dir="build/posix"
-args=(-DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release)
-
-# Termux（安卓）：依赖用 pkg install clang cmake libcurl openssl 装，
-# 前缀是 $PREFIX，直接告诉 CMake，省得它去 /usr 找不到 curl 与 openssl。
-if [ -n "${TERMUX_VERSION:-}" ] || printf '%s' "${PREFIX:-}" | grep -q com.termux; then
-  args+=(-DCMAKE_PREFIX_PATH="${PREFIX}")
-fi
+app_version="${VOXEL_APP_VERSION:-2.6.1}"
+case "$(uname -s)" in
+  Darwin) app_os="macos" ;;
+  MINGW*|MSYS*|CYGWIN*) app_os="windows" ;;
+  *) app_os="linux" ;;
+esac
+case "$(uname -m)" in
+  x86_64|amd64) app_arch="x64" ;;
+  i386|i686) app_arch="x86" ;;
+  aarch64|arm64) app_arch="arm64" ;;
+  armv7l|armv6l) app_arch="arm" ;;
+  *) app_arch="$(uname -m)" ;;
+esac
+output_name="voxel-cli-$app_version-$app_os-$app_arch"
+args=(-DVOXEL_GUI=OFF -DVOXEL_APP_VERSION="$app_version" -DCMAKE_BUILD_TYPE=Release)
 
 # macOS 自带的是 LibreSSL 和旧版 curl 头文件，优先用 Homebrew 的 openssl@3 / curl
 if [ "$(uname)" = "Darwin" ]; then
@@ -24,4 +32,4 @@ fi
 cmake -S . -B "$build_dir" "${args[@]}"
 cmake --build "$build_dir" --target voxel-cli --parallel
 
-"$build_dir/voxel-cli" --version
+"$build_dir/$output_name" --version

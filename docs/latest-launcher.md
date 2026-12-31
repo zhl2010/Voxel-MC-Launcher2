@@ -11,7 +11,7 @@ Voxel Launcher 2 是一款用 **C++20** 编写的 Minecraft Java 版启动器。
 
 - **Windows 桌面版**：原生 Direct2D / DirectWrite 界面，单文件 exe，不依赖 WebView2 或浏览器内核。
 - **Linux 桌面版**：GTK3 + WebKit2GTK 原生窗口宿主，与 Windows 共用同一套启动内核。
-- **voxel-cli 命令行版**：支持 Windows、Linux、macOS 与 Android Termux，适合服务器、脚本和终端用户。
+- **voxel-cli 命令行版**：支持 Windows、Linux、macOS，适合服务器、脚本和终端用户。
 - **内核统一**：桌面版与 CLI 共用 core / Bridge / Commands，同一套账户、版本、下载与配置格式。
 
 ## 二、这一版有哪些新变化
@@ -76,20 +76,20 @@ Voxel Launcher 2 是一款用 **C++20** 编写的 Minecraft Java 版启动器。
 build-native.cmd
 ```
 
-构建完成后产物位于 `build\native-x64\voxel-launcher-native.exe`，同时会复制到 `%LOCALAPPDATA%\VoxelLauncher\voxel-launcher-native.exe`。下载安装版请以 GitHub Releases 或项目介绍页放出的文件为准。
+构建完成后产物位于 `build\native-x64\voxel-2.6.1-windows-x64.exe`，同时会复制到 `%LOCALAPPDATA%\VoxelLauncher\voxel-2.6.1-windows-x64.exe`。下载安装版请以 GitHub Releases 或项目介绍页放出的文件为准。
 
 ### Linux 桌面版（Debian / Ubuntu）
 
 ```bash
 sudo apt-get install -y build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-openssl-dev libssl-dev
 ./build-linux-gtk.sh
-./build/linux-gtk/voxel-launcher
+./build/linux-gtk/voxel-2.6.1-linux-x64
 ```
 
 ### 命令行版
 
-- Windows：`build-cli.cmd`
-- Linux / macOS：`bash build-cli.sh`
+- Windows：`build-cli.cmd` → `voxel-cli-2.6.1-windows-<架构>.exe`
+- Linux / macOS：`bash build-cli.sh` → `voxel-cli-2.6.1-<平台>-<架构>`
 - 任意平台只编核心与 CLI：`cmake -B build-cli -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release && cmake --build build-cli --target voxel-cli`
 
 项目源码与发布页：

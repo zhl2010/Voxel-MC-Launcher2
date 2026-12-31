@@ -201,13 +201,6 @@ std::wstring ResolveGameDir(const nlohmann::json& settings) {
         if (!ec) return fs::FromPath(absolute);
         return raw;
     }
-    // Termux 上 exe 在 $PREFIX/bin，默认目录会落进 bin/.minecraft，
-    // 既不该写系统目录，也不方便备份；安卓上一律用 $HOME/.minecraft。
-    if (platform::IsTermux()) {
-        const std::wstring termuxHome = HomeDir();
-        if (!termuxHome.empty()) return fs::Join(termuxHome, L".minecraft");
-    }
-
     // 默认游戏目录同样是便携的：exe 同目录\.minecraft。
     //
     // 注意这里没有沿用 %APPDATA%\.minecraft：那个目录是正版启动器 / PCL / HMCL

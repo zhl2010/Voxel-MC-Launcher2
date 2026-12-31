@@ -1,6 +1,6 @@
 # Voxel MC Launcher 2
 
-一个用 **C++20** 编写的 Minecraft: Java Edition 启动器。**Windows 桌面版**采用自绘的 Direct2D / DirectWrite 原生界面；**Linux 桌面版**使用 GTK3 + WebKit2GTK；同时提供跨平台的 **voxel-cli**（Windows、Linux、macOS、Android Termux）。所有版本共用同一套 core / Bridge / Commands 内核与数据格式。
+一个用 **C++20** 编写的 Minecraft: Java Edition 启动器。**Windows 桌面版**采用自绘的 Direct2D / DirectWrite 原生界面；**Linux 桌面版**使用 GTK3 + WebKit2GTK；同时提供跨平台的 **voxel-cli**（Windows、Linux、macOS）。所有版本共用同一套 core / Bridge / Commands 内核与数据格式。
 
 > 当前主线是「Windows 原生桌面版 + Linux GTK3 桌面版 + 全平台 CLI」。Windows 使用 Direct2D 原生 UI；Linux 复用仓库内嵌的 Web 前端（HTML/CSS/JS）与命令桥，不再使用 Windows WebView2。macOS 暂不提供桌面 GUI，仅保留 CLI。旧 WebView 资料与 Linux 宿主说明见 [legacy/webview](legacy/webview/README.md)。
 
@@ -31,7 +31,7 @@
 - **下载可靠**：同一目标路径并发下载会合并为一次真实下载，等待者复用结果；失败能自动接手，保存冲突会重试并说明原因。
 - **内容与加载器齐全**：Vanilla、Fabric、Quilt、Forge、NeoForge、LiteLoader；支持 Modrinth 模组、资源包、光影包与整合包版本选择和依赖确认。
 - **外观不再只是“调透明度”**：像素晨曦/黄昏/夜晚/雨天动态场景、三色标渐变背景，以及 **H-1a 真实背景模糊** 的液态玻璃方框；所有耗性能效果默认关闭。
-- **桌面与终端同源**：同一套核心既服务 Windows / Linux 桌面 GUI，也服务支持 Windows、Linux、macOS、Android Termux 的 voxel-cli。
+- **桌面与终端同源**：同一套核心既服务 Windows / Linux 桌面 GUI，也服务支持 Windows、Linux、macOS 的 voxel-cli。
 
 ---
 
@@ -95,7 +95,7 @@ Linux 桌面版使用与 Windows 相同的一套 `app/bridge`、`app/commands`�
 
 | 项目 | 说明 |
 | --- | --- |
-| 宿主技术 | GTK3 + WebKit2GTK 4.1（兼容 4.0），C++20；产物 `build/linux-gtk/voxel-launcher` 为单个可执行文件（动态链接系统 GTK/WebKit 运行库） |
+| 宿主技术 | GTK3 + WebKit2GTK 4.1（兼容 4.0），C++20；产物 `build/linux-gtk/voxel-2.6.1-linux-x64` 为单个可执行文件（动态链接系统 GTK/WebKit 运行库） |
 | 入口 | `legacy/webview/app/linux/main_linux.cpp`；`window_gtk.*`、`webview_webkit.*`、`bridge_gtk.*`、`dialogs_gtk.*`、`assets_linux.cpp` |
 | 资源加载 | 自定义 `voxel://app/` 协议提供内嵌 HTML/CSS/JS/图标；`VOXEL_DEV=1` 或 `--dev` 可读磁盘源码调试 |
 | 窗口与接口 | 无边框 GTK 窗口（1240×800，最小 1020×680）、拖拽/最小化/最大化/全屏/关闭、GTK 文件选择器、默认浏览器打开网址与目录 |
@@ -117,7 +117,7 @@ Linux 桌面版使用与 Windows 相同的一套 `app/bridge`、`app/commands`�
 # Debian / Ubuntu / Linux Mint
 sudo apt-get install -y build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-openssl-dev libssl-dev
 ./build-linux-gtk.sh
-./build/linux-gtk/voxel-launcher
+./build/linux-gtk/voxel-2.6.1-linux-x64
 ```
 
 - 仅支持 `webkit2gtk-4.0` 的系统由 CMake 自动探测；Fedora 等使用对应包名（gtk3-devel、webkit2gtk4.1-devel、libcurl-devel、openssl-devel）。
@@ -156,9 +156,13 @@ voxel-cli [选项]
 ### 发布与源码
 
 - GitHub 仓库：<https://github.com/zhl2010/Voxel-MC-Launcher2>
-- GitHub Releases：<https://github.com/zhl2010/Voxel-MC-Launcher2/releases>（现有跨平台 CLI 安装包：Windows x64/x86、Linux x64/x86/arm64、macOS arm64）
-- Windows 原生桌面版：运行 `build-native.cmd`，x64 产物自动复制到 `%LOCALAPPDATA%\VoxelLauncher\voxel-launcher-native.exe`（x86 为 `VoxelLauncher-x86`）。
-- Linux GTK3 桌面版：`./build-linux-gtk.sh` → `build/linux-gtk/voxel-launcher`（本次已在 Debian 12 x64 实际构建并通过 Xvfb 启动验证；`build/voxel-launcher-linux-x64` 是该构建的本地副本，未上传 Releases）。
+- GitHub Releases：<https://github.com/zhl2010/Voxel-MC-Launcher2/releases>
+- 发行文件统一命名：桌面版 `voxel-<版本>-<系统>-<架构>`，命令行版 `voxel-cli-<版本>-<系统>-<架构>`。
+  - Windows 桌面版：`voxel-2.6.1-windows-x64.exe` / `voxel-2.6.1-windows-x86.exe` / `voxel-2.6.1-windows-arm64.exe`
+  - Linux 桌面版：`voxel-2.6.1-linux-x64` / `voxel-2.6.1-linux-arm64`
+  - CLI：`voxel-cli-2.6.1-windows-x64.exe`、`voxel-cli-2.6.1-windows-x86.exe`、`voxel-cli-2.6.1-windows-arm64.exe`、`voxel-cli-2.6.1-linux-x64`、`voxel-cli-2.6.1-linux-x86`、`voxel-cli-2.6.1-linux-arm64`、`voxel-cli-2.6.1-macos-arm64`、`voxel-cli-2.6.1-macos-x64`
+- Windows 原生桌面版：运行 `build-native.cmd`，x64 产物位于 `build/native-x64/voxel-2.6.1-windows-x64.exe`，并自动复制到 `%LOCALAPPDATA%\VoxelLauncher\voxel-2.6.1-windows-x64.exe`（x86 复制到 `%LOCALAPPDATA%\VoxelLauncher-x86\voxel-2.6.1-windows-x86.exe`，arm64 复制到 `%LOCALAPPDATA%\VoxelLauncher-arm64\voxel-2.6.1-windows-arm64.exe`）。
+- Linux GTK3 桌面版：`./build-linux-gtk.sh` → `build/linux-gtk/voxel-2.6.1-linux-x64`。
 
 ### 环境要求
 
@@ -171,18 +175,19 @@ voxel-cli [选项]
 ```bat
 build-native.cmd              :: x64 Release，/O2 /GL /Gw /MD + /LTCG，约数分钟
 build-native.cmd x86          :: x86 Release，产物复制到 %LOCALAPPDATA%\VoxelLauncher-x86
+build-native.cmd arm64        :: Windows ARM64 交叉编译（需要 MSVC ARM64 工具与 ARM64 SDK 库），复制到 %LOCALAPPDATA%\VoxelLauncher-arm64
 build-native.cmd debug        :: x64 Debug（/Od /Zi /RTC1，不做 LTCG）
 build.cmd                     :: 兼容入口，转调 build-native.cmd
 ```
 
-- 构建前先退出正在运行的 `voxel-launcher-native.exe`，否则链接阶段可能 `LNK1104`。
+- 构建前先退出正在运行的旧版启动器（`voxel-<版本>-windows-<架构>.exe`），否则覆盖同名产物时链接阶段可能 `LNK1104`。
 - 脚本默认使用 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\...\14.44.35207` 工具链；其他安装位置请用 CMake 或调整脚本内 `MSVC / WINSDK` 路径。
 - 原生界面源码清单同时维护在 `build-native.cmd` 与 `CMakeLists.txt`；**新增 .cpp 必须两处同步**。
 
 ### 通用 CMake
 
 ```bash
-# 仅核心 / CLI（无需 GUI 依赖，适合 CI 或 Linux/macOS/Termux）
+# 仅核心 / CLI（无需 GUI 依赖，适合 CI 或 Linux/macOS）
 cmake -B build-cli -DVOXEL_GUI=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-cli --target voxel-cli voxel-selftest
 
@@ -194,7 +199,7 @@ cmake --build build/cmake --config Release --target voxel-launcher-native voxel-
 也可使用封装脚本：`build-cli.cmd`、`build-cli.sh`、`build-selftest.cmd`、`build-linux-gtk.sh`。
 
 - Linux 桌面：`cmake -S . -B build/linux-gtk -DVOXEL_GUI=ON && cmake --build build/linux-gtk --target voxel-launcher`。
-- 排查 Linux GTK 宿主：`VOXEL_GTK_TRACE=1 ./build/linux-gtk/voxel-launcher` 把启动阶段与页面 ↔ 宿主 JSON 摘要写 stderr。
+- 排查 Linux GTK 宿主：`VOXEL_GTK_TRACE=1 ./build/linux-gtk/voxel-2.6.1-linux-x64` 把启动阶段与页面 ↔ 宿主 JSON 摘要写 stderr。
 
 ---
 
@@ -220,7 +225,7 @@ cmake --build build/cmake --config Release --target voxel-launcher-native voxel-
 ### 诊断模式
 
 ```bat
-voxel-launcher-native.exe --debug
+voxel-2.6.1-windows-x64.exe --debug
 :: 或 -D / 设置环境变量 VOXEL_DEBUG=1
 ```
 
@@ -332,7 +337,7 @@ VOXEL\
 
 ## 设计约定与已知限制
 
-- **平台范围**：Windows x64/x86 为 Direct2D 原生桌面版；Linux x64 为 GTK3 + WebKit2GTK 桌面版（已实测构建/启动）；macOS 与 Android Termux 目前只有 CLI，暂不提供 macOS 桌面 GUI。
+- **平台范围**：Windows x64/x86/arm64 为 Direct2D 原生桌面版；Linux x64/arm64 为 GTK3 + WebKit2GTK 桌面版；macOS 目前只有 CLI，暂不提供 macOS 桌面 GUI。
 - **桌面 UI 两套实现**：Windows 原生外观迭代（像素壁纸、液态玻璃、H-1a）不会自动进入 Linux 复用的旧 Web 前端；两端共享的是核心命令与数据格式。Linux 依赖需由发行版提供 GTK3/WebKitGTK 运行库，deb/AppImage 等打包尚未配置。
 - **H-1a 已上线、H-1b 未开始**：真模糊已实现并有回归；折射的三种样式与折射范围仍是规划。老显卡（如 GTX 750 Ti）没有实机验证，目前只有统一失败回退，不会自动做 GPU 能力分档。
 - **CPU 模糊成本**：走低分辨率软件离屏 + CPU 滤波，不是 D2D GPU Effect；对 2D 小窗设计足够，但超大窗口/低端机建议开启性能模式。实际帧耗时随机器、壁纸动画与 DPI 变化，请以 F12 叠层为准。

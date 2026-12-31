@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(voxel_launcher LANGUAGES CXX)
 
+# 发布可执行文件命名规则：voxel-<版本>-<操作系统>-<架构>（Windows 附 .exe）。版本变化时同步这里与构建脚本。
+set(VOXEL_APP_VERSION "2.6.1" CACHE STRING "Launcher release version used in executable filename")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -52,7 +55,7 @@ if(WIN32)
     target_link_libraries(voxel-core PUBLIC
         winhttp bcrypt crypt32 shell32 shlwapi ole32 advapi32 user32)
 else()
-    # Termux / 非标准前缀下 CMake 自带的 FindCURL 经常找不到（既没有 cmake config，
+    # 非标准前缀下 CMake 自带的 FindCURL 经常找不到（既没有 cmake config，
     # 头和库也不在 /usr），退回 pkg-config；两条路都不通才报错。
     find_package(CURL QUIET)
     if(NOT CURL_FOUND)
@@ -117,6 +120,36 @@ target_link_libraries(voxel-cli PRIVATE voxel-core)
 if(MSVC)
     target_compile_options(voxel-cli PRIVATE /utf-8 /EHsc)
 endif()
+# CLI 发行文件名同样带版本/系统/架构，避免与桌面版重名：voxel-cli-<版本>-<os>-<arch>[.exe]
+if(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" OR CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")
+        set(_voxel_cli_arch "arm64")
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(_voxel_cli_arch "x64")
+    else()
+        set(_voxel_cli_arch "x86")
+    endif()
+    set(_voxel_cli_os "windows")
+elseif(APPLE)
+    if(CMAKE_OSX_ARCHITECTURES MATCHES "arm64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(_voxel_cli_arch "arm64")
+    else()
+        set(_voxel_cli_arch "x64")
+    endif()
+    set(_voxel_cli_os "macos")
+else()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        set(_voxel_cli_arch "arm64")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(armv7l|armv6l|arm)$")
+        set(_voxel_cli_arch "arm")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86)$")
+        set(_voxel_cli_arch "x86")
+    else()
+        set(_voxel_cli_arch "x64")
+    endif()
+    set(_voxel_cli_os "linux")
+endif()
+set_target_properties(voxel-cli PROPERTIES OUTPUT_NAME "voxel-cli-${VOXEL_APP_VERSION}-${_voxel_cli_os}-${_voxel_cli_arch}")
 
 # ---------------------------------------------------------------- GUI
 if(VOXEL_GUI AND WIN32)
@@ -133,6 +166,14 @@ if(VOXEL_GUI AND WIN32)
         app/native/shell_ui2.cpp
         resources.rc
     )
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" OR CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")
+        set(_voxel_win_arch "arm64")
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(_voxel_win_arch "x64")
+    else()
+        set(_voxel_win_arch "x86")
+    endif()
+    set_target_properties(voxel-launcher-native PROPERTIES OUTPUT_NAME "voxel-${VOXEL_APP_VERSION}-windows-${_voxel_win_arch}")
     target_include_directories(voxel-launcher-native PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -182,6 +223,16 @@ elseif(VOXEL_GUI AND UNIX AND NOT APPLE)
         app/commands.cpp
         ${ASSETS_CPP}
     )
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        set(_voxel_linux_arch "arm64")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(armv7l|armv6l|arm)$")
+        set(_voxel_linux_arch "arm")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86)$")
+        set(_voxel_linux_arch "x86")
+    else()
+        set(_voxel_linux_arch "x64")
+    endif()
+    set_target_properties(voxel-launcher PROPERTIES OUTPUT_NAME "voxel-${VOXEL_APP_VERSION}-linux-${_voxel_linux_arch}")
     target_include_directories(voxel-launcher PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/legacy/webview

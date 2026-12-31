@@ -259,8 +259,9 @@ ArtifactRef GuessArtifact(const std::string& name) {
     return artifact;
 }
 
-// aarch64 要把 natives 换成 natives-linux-arm64，但只有 LWJGL 3.3.0 起才发布这份原生库。
-// 更早的（1.18.x 及以前是 3.2.x，再早是 LWJGL 2）在 arm64 上没有可用实现，只能明确报出来。
+// aarch64 要把 natives 换成 *-arm64（natives-linux-arm64 / natives-windows-arm64），
+// 但只有 LWJGL 3.3.0 起才发布这份原生库。更早的（1.18.x 及以前是 3.2.x，再早是 LWJGL 2）
+// 在 arm64 上没有可用实现，只能明确报出来。
 bool LwjglProvidesArm64(const std::string& name) {
     if (name.rfind("org.lwjgl:", 0) != 0) return false;
     std::vector<std::string> parts;
@@ -313,8 +314,12 @@ class PlanBuilder {
         item.type = type;
         item.checkHash = checkHash;
 
-        if (fs::Exists(dest)) {
-            const bool sizeOk = size == 0 || fs::FileSize(dest) == size;
+        // 每个启动都要检查几千个资源对象：用一次 FileSize 同时判断是否存在与尺寸，
+        // 避免 Exists + FileSize 两次磁盘元数据往返（机械盘/杀软扫描下差距很明显）。
+        const uint64_t actualSize = fs::FileSize(dest);
+        const bool exists = actualSize > 0 || (size == 0 && fs::Exists(dest));
+        if (exists) {
+            const bool sizeOk = size == 0 || actualSize == size;
             bool hashOk = true;
             if (checkHash && !sha1.empty() && sizeOk) {
                 hashOk = HashMatchesCached(dest, sha1);
@@ -614,19 +619,15 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
 #else
     std::string nativeKey = "linux";
 #endif
-    // aarch64（安卓 Termux / proot 里的 Debian、树莓派等）不能装 x64 的 natives，
+    // aarch64（Windows ARM64 / Linux ARM64、树莓派等）不能装 x64 的 natives，
     // 否则启动就是 UnsatisfiedLinkError: no lwjgl in java.library.path。
-    // Mojang 清单里只有 natives-linux，所以要改成 natives-linux-arm64 并自己去 maven 找。
-#if defined(_WIN32) || defined(__APPLE__)
-    const bool linuxArm64 = false;
+    // Mojang 清单里只有 x64 分类器，所以要改成 natives-linux-arm64 / natives-windows-arm64
+    // 并自己按 maven 坐标去仓库找。macOS 桌面版暂不提供，不参与该分支。
+#if defined(__APPLE__)
+    const bool nativeArm64 = false;
 #else
-    const bool linuxArm64 = platform::kHostArm64;
+    const bool nativeArm64 = platform::kHostArm64;
 #endif
-    if (platform::IsTermux()) {
-        plan.notes.push_back(
-            L"Termux 使用 bionic libc，加载不了 glibc 版 LWJGL；"
-            L"要在安卓上启动游戏请转到 proot-distro 的 Debian 里运行本程序");
-    }
     if (version.manifest.contains("libraries") && version.manifest["libraries"].is_array()) {
         for (const auto& library : version.manifest["libraries"]) {
             if (!library.is_object()) continue;
@@ -656,7 +657,7 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
                 const std::string archToken = "${arch}";
                 const size_t pos = key.find(archToken);
                 if (pos != std::string::npos) {
-                    if (linuxArm64) {
+                    if (nativeArm64) {
                         // 带 ${arch} 的都是 LWJGL 2（1.12.2 及更早），从来没发布过 arm64 构建
                         plan.notes.push_back(L"该版本的 natives 只有 x86 构建，aarch64 上无法启动：" +
                                              Utf8ToWide(name));
@@ -665,8 +666,8 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
                         key.replace(pos, archToken.size(), "64");
                     }
                 }
-                // aarch64：natives-linux → natives-linux-arm64
-                if (linuxArm64 && !key.empty()) {
+                // aarch64：natives-linux / natives-windows → 追加 -arm64
+                if (nativeArm64 && !key.empty()) {
                     if (LwjglProvidesArm64(name)) {
                         key += "-arm64";
                     } else {
@@ -684,9 +685,9 @@ VersionPlan BuildPlan(const ResolvedVersion& version, const nlohmann::json& sett
                     native = ReadArtifact(downloads["classifiers"][key]);
                 }
                 // 清单里没有 arm64 分类器（Mojang 只发 x64 的），按 maven 坐标自己补下载地址。
-                // LWJGL 从 3.3.0 起才发布 natives-linux-arm64，更老的版本会下载失败，
+                // LWJGL 从 3.3.0 起才发布 natives-*-arm64，更老的版本会下载失败，
                 // 报错里能看到缺的是哪个包，不会静默跳过。
-                if (!native.valid && linuxArm64 && !key.empty()) {
+                if (!native.valid && nativeArm64 && !key.empty()) {
                     native = GuessArtifact(name + ":" + key);
                     if (native.valid) {
                         native.url = "https://repo1.maven.org/maven2/" + native.path;

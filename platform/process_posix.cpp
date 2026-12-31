@@ -23,7 +23,7 @@ namespace {
 
 int FdOf(void* output) { return static_cast<int>(reinterpret_cast<std::intptr_t>(output)); }
 
-// posix_spawn 只有在支持的平台上才带 addchdir_np；bionic（Termux）、musl 与老 glibc 都没有，
+// posix_spawn 只有在支持的平台上才带 addchdir_np；musl 与老 glibc 都没有，
 // 这时 fork 一份自己 chdir 再 exec。子进程里只调用 async-signal-safe 的函数。
 bool SpawnForked(const std::string& exe, char* const* argv, const std::string& cwd, int stdoutFd,
                  pid_t* pidOut) {
@@ -81,7 +81,7 @@ bool SpawnCaptured(const std::wstring& exe, const std::vector<std::wstring>& arg
 
     pid_t pid = 0;
 
-    // 工作目录没法交给 posix_spawn 时走 fork：安卓 / Termux 会落到这条路径上，
+    // 工作目录没法交给 posix_spawn 时走 fork：musl / 老 glibc 会落到这条路径上，
     // 少了 chdir，java 的工作目录会停在启动器自己的目录，相对路径的资源和存档全找错。
     if (!cwdText.empty() && !kHaveAddChdir) {
         posix_spawn_file_actions_destroy(&actions);

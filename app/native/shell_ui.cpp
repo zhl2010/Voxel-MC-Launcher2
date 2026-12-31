@@ -865,7 +865,7 @@ void Shell::DrawSidebarTasks(nui::Rect area) {
         gfx_.Fill(row, theme_.panelSoft);
         gfx_.Frame(row, task.failed ? theme_.danger : theme_.sideLine);
         const float rightPad = row.Right() - 5;
-        gfx_.Text8(task.name, nui::Rect{row.x + 7, row.y + 5, row.w - 54, 17}, theme_.text, 9.5f, 0, true);
+        gfx_.Text8(task.name, nui::Rect{row.x + 7, row.y + 5, row.w - 68, 17}, theme_.text, 9.5f, 0, true);
         gfx_.Text8(task.detail.empty() ? "处理中…" : task.detail,
                    nui::Rect{row.x + 7, row.y + 23, row.w - 14, 14}, task.failed ? theme_.danger : theme_.muted, 8.0f);
         const std::string speed = task.finished ? std::string() : FormatSpeed(task.speed);
@@ -879,8 +879,8 @@ void Shell::DrawSidebarTasks(nui::Rect area) {
         if (pct > 0.0f) {
             gfx_.Fill(nui::Rect{bar.x, bar.y, bar.w * pct, bar.h}, task.failed ? theme_.danger : (task.finished ? theme_.textSoft : theme_.accent));
         }
-        nui::Rect action{row.Right() - 44, row.y + 5, 37, 20};
-        if (ui_.GhostButton("sidebar-task-action-" + task.taskId, action, task.finished ? "移除" : "取消")) {
+        nui::Rect action{row.Right() - 54, row.y + 5, 47, 20};
+        if (ui_.GhostButton("sidebar-task-action-" + task.taskId, action, task.finished ? "移除" : "取消", false, nui::Icon::None, 8.5f)) {
             if (task.finished) dismissIndex = static_cast<int>(rev);
             else actionIndex = static_cast<int>(rev);
         }
@@ -921,7 +921,24 @@ void Shell::PageHome(nui::Rect area) {
     if (row && row->loader != "vanilla" && !row->loaderVersion.empty()) {
         loaderLabel += " " + row->loaderVersion;
     }
-    const bool running = !sessions_.empty();
+    // 多开规则：不同实例可以同时运行；同一个实例在运行/启动/取消中时按钮只管理这一个会话。
+    const std::string currentId = CurrentVersionId();
+    const SessionRow* currentSession = nullptr;
+    int runningCount = 0;
+    int startingCount = 0;
+    for (const auto& session : sessions_) {
+        if (session.status == "idle") continue;
+        if (session.status == "running") ++runningCount;
+        else ++startingCount;
+        if (!currentSession && !currentId.empty() && session.id == currentId) {
+            currentSession = &session;
+        }
+    }
+    const bool currentRunning = currentSession && currentSession->status == "running";
+    const bool currentCancelling = currentSession && currentSession->status == "cancelling";
+    const bool currentPending = (launchPending_ && launchVersion_ == currentId) ||
+                                (currentSession && (currentSession->status == "launching" ||
+                                                    currentSession->status == "cancelling"));
     const bool online = account_.is_object() && account_.contains("type") &&
                         JStr(account_, "type") != "crack";
     // 内存与 Java 信息仍供下方「运行环境」卡使用（启动面板里的三行展示已移除）。
@@ -939,10 +956,12 @@ void Shell::PageHome(nui::Rect area) {
     gfx_.HLine(topline.x, topline.Right(), topline.Bottom() - 1, theme_.line);
     gfx_.Text8("启动面板", nui::Rect{topline.x + 20, topline.y, 200, topline.h}, theme_.textSoft,
                10.5f);
-    const std::string stateLabel = running ? "运行中" : (launchPending_ ? "启动中" : "待命");
+    const std::string stateLabel =
+        runningCount > 0 ? (runningCount > 1 ? "运行中 ×" + std::to_string(runningCount) : "运行中")
+                         : ((startingCount > 0 || launchPending_) ? "启动中" : "待命");
     const float stateW = gfx_.Measure8(stateLabel, 9.0f, false, true);
     ui_.Dot(topline.Right() - 20 - stateW - 11, topline.y + topline.h / 2, 3.0f,
-            running ? theme_.accent : theme_.muted2);
+            (runningCount > 0 || startingCount > 0 || launchPending_) ? theme_.accent : theme_.muted2);
     gfx_.Text8(stateLabel, nui::Rect{topline.Right() - 20 - stateW - 1, topline.y, stateW + 1,
                                      topline.h},
                theme_.muted2, 9.0f, 2, false, false, true);
@@ -998,9 +1017,13 @@ void Shell::PageHome(nui::Rect area) {
     gfx_.Frame(launchBox, launchBg);
     nui::Rect playBox{launchBox.x + 14, launchBox.y + 14, 38, 38};
     gfx_.Frame(playBox, nui::Color{launchFg.r, launchFg.g, launchFg.b, 0.55f});
-    nui::DrawIcon(gfx_, running ? nui::Icon::Close : nui::Icon::Play, playBox.Deflate(11), launchFg,
-                  1.6f);
-    gfx_.Text8(running ? "取消启动" : "开始游戏",
+    const bool activeForCurrent = currentRunning || currentPending;
+    nui::DrawIcon(gfx_, activeForCurrent ? nui::Icon::Close : nui::Icon::Play,
+                  playBox.Deflate(11), launchFg, 1.6f);
+    gfx_.Text8(currentCancelling ? "正在取消…"
+               : currentRunning ? "关闭游戏"
+               : currentPending ? "取消启动"
+                                : "开始游戏",
                nui::Rect{playBox.Right() + 14, launchBox.y + 12, 260, 26}, launchFg, 15.0f, 0, true);
     gfx_.Text8(title + " · " + loaderLabel,
                nui::Rect{playBox.Right() + 14, launchBox.y + 38, 320, 16}, launchSoft, 9.0f, 0,
@@ -1009,17 +1032,39 @@ void Shell::PageHome(nui::Rect area) {
     gfx_.Frame(keyBox, nui::Color{launchFg.r, launchFg.g, launchFg.b, 0.28f});
     gfx_.Text(L"↵", keyBox, launchSoft, 11.0f, 1);
     if (ui_.ClickArea("home-launch", launchBtn)) {
-        if (running) {
-            api_->Call("game_cancel", Json::object(), [this](bool, const Json&, const std::string&) {
-                RefreshGameState();
-            });
+        if (activeForCurrent) {
+            if (currentSession && currentSession->sessionId > 0) {
+                const long long sid = currentSession->sessionId;
+                api_->Call("game_close", Json{{"sessionId", sid}},
+                           [this](bool, const Json&, const std::string&) {
+                    RefreshGameState();
+                });
+            } else {
+                api_->Call("game_cancel", Json::object(), [this](bool, const Json&, const std::string&) {
+                    RefreshGameState();
+                });
+            }
         } else {
             Launch();
         }
     }
-    if (!launchPhase_.empty()) {
-        gfx_.Text8(launchPhase_, nui::Rect{main.x, launchBtn.Bottom() + 6, main.w, 16}, theme_.muted,
-                   9.0f, 1);
+    if (currentPending) {
+        // 启动进度条：把文件检查/下载进度与阶段事件合并为 0..100%，文本与百分比并行显示。
+        const float target = static_cast<float>(std::clamp(launchProgress_, 0.0, 1.0));
+        const float shown = std::clamp(ui_.Animate("home-launch-progress", target, 14.0f), 0.0f, 1.0f);
+        const nui::Rect phaseRect{main.x, launchBox.Bottom() + 1, main.w - 46, 14};
+        if (!launchPhase_.empty() && launchVersion_ == currentId) {
+            gfx_.Text8(launchPhase_, phaseRect, theme_.muted, 8.5f, 0, false, true);
+        }
+        gfx_.Text8(std::to_string(static_cast<int>(shown * 100.0f + 0.5f)) + "%",
+                   nui::Rect{main.x + main.w - 44, launchBox.Bottom() + 1, 44, 14}, theme_.textSoft,
+                   8.5f, 2, false, false, true);
+        const nui::Rect track{main.x, launchBox.Bottom() + 19, main.w, 4};
+        gfx_.Fill(track, theme_.line);
+        if (shown > 0.0f) {
+            gfx_.Fill(nui::Rect{track.x, track.y, std::max(2.0f, track.w * shown), track.h},
+                      launchPending_ ? theme_.accent : theme_.textSoft);
+        }
     }
 
     // 右列：当前版本 + 切换版本
@@ -1244,9 +1289,17 @@ void Shell::PageHome(nui::Rect area) {
             drawUsage("gpu", "GPU 占用", gpuPercent_, gpuHistory_, gpuName_, sectionTop + kTitleRowH + kTitleGap + chartH + kBetween);
         }
 
-        // 最新正式版
-        ui_.Card(right);
-        nui::Rect rh{right.x + 18, right.y + 14, right.w - 36, 34};
+        // 右列上下拆成两张卡：上方最新正式版，下方正在运行的实例
+        const float rightGap = 12.0f;
+        // 上半只保留一个最新正式版，高度收紧；其余空间全部让给运行中的实例列表。
+        const float rightTopH = std::min(104.0f, std::max(88.0f, right.h - rightGap - 90.0f));
+        nui::Rect latestCard{right.x, right.y, right.w, rightTopH};
+        nui::Rect runningCard{right.x, right.y + rightTopH + rightGap, right.w,
+                              right.h - rightTopH - rightGap};
+
+        // 上半：最新正式版
+        ui_.Card(latestCard);
+        nui::Rect rh{latestCard.x + 18, latestCard.y + 14, latestCard.w - 36, 34};
         nui::Rect latestIcon{rh.x, rh.y, 32, 32};
         gfx_.Frame(latestIcon, theme_.lineStrong);
         nui::DrawIcon(gfx_, nui::Icon::Layers, latestIcon.Deflate(8), theme_.textSoft, 1.5f);
@@ -1254,18 +1307,18 @@ void Shell::PageHome(nui::Rect area) {
                   13.0f, 0, true);
         gfx_.Text8("来自 MOJANG 版本清单", nui::Rect{latestIcon.Right() + 12, rh.y + 19, 220, 13},
                    theme_.muted2, 8.0f, 0, false, false, true);
-        nui::Rect allBtn{right.Right() - 62, rh.y + 6, 44, 20};
+        nui::Rect allBtn{latestCard.Right() - 62, rh.y + 6, 44, 20};
         if (ui_.TextButton("home-all-versions", allBtn, "全部 ›")) {
             page_ = Page::Versions;
             RefreshVersions(false);
         }
 
-        float ly = rh.Bottom() + 16;
+        float ly = rh.Bottom() + 6;
         int shown = 0;
         for (const auto& v : versions_) {
-            if (shown >= 4 || ly + 34 > right.Bottom() - 8) break;
+            if (shown >= 1 || ly + 34 > latestCard.Bottom() - 6) break;
             if (v.type != "release" || v.local) continue;
-            nui::Rect lineRow{right.x + 18, ly, right.w - 36, 34};
+            nui::Rect lineRow{latestCard.x + 18, ly, latestCard.w - 36, 34};
             gfx_.HLine(lineRow.x, lineRow.Right(), lineRow.y, theme_.line);
             gfx_.Fill(nui::Rect{lineRow.x + 2, lineRow.y + 15, 5, 5}, theme_.muted2);
             gfx_.Text8(v.id, nui::Rect{lineRow.x + 16, lineRow.y + 8, lineRow.w - 80, 18},
@@ -1276,8 +1329,68 @@ void Shell::PageHome(nui::Rect area) {
             ++shown;
         }
         if (shown == 0) {
-            gfx_.Text8("正在同步版本清单…", nui::Rect{right.x + 18, rh.Bottom() + 22, 240, 16},
+            gfx_.Text8("正在同步版本清单…", nui::Rect{latestCard.x + 18, rh.Bottom() + 22, 240, 16},
                        theme_.muted, 10.0f);
+        }
+
+        // 下半：正在运行的实例（来自实时会话状态；不同实例可同时运行，同实例后端保证唯一）
+        ui_.Card(runningCard);
+        nui::Rect rh2{runningCard.x + 18, runningCard.y + 14, runningCard.w - 36, 34};
+        nui::Rect runIcon{rh2.x, rh2.y, 32, 32};
+        gfx_.Frame(runIcon, theme_.lineStrong);
+        nui::DrawIcon(gfx_, nui::Icon::Play, runIcon.Deflate(9), theme_.textSoft, 1.5f);
+        int activeSessions = 0;
+        for (const auto& session : sessions_) {
+            if (session.status != "idle") ++activeSessions;
+        }
+        gfx_.Text(L"正在运行的实例", nui::Rect{runIcon.Right() + 12, rh2.y, 200, 18}, theme_.text,
+                  13.0f, 0, true);
+        if (activeSessions > 0) {
+            gfx_.Text8(std::to_string(activeSessions) + " 个运行中",
+                       nui::Rect{rh2.Right() - 96, rh2.y, 96, 18}, theme_.accent, 8.5f, 2, false,
+                       false, true);
+        }
+        float ry = rh2.Bottom() + 8;
+        int shownRunning = 0;
+        long long closeSessionId = -1;
+        constexpr float kRunRowH = 38.0f;
+        for (const auto& session : sessions_) {
+            if (session.status == "idle") continue;
+            if (ry + kRunRowH > runningCard.Bottom() - 8) break;
+            nui::Rect lineRow{runningCard.x + 18, ry, runningCard.w - 36, kRunRowH};
+            gfx_.HLine(lineRow.x, lineRow.Right(), lineRow.y, theme_.line);
+            const bool live = session.status == "running";
+            const bool cancelling = session.status == "cancelling";
+            ui_.Dot(lineRow.x + 5, lineRow.y + 19, 3.0f, live ? theme_.accent : theme_.muted2);
+            const std::string displayName = session.name.empty() ? session.id : session.name;
+            const float statusRight = lineRow.Right() - 62.0f;
+            gfx_.Text8(displayName,
+                       nui::Rect{lineRow.x + 16, lineRow.y + 9, statusRight - lineRow.x - 16 - 70, 20},
+                       theme_.text, 10.5f, 0, true);
+            const std::string statusText =
+                live ? "运行中" : cancelling ? "正在取消" : "启动中";
+            gfx_.Text8(statusText, nui::Rect{statusRight - 66, lineRow.y + 9, 66, 20},
+                       live ? theme_.accent : (cancelling ? theme_.danger : theme_.muted), 8.5f, 2,
+                       false, false, true);
+            const std::string closeId = "home-instance-close-" + std::to_string(session.sessionId);
+            nui::Rect closeBtn{lineRow.Right() - 58, lineRow.y + 7, 58, 24};
+            const bool closeDisabled = cancelling || session.sessionId <= 0;
+            if (ui_.GhostButton(closeId, closeBtn, cancelling ? "取消中" : (live ? "关闭" : "取消"),
+                                closeDisabled, nui::Icon::None, 8.5f)) {
+                closeSessionId = session.sessionId;
+            }
+            ry += kRunRowH;
+            ++shownRunning;
+        }
+        if (shownRunning == 0) {
+            gfx_.Text8("当前没有正在运行的实例",
+                       nui::Rect{runningCard.x + 18, rh2.Bottom() + 18, runningCard.w - 36, 16},
+                       theme_.muted, 9.5f);
+        }
+        if (closeSessionId > 0) {
+            const long long sid = closeSessionId;
+            api_->Call("game_close", Json{{"sessionId", sid}},
+                       [this](bool, const Json&, const std::string&) { RefreshGameState(); });
         }
     }
 }

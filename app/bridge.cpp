@@ -188,7 +188,7 @@ void Bridge::Dispatch(const nlohmann::json& message) {
 void Bridge::Shutdown() {
     // 关窗口时不能再无限期等后台线程：先停止接收新任务，给协作式取消一点收尾时间，
     // 仍未退出的线程（卡在网络 I/O 等）分离后由主进程 ExitProcess 统一结束，
-    // 避免任务管理器里长期残留 voxel-launcher-native.exe。
+    // 避免任务管理器里长期残留 voxel-<版本>-windows-<架构>.exe。
     alive_ = false;
     struct Slot {
         std::thread thread;

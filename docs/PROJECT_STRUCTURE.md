@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | **Windows 原生桌面版** | `main_native.cpp` + `app/native/*` + `resources.rc` | Win32 无边框窗口 + Direct2D / DirectWrite / WIC 自绘 | Windows x64/x86 |
 | **Linux 桌面版（GTK3）** | `legacy/webview/app/linux/main_linux.cpp` + 共享内嵌前端 | GTK3 + WebKit2GTK 4.1/4.0；`gtk_main` 主循环 | Linux（Debian 12 x64 已实构建/启动验证） |
-| **命令行版** | `cli/main.cpp` | 自写终端 UI / 纯参数模式 | Windows、Linux、macOS、Termux |
+| **命令行版** | `cli/main.cpp` | 自写终端 UI / 纯参数模式 | Windows、Linux、macOS |
 | **核心自检** | `tools/selftest.cpp` | 无界面 | 跨平台 |
 | 旧 Windows WebView GUI（存档） | `legacy/webview/main.cpp`、`app/webview.*`、`app/bridge_win.*` | WebView2 + 旧 HTML/CSS/JS | 仅存档，不参与任何当前构建 |
 
@@ -120,7 +120,7 @@ Win32 消息 → main_native.cpp UiProc（尺寸/DPI/鼠标/键盘/IME/绘制/�
 
 ## 5. 跨平台现状
 
-- `voxel-core` 在 Windows 用 WinHTTP/bcrypt/Win32 进程，在 Linux/macOS/Termux 用 libcurl/OpenSSL/POSIX；CLI 已有 Linux/macOS/Windows CI（`.github/workflows/cli.yml`）。
+- `voxel-core` 在 Windows 用 WinHTTP/bcrypt/Win32 进程，在 Linux/macOS 用 libcurl/OpenSSL/POSIX；CLI 已有 Linux/macOS/Windows CI（`.github/workflows/cli.yml`）。
 - **Windows UI** 仍完全依赖 Win32/Direct2D/DirectWrite/WIC；Linux GTK3 是另一套宿主，不是把 Direct2D 代码移植过去，而是共用 `app/bridge.cpp`、`app/commands.cpp` 与内嵌 Web 前端。
 - **Linux GTK3 宿主**（已修到可用）：`main_linux.cpp` 用 `gtk_init + gtk_main` 避免 GtkApplication 在无会话桌面环境卡在 D-Bus 注册；`window_gtk*` 无边框窗口/最小尺寸/移动拖拽；`webview_webkit*` 注册 `voxel://` 安全协议与内嵌资源、外链用默认浏览器；`bridge_gtk*` 修正 WebKitGTK 2.50 的 `WebKitJavascriptResult*` ABI 与 `jsc_value_to_json` 对象序列化，先连信号再注册处理器；`dialogs_gtk.cpp` 走 `voxel::detail::SetFilePickerHook`。`VOXEL_GTK_TRACE=1` 可看启动/桥摘要。
 - **macOS 范围**：桌面 GUI 暂不提供；先前试验性 Cocoa/WKWebView 宿主未经验证，已从当前主线移除（需要时可在提交 52e8a9a 历史中找回）。macOS 仅通过 `voxel-cli` 使用跨平台核心。
@@ -129,7 +129,7 @@ Win32 消息 → main_native.cpp UiProc（尺寸/DPI/鼠标/键盘/IME/绘制/�
 ## 6. 构建与验证要点
 
 - Windows 原生：`build-native.cmd [x64|x86|debug]`；源码清单在脚本中显式列出，新增 .cpp 需同步加入脚本和 CMake。
-- Linux GTK3：`./build-linux-gtk.sh`（等价 `cmake -B build/linux-gtk -DVOXEL_GUI=ON && cmake --build build/linux-gtk --target voxel-launcher`）；依赖 `libgtk-3-dev libwebkit2gtk-4.1-dev`（或 4.0）及 libcurl/OpenSSL 开发包。无头验证可 `xvfb-run -a ./build/linux-gtk/voxel-launcher`，配合 `VOXEL_GTK_TRACE=1` 与 `import -window root shot.png` 抓图。
+- Linux GTK3：`./build-linux-gtk.sh`（等价 `cmake -B build/linux-gtk -DVOXEL_GUI=ON && cmake --build build/linux-gtk --target voxel-launcher`）；依赖 `libgtk-3-dev libwebkit2gtk-4.1-dev`（或 4.0）及 libcurl/OpenSSL 开发包。无头验证可 `xvfb-run -a ./build/linux-gtk/voxel-2.6.1-linux-x64`，配合 `VOXEL_GTK_TRACE=1` 与 `import -window root shot.png` 抓图。
 - macOS：CMake 的 APPLE 分支只构建 `voxel-core`、`voxel-selftest`、`voxel-cli`，不创建桌面 GUI 目标。
 - 自检：`build-selftest.cmd` / `voxel-selftest`。
 - CLI：`build-cli.cmd` 或 `bash build-cli.sh`；也可 `cmake -DVOXEL_GUI=OFF`。
