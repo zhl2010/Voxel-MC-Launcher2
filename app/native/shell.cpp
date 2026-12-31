@@ -1307,15 +1307,23 @@ std::string Shell::CurrentLoader() const {
 }
 
 std::string Shell::ContentGameVersion() const {
-    return contentGameVersion_.empty() ? CurrentGameVersion() : contentGameVersion_;
+    // "*" = 不限游戏版本；目标实例选「不限」且未单独指定游戏版本时同样不限制版本。
+    if (contentGameVersion_ == "*") return std::string();
+    if (!contentGameVersion_.empty()) return contentGameVersion_;
+    if (contentTarget_ == "*") return std::string();
+    return CurrentGameVersion();
 }
 
 std::string Shell::ContentLoader() const {
+    // "*" = 不限加载器；空值仍然表示跟随当前实例。
+    if (contentLoader_ == "*") return std::string();
     return contentLoader_.empty() ? CurrentLoader() : contentLoader_;
 }
 
 std::string Shell::ContentTarget() const {
-    return contentTarget_.empty() ? CurrentVersionId() : contentTarget_;
+    // 「不限」用于浏览筛选；真正安装必须落到一个实例，此时回退到当前正在使用的实例。
+    if (contentTarget_.empty() || contentTarget_ == "*") return CurrentVersionId();
+    return contentTarget_;
 }
 
 std::string Shell::DisplayNameOf(const VersionRow& row) const {

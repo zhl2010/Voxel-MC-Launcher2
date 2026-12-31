@@ -83,8 +83,10 @@ void Shell::PageContent(nui::Rect area) {
     // 内容类型标签已移到顶部统一标签栏；这里只显示目标实例
     const std::string target = ContentTarget();
     nui::Rect targetRow = area.CutTop(20);
-    gfx_.Text8("目标实例：" + (target.empty() ? std::string("未选择") : target),
-               nui::Rect{targetRow.Right() - 320, targetRow.y, 320, 20}, theme_.muted, 9.5f, 2);
+    const std::string targetHint = contentTarget_ == "*"
+        ? std::string("目标实例：不限（仅用于浏览筛选；安装时使用当前实例）")
+        : "目标实例：" + (target.empty() ? std::string("未选择") : target);
+    gfx_.Text8(targetHint, nui::Rect{targetRow.Right() - 430, targetRow.y, 430, 20}, theme_.muted, 9.5f, 2);
     area.y += 6;
     area.h -= 6;
 
@@ -100,30 +102,41 @@ void Shell::PageContent(nui::Rect area) {
     nui::Rect fields = area.CutTop(52);
     std::vector<std::string> options[3];
     options[0].push_back("");
+    options[0].push_back("*");  // 不限游戏版本
     for (const auto& item : versions_) {
         if (item.local || item.type != "release") continue;
         if (std::find(options[0].begin() + 1, options[0].end(), item.id) != options[0].end()) {
             continue;
         }
         options[0].push_back(item.id);
-        if (options[0].size() >= 13) break;
+        if (options[0].size() >= 14) break;
     }
     if (contentTab_ == "shader") {
         options[1] = {std::string(), "iris", "optifine"};
         if (!contentLoader_.empty() && contentLoader_ != "iris" && contentLoader_ != "optifine") contentLoader_.clear();
-    } else if (contentTab_ != "resourcepack") {
-        // 模组只运行在模组加载器上，不再提供「原版」筛选项；空值表示跟随当前实例的加载器。
-        options[1] = {std::string(), "fabric", "quilt", "forge", "neoforge", "liteloader"};
-        if (contentLoader_ == "vanilla") contentLoader_.clear();  // 兼容旧内存状态：原版改为跟随当前
+    } else if (contentTab_ == "mod") {
+        // 模组只运行在模组加载器上，不提供「原版」；空值=跟随当前实例，"*"=不限加载器。
+        options[1].push_back("*");
+        if (CurrentLoader() != "vanilla") options[1].insert(options[1].begin(), std::string());
+        for (const char* key : {"fabric", "quilt", "forge", "neoforge", "liteloader"}) options[1].push_back(key);
+        if (contentLoader_ == "vanilla") contentLoader_ = "*";
+        if (contentLoader_.empty() && CurrentLoader() == "vanilla") contentLoader_ = "*";
     }
     options[2].push_back("");
+    options[2].push_back("*");  // 不限实例版本（只浏览）
     for (const auto& item : versions_) {
         if (item.installed) options[2].push_back(item.id);
+    }
+    // 目标实例选不限且游戏版本仍是跟随模式时，只显示「不限」这一项，避免出现两个同义选项。
+    if (contentTarget_ == "*" && contentGameVersion_.empty()) {
+        options[0].erase(std::remove(options[0].begin(), options[0].end(), std::string()), options[0].end());
     }
 
     auto fieldLabel = [&](int field, const std::string& value) -> std::string {
         if (field == 0) {
-            return value.empty() ? "跟随当前 · " + CurrentGameVersion() : value;
+            if (value == "*") return "不限";
+            if (value.empty()) return contentTarget_ == "*" ? "不限" : "跟随当前 · " + CurrentGameVersion();
+            return value;
         }
         if (field == 1) {
             if (contentTab_ == "shader") {
@@ -132,13 +145,14 @@ void Shell::PageContent(nui::Rect area) {
                 if (value == "optifine") return "OptiFine";
                 return value;
             }
+            if (value == "*") return "不限";
             if (value.empty()) {
-                // 当前实例是原版时没有可跟随的加载器：模组搜索按「全部加载器」处理（不出现原版选项）。
-                if (CurrentLoader() == "vanilla") return "全部加载器";
+                if (CurrentLoader() == "vanilla") return "不限";
                 return "跟随当前 · " + LoaderLabel(CurrentLoader());
             }
             return LoaderLabel(value);
         }
+        if (value == "*") return "不限";
         return value.empty() ? "跟随当前 · " + ContentTarget() : value;
     };
     // 资源包没有加载器筛选：只渲染游戏版本与安装到实例两列
