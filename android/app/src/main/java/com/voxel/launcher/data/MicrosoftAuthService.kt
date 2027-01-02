@@ -17,7 +17,8 @@ class MicrosoftAuthService {
         val interval: Int,
     )
 
-    private val clientId = "00000000402b5328"
+    // 与 Windows 原生版一致：使用已注册 Android/桌面社区回调的 FCL 公共客户端。
+    private val clientId = "d903cc0e-c3b4-4a3c-b347-06c2e6269be0"
     private val scope = "XboxLive.signin offline_access"
     private val deviceCodeUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"
     private val tokenUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
@@ -192,5 +193,44 @@ class MicrosoftAuthService {
             refreshToken = refreshToken,
             expiresAt = System.currentTimeMillis() / 1000L + expiresIn,
         )
+    }
+
+    /** 外置登录（Yggdrasil / LittleSkin 等兼容认证服务器）。密码只发送到用户填写的 HTTPS 认证服务器。 */
+    fun yggdrasilLogin(serverUrl: String, username: String, password: String): AccountProfile {
+        if (username.isBlank() || password.isEmpty()) throw IOException("请填写外置账户的邮箱/用户名和密码")
+        var base = serverUrl.trim().trimEnd('/')
+        if (base.isEmpty()) base = "https://littleskin.cn/api/yggdrasil"
+        if (!base.contains("://")) base = "https://" + base
+        if (!base.contains("/authserver")) {
+            if (!base.contains("/api/yggdrasil")) base += "/api/yggdrasil"
+        }
+        if (base.startsWith("http://")) {
+            val hostPort = base.removePrefix("http://").substringBefore('/')
+            val host = hostPort.substringBefore(':')
+            val local = host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+            if (!local) throw IOException("该认证服务器使用 HTTP，密码会明文传输，已拒绝登录；请改用 https:// 地址")
+        }
+        val body = JSONObject()
+            .put("agent", JSONObject().put("name", "Minecraft").put("version", 1))
+            .put("username", username.trim())
+            .put("password", password)
+            .put("requestUser", false)
+        val resp = postJson(base + "/authserver/authenticate", body)
+        if (resp.status !in 200..299) throw IOException(parseError(resp, "外置登录失败"))
+        val doc = JSONObject(resp.body)
+        val token = doc.optString("accessToken")
+        if (token.isEmpty()) throw IOException("认证服务器未返回 accessToken")
+        val profile = doc.optJSONObject("selectedProfile")
+        var name = profile?.optString("name").orEmpty()
+        val rawId = profile?.optString("id").orEmpty()
+        var uuid = if (rawId.length == 32) {
+            rawId.substring(0, 8) + "-" + rawId.substring(8, 12) + "-" + rawId.substring(12, 16) + "-" +
+                rawId.substring(16, 20) + "-" + rawId.substring(20)
+        } else rawId
+        if (name.isEmpty() || uuid.isEmpty()) {
+            name = username.trim()
+            uuid = java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).toByteArray(Charsets.UTF_8)).toString()
+        }
+        return AccountProfile(name, uuid, "yggdrasil", accessToken = token, server = base)
     }
 }

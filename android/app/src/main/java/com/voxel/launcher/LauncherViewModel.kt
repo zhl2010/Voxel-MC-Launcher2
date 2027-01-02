@@ -1,7 +1,11 @@
 package com.voxel.launcher
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -68,6 +72,10 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     var account by mutableStateOf<AccountProfile?>(null)
     var msLoginPending by mutableStateOf(false)
     var msStatus by mutableStateOf("")
+    var msEmailHint by mutableStateOf(prefs.getString("msEmailHint", "").orEmpty())
+    var yggLoginPending by mutableStateOf(false)
+    var yggError by mutableStateOf<String?>(null)
+    var yggServer by mutableStateOf(prefs.getString("extServer", "https://littleskin.cn/api/yggdrasil").orEmpty())
     var msUserCode by mutableStateOf("")
     var msVerifyUrl by mutableStateOf("")
     var msMessage by mutableStateOf("")
@@ -138,17 +146,19 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         get() = runtimeManager.installedVersions().isNotEmpty()
 
     init {
-        if (prefs.getString("accountType", "offline") == "msa") {
+        val savedType = prefs.getString("accountType", "offline") ?: "offline"
+        if (savedType == "msa" || savedType == "yggdrasil") {
             val name = prefs.getString("accountName", "").orEmpty()
             val uuid = prefs.getString("accountUuid", "").orEmpty()
             if (name.isNotEmpty() && uuid.isNotEmpty()) {
                 account = AccountProfile(
                     username = name,
                     uuid = uuid,
-                    type = "msa",
+                    type = savedType,
                     accessToken = prefs.getString("msAccessToken", "").orEmpty(),
                     refreshToken = prefs.getString("msRefreshToken", "").orEmpty(),
                     expiresAt = prefs.getLong("msExpiresAt", 0),
+                    server = prefs.getString("extServer", "").orEmpty(),
                 )
             }
         } else {
@@ -303,6 +313,37 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    fun loginYggdrasil(server: String, username: String, password: String) {
+        if (yggLoginPending) return
+        yggLoginPending = true
+        yggError = null
+        yggServer = server.trim().ifEmpty { "https://littleskin.cn/api/yggdrasil" }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { microsoftService.yggdrasilLogin(yggServer, username, password) }
+            }
+            result.onSuccess { profile ->
+                yggLoginPending = false
+                account = profile
+                prefs.edit()
+                    .putString("accountType", "yggdrasil")
+                    .putString("accountName", profile.username)
+                    .putString("accountUuid", profile.uuid)
+                    .putString("msAccessToken", profile.accessToken)
+                    .putString("extServer", profile.server)
+                    .remove("msRefreshToken")
+                    .remove("msExpiresAt")
+                    .apply()
+                addLog("INFO", "外置登录成功：" + profile.username + " @ " + profile.server)
+                notice = "外置登录成功：" + profile.username
+            }.onFailure { error ->
+                yggLoginPending = false
+                yggError = error.message ?: "外置登录失败"
+                addLog("ERROR", "外置登录失败：" + yggError)
+            }
+        }
+    }
+
     fun startMicrosoftLogin(emailHint: String) {
         if (msLoginPending) return
         msLoginPending = true
@@ -313,6 +354,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         msStatus = "正在申请 Microsoft 设备码…"
         msCancelRequested = false
         val hint = emailHint.trim()
+        msEmailHint = hint
+        prefs.edit().putString("msEmailHint", hint).apply()
         msJob = viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
@@ -321,7 +364,23 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                         msUserCode = code.userCode
                         msVerifyUrl = code.verificationUri
                         msMessage = code.message
-                        msStatus = "请在浏览器中输入设备码并登录 Microsoft 账户"
+                        runCatching {
+                            val clipboard = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Microsoft device code", code.userCode))
+                        }
+                        msStatus = "设备码已复制到剪贴板，正在打开微软官方登录页…"
+                        // 邮箱已作为 login_hint 提交给微软；设备码就绪后直接打开官方登录页，
+                        // 用户只需确认账号/完成验证，不必手动找网址。
+                        val opened = runCatching {
+                            getApplication<Application>().startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(code.verificationUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            true
+                        }.getOrDefault(false)
+                        if (opened) {
+                            msStatus = if (hint.isNotEmpty()) "已打开微软官方登录页，邮箱 " + hint + " 已作为登录提示提交"
+                            else "已打开微软官方登录页，请完成登录"
+                        }
                     }
                     microsoftService.completeLogin(code,
                         onStatus = { status ->

@@ -46,7 +46,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
                     if (vm.installedRuntimes.isEmpty()) "尚未解压" else "已安装 JRE " + vm.installedRuntimes.joinToString(" / "),
                     if (vm.installedRuntimes.isEmpty()) VoxelColors.Warning else VoxelColors.Accent,
                 )
-                Text("运行时从 APK 内置的 tar.xz 资产解压到应用私有目录，并自动修补 Android 所需的 AWT/JSound 本机库。最新 Minecraft 26.4.1 需要 JRE 25。", color = VoxelColors.Muted, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("运行时从 APK 内置的 tar.xz 资产解压到应用私有目录，并自动修补 Android 所需的 AWT/JSound 本机库。最新 Minecraft 26.4.1 需要 JRE 25，并已接入 SDL3 窗口桥；较旧的 1.21.x 可使用 JRE 21 与 GLFW/GL4ES 路径。两者最终渲染都经 GL4ES/OpenGL ES。", color = VoxelColors.Muted, fontSize = 12.sp, lineHeight = 18.sp)
                 if (vm.runtimeInstallRunning) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(VoxelColors.PanelSoft).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

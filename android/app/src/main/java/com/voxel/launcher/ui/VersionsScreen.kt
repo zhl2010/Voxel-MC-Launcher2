@@ -77,14 +77,35 @@ fun VersionsScreen(vm: LauncherViewModel) {
 @Composable
 private fun VersionDownloadTab(vm: LauncherViewModel) {
     var filter by rememberSaveable { mutableStateOf("release") }
-    val filtered = remember(vm.versions, filter) {
-        when (filter) {
+    var versionQuery by rememberSaveable { mutableStateOf("") }
+    val filtered = remember(vm.versions, filter, versionQuery) {
+        val base = when (filter) {
             "release" -> vm.versions.filter { it.type == "release" }
             "snapshot" -> vm.versions.filter { it.type == "snapshot" }
             else -> vm.versions
         }
+        val q = versionQuery.trim()
+        if (q.isEmpty()) base else base.filter { it.id.contains(q, ignoreCase = true) }
     }
     Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = versionQuery,
+            onValueChange = { versionQuery = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            singleLine = true,
+            placeholder = { Text("搜索版本号，例如 1.21.4（Android GL4ES 推荐 GLFW 版本）", color = VoxelColors.Muted2, fontSize = 12.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = VoxelColors.Muted, modifier = Modifier.size(18.dp)) },
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = VoxelColors.Accent,
+                unfocusedBorderColor = VoxelColors.LineStrong,
+                focusedTextColor = VoxelColors.Text,
+                unfocusedTextColor = VoxelColors.Text,
+                cursorColor = VoxelColors.Accent,
+                focusedContainerColor = VoxelColors.Panel,
+                unfocusedContainerColor = VoxelColors.Panel,
+            ),
+        )
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,

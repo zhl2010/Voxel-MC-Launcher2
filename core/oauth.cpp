@@ -16,7 +16,9 @@ namespace voxel::auth {
 namespace {
 
 // 微软官方的 Xbox Live 公共客户端 ID（Minecraft 启动器生态通用）
-constexpr char kClientId[] = "00000000402b5328";
+// 公共客户端 ID（FCL 所使用的 Microsoft 公共应用，已注册 localhost:29111–29115 回调 URI）。
+// 旧 00000000402b5328 与 Prism 的 c36a9fb6... 均无法通过当前启动器的回调/设备码校验。
+constexpr char kClientId[] = "d903cc0e-c3b4-4a3c-b347-06c2e6269be0";
 constexpr char kScope[] = "XboxLive.signin offline_access";
 
 constexpr wchar_t kDeviceCodeUrl[] =
@@ -202,14 +204,97 @@ DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings, const std::s
         return code;
     }
 
+    code.deviceCode = resp.value("device_code", std::string());
     code.userCode = resp.value("user_code", std::string());
     code.verifyUrl = resp.value("verification_uri", std::string());
     code.message = resp.value("message", std::string());
     code.expiresIn = resp.value("expires_in", 900);
     code.interval = resp.value("interval", 5);
-    code.ok = !code.userCode.empty() && !code.verifyUrl.empty();
+    code.ok = !code.deviceCode.empty() && !code.userCode.empty() && !code.verifyUrl.empty();
     if (!code.ok) code.error = "设备码响应缺少必要字段";
     return code;
+}
+
+std::string MicrosoftAuthorizationUrl(const std::string& redirectUri, const std::string& emailHint,
+                                      const std::string& state) {
+    std::string url = std::string("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?client_id=") +
+                      kClientId + "&response_type=code&redirect_uri=" + UrlEncode(redirectUri) +
+                      "&scope=" + UrlEncode(kScope) + "&prompt=select_account&state=" + UrlEncode(state);
+    // 邮箱只作为 login_hint 交给微软官方页面预填，绝不作为凭据。
+    auto isSpace = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+    size_t b = 0, e = emailHint.size();
+    while (b < e && isSpace(emailHint[b])) ++b;
+    while (e > b && isSpace(emailHint[e - 1])) --e;
+    const std::string hint = emailHint.substr(b, e - b);
+    if (!hint.empty()) url += "&login_hint=" + UrlEncode(hint);
+    return url;
+}
+
+Account CompleteMicrosoftAuthorizationCodeLogin(
+    const nlohmann::json& settings, const std::string& code, const std::string& redirectUri,
+    const std::function<void(const std::string&)>& onStatus, std::string* error) {
+    if (code.empty()) {
+        if (error) *error = "微软授权回调缺少 code";
+        return Account{};
+    }
+    if (onStatus) onStatus("正在用授权码换取 Microsoft 令牌…");
+    const std::string form = "grant_type=authorization_code&client_id=" + std::string(kClientId) +
+                             "&code=" + UrlEncode(code) + "&redirect_uri=" + UrlEncode(redirectUri) +
+                             "&scope=" + UrlEncode(kScope);
+    nlohmann::json tokenDoc;
+    std::string tokenError;
+    // 该公共客户端的浏览器授权码兑换使用 Live token 端点（设备码流程仍走 consumers v2 token）。
+    if (!PostForm(settings, L"https://login.live.com/oauth20_token.srf", form, tokenDoc, &tokenError)) {
+        if (error) *error = tokenError.empty() ? "Microsoft 授权码兑换失败" : tokenError;
+        return Account{};
+    }
+    const std::string msAccess = tokenDoc.value("access_token", std::string());
+    if (msAccess.empty()) {
+        if (error) *error = "未取到 Microsoft 访问令牌";
+        return Account{};
+    }
+    const std::string refreshToken = tokenDoc.value("refresh_token", std::string());
+    std::string mcToken;
+    long long mcExpiresIn = 0;
+    if (!ExchangeMinecraftToken(settings, msAccess, onStatus, &mcToken, &mcExpiresIn, error)) {
+        return Account{};
+    }
+    if (onStatus) onStatus("正在读取玩家档案…");
+    std::string profileBody;
+    std::wstring profileError;
+    if (!net::GetTextWithHeaders(kMcProfileUrl, settings,
+                                 {{"Authorization", "Bearer " + mcToken},
+                                  {"Accept", "application/json"}},
+                                 profileBody, &profileError)) {
+        if (error) *error = "读取玩家档案失败：" + WideToUtf8(profileError);
+        return Account{};
+    }
+    nlohmann::json profile = nlohmann::json::parse(profileBody, nullptr, false);
+    if (profile.is_discarded() || !profile.is_object()) {
+        if (error) *error = "玩家档案格式异常";
+        return Account{};
+    }
+    Account account;
+    account.name = profile.value("name", std::string());
+    const std::string rawId = profile.value("id", std::string());
+    account.uuid = rawId.size() == 32
+                       ? rawId.substr(0, 8) + "-" + rawId.substr(8, 4) + "-" + rawId.substr(12, 4) +
+                             "-" + rawId.substr(16, 4) + "-" + rawId.substr(20, 12)
+                       : rawId;
+    account.accessToken = mcToken;
+    account.type = "msa";
+    account.refreshToken = refreshToken;
+    account.expiresAt = NowSeconds() + (mcExpiresIn > 0 ? mcExpiresIn : 43200LL);
+    account.userProperties = nlohmann::json::object();
+    if (account.name.empty() || account.uuid.empty()) {
+        if (error) *error = "该账号没有 Minecraft 正版档案（需先在 minecraft.net 购买）";
+        return Account{};
+    }
+    if (!SaveAccount(account)) {
+        if (error) *error = "账号信息保存失败";
+        return Account{};
+    }
+    return account;
 }
 
 Account CompleteMicrosoftLogin(const nlohmann::json& settings, const DeviceCode& code,
@@ -222,7 +307,7 @@ Account CompleteMicrosoftLogin(const nlohmann::json& settings, const DeviceCode&
 
     // 1) 轮询 token 端点
     const std::string form = "grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=" +
-                             std::string(kClientId) + "&device_code=" + UrlEncode(code.userCode);
+                             std::string(kClientId) + "&device_code=" + UrlEncode(code.deviceCode);
     nlohmann::json tokenDoc;
     bool got = false;
     const auto deadline =
@@ -269,7 +354,10 @@ Account CompleteMicrosoftLogin(const nlohmann::json& settings, const DeviceCode&
         // GET 请求走现有的 GetText
         std::string body;
         std::wstring getErr;
-        if (!net::GetText(kMcProfileUrl, settings, body, &getErr)) {
+        if (!net::GetTextWithHeaders(kMcProfileUrl, settings,
+                                     {{"Authorization", "Bearer " + mcToken},
+                                      {"Accept", "application/json"}},
+                                     body, &getErr)) {
             if (error) *error = "读取玩家档案失败：" + WideToUtf8(getErr);
             return Account{};
         }

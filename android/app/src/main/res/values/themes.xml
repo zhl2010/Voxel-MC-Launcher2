@@ -6,7 +6,7 @@
         <item name="android:navigationBarColor">#0B0F12</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
-    <style name="Theme.VoxelGame" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.VoxelGame" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowBackground">#000000</item>

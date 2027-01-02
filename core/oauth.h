@@ -22,6 +22,7 @@ namespace voxel::auth {
 
 // 设备码流程的中间结果，用于给前端展示"请去这个网址输入这个码"
 struct DeviceCode {
+    std::string deviceCode;  // OAuth 轮询 token 时必须使用的设备码，和展示给用户的 user_code 不同
     std::string userCode;
     std::string verifyUrl;
     std::string message;
@@ -36,6 +37,15 @@ struct DeviceCode {
 // 密码与双重验证仍只在微软官方页面完成，启动器不接触密码。
 DeviceCode StartMicrosoftDeviceCode(const nlohmann::json& settings,
                                     const std::string& email = std::string());
+
+// 浏览器授权码登录第一步：生成微软官方 authorize 地址（redirect_uri 指向本机回调服务器）。
+std::string MicrosoftAuthorizationUrl(const std::string& redirectUri, const std::string& emailHint,
+                                      const std::string& state);
+
+// 浏览器授权码登录第二步：用回调得到的 code 换取令牌并完成 Xbox/Minecraft 登录。
+Account CompleteMicrosoftAuthorizationCodeLogin(
+    const nlohmann::json& settings, const std::string& code, const std::string& redirectUri,
+    const std::function<void(const std::string&)>& onStatus, std::string* error);
 
 // 第二步：带着设备码等待用户完成授权，成功后写出并返回 Account。
 // onStatus 用于把"等待中/正在验证"之类的状态回传给界面。

@@ -169,7 +169,8 @@ class Shell {
     void ToggleManagedItem(const ContentRow& row, bool enabled);
     void RemoveManagedItem(const ContentRow& row);
     void LoginOffline();
-    void LoginMicrosoft();
+    void LoginMicrosoft(bool useEmail = true);
+    void LoginMicrosoftBrowser();
     void LoginExternal();
     void ShowToast(const std::string& message, bool error = false);
 
@@ -357,6 +358,7 @@ class Shell {
     std::string extPass_;
     std::string deviceUrl_;
     std::string deviceCode_;
+    bool deviceUrlOpened_ = false;
     std::string launchPhase_;
     double launchProgress_ = 0.0;  // 启动进度 0..1，由阶段事件与启动下载任务进度共同推进
     std::string launchVersion_;    // 当前启动准备对应的实例 id

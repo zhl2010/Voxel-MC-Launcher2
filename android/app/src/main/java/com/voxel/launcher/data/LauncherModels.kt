@@ -102,6 +102,7 @@ data class AccountProfile(
     val accessToken: String = "",
     val refreshToken: String = "",
     val expiresAt: Long = 0,
+    val server: String = "",
 )
 
 data class TaskRow(

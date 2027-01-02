@@ -1133,15 +1133,43 @@ void Shell::LoginOffline() {
     });
 }
 
-void Shell::LoginMicrosoft() {
+void Shell::LoginMicrosoft(bool useEmail) {
     if (authPending_) return;
     authPending_ = true;
     deviceUrl_.clear();
     deviceCode_.clear();
-    ShowToast("正在申请设备码，请稍候…");
-    // 邮箱可选：传给微软作为 login_hint，在官方授权页预填正版账户邮箱；密码仍在微软页面输入。
-    api_->Call("auth_microsoft", Json{{"email", msEmail_}}, [this](bool ok, const Json& data,
+    deviceUrlOpened_ = false;
+    ShowToast("正在申请 Microsoft 设备码，请稍候…");
+    // 邮箱可选：作为 login_hint 在官方授权页预填正版账户邮箱；浏览器登录不提交邮箱。
+    // 密码与验证码永远只在微软官方页面输入，启动器不接触密码。
+    api_->Call("auth_microsoft", Json{{"email", useEmail ? msEmail_ : std::string()}}, [this](bool ok, const Json& data,
                                                                     const std::string& error) {
+        authPending_ = false;
+        if (!ok) {
+            ShowToast(error, true);
+            Invalidate();
+            return;
+        }
+        account_ = data;
+        statusText_ = JStr(account_, "name");
+        deviceUrl_.clear();
+        deviceCode_.clear();
+        ShowToast("微软账户登录成功");
+        RefreshSkin();
+        Invalidate();
+    });
+    Invalidate();
+}
+
+void Shell::LoginMicrosoftBrowser() {
+    if (authPending_) return;
+    authPending_ = true;
+    deviceUrl_.clear();
+    deviceCode_.clear();
+    deviceUrlOpened_ = false;
+    ShowToast("正在打开微软官方登录页…");
+    api_->Call("auth_microsoft_browser", Json{{"email", msEmail_}}, [this](bool ok, const Json& data,
+                                                                          const std::string& error) {
         authPending_ = false;
         if (!ok) {
             ShowToast(error, true);
@@ -1260,6 +1288,32 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
                 deviceCode_ = message.substr(codePos + 9, end == std::string::npos
                                                               ? std::string::npos
                                                               : end - (codePos + 9));
+            }
+            // 设备码就绪后直接唤起系统浏览器，用户无需再手动点击“打开页面”。
+            if (!deviceUrlOpened_ && !deviceUrl_.empty() && host_) {
+                deviceUrlOpened_ = true;
+                // 自动复制本次新生成的设备码，避免用户误输入上一次已失效的旧代码。
+                if (!deviceCode_.empty() && OpenClipboard(hwnd_)) {
+                    EmptyClipboard();
+                    const std::wstring code = nui::Widen(deviceCode_);
+                    const size_t bytes = (code.size() + 1) * sizeof(wchar_t);
+                    if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+                        if (void* ptr = GlobalLock(memory)) {
+                            memcpy(ptr, code.c_str(), bytes);
+                            GlobalUnlock(memory);
+                            SetClipboardData(CF_UNICODETEXT, memory);
+                        } else {
+                            GlobalFree(memory);
+                        }
+                    }
+                    CloseClipboard();
+                }
+                host_->OpenUrl(nui::Widen(deviceUrl_));
+                if (deviceCode_.empty()) {
+                    ShowToast("已打开微软官方登录页，请在浏览器完成登录");
+                } else {
+                    ShowToast("已复制本次设备码并打开微软官方登录页，请粘贴设备码 " + deviceCode_);
+                }
             }
         }
         Invalidate();

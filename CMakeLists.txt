@@ -178,7 +178,7 @@ if(VOXEL_GUI AND WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
     target_link_libraries(voxel-launcher-native PRIVATE
-        voxel-core d2d1 dwrite windowscodecs imm32)
+        voxel-core d2d1 dwrite windowscodecs imm32 ws2_32)
     if(MSVC)
         target_compile_options(voxel-launcher-native PRIVATE /utf-8 /EHsc)
         target_compile_definitions(voxel-launcher-native PRIVATE _WIN32_WINNT=0x0A00)

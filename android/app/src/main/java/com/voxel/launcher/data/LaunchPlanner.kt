@@ -18,6 +18,8 @@ data class LaunchPlan(
     val assetIndexName: String,
     val javaMajorVersion: Int,
     val warnings: List<String>,
+    val lwjglVersion: String = "3.4.1",
+    val usesSdl3: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("versionId", versionId)
@@ -31,6 +33,8 @@ data class LaunchPlan(
         .put("nativesDir", nativesDir)
         .put("assetIndexName", assetIndexName)
         .put("javaMajorVersion", javaMajorVersion)
+        .put("lwjglVersion", lwjglVersion)
+        .put("usesSdl3", usesSdl3)
         .put("warnings", JSONArray(warnings))
 }
 
@@ -152,7 +156,11 @@ class LaunchPlanner(private val root: File) {
         val assetIndex = base.optJSONObject("assetIndex")
         val assetIndexId = assetIndex?.optString("id").orEmpty().ifEmpty { base.optString("assets", "legacy") }
         val token = account.accessToken.ifEmpty { "0" }
-        val userType = if (account.type == "msa") "Xbox" else "legacy"
+        val userType = when (account.type) {
+            "msa" -> "Xbox"
+            "yggdrasil" -> "Mojang"
+            else -> "legacy"
+        }
         val values = mapOf(
             "auth_player_name" to account.username,
             "version_name" to instanceId,
@@ -201,6 +209,26 @@ class LaunchPlanner(private val root: File) {
         }
         val javaMajor = chain.asReversed().firstNotNullOfOrNull { (_, v) -> v.optJSONObject("javaVersion")?.optInt("majorVersion")?.takeIf { it > 0 } }
             ?: base.optJSONObject("javaVersion")?.optInt("majorVersion") ?: 8
+        // 识别 Mojang 指定使用的 LWJGL 代际；Minecraft 26.x 开始改用 Lwjgl-sdl，
+        // FCL 的 Android 运行层把它映射到 3.4.1，其余旧版本映射到 3.3.3。
+        var rawLwjglVersion = ""
+        var usesSdl3 = false
+        for ((_, version) in chain) {
+            val libs = version.optJSONArray("libraries") ?: continue
+            for (i in 0 until libs.length()) {
+                val name = libs.optJSONObject(i)?.optString("name").orEmpty()
+                if (name.startsWith("org.lwjgl:lwjgl-sdl:")) usesSdl3 = true
+                if (rawLwjglVersion.isEmpty() && name.startsWith("org.lwjgl:lwjgl:")) {
+                    rawLwjglVersion = name.split(':').getOrNull(2).orEmpty()
+                }
+            }
+        }
+        val versionDigits = Regex("^[0-9]+(\\.[0-9]+)*").find(rawLwjglVersion)?.value.orEmpty()
+        val parts = versionDigits.split('.').map { it.toIntOrNull() ?: 0 }
+        val major = parts.getOrNull(0) ?: 0
+        val minor = parts.getOrNull(1) ?: 0
+        val patch = parts.getOrNull(2) ?: 0
+        val lwjglVersion = if (major > 3 || (major == 3 && (minor > 4 || (minor == 4 && patch >= 1)))) "3.4.1" else "3.3.3"
         return LaunchPlan(
             versionId = instanceId,
             baseVersionId = baseId,
@@ -214,6 +242,8 @@ class LaunchPlanner(private val root: File) {
             assetIndexName = assetIndexId,
             javaMajorVersion = javaMajor,
             warnings = warnings,
+            lwjglVersion = lwjglVersion,
+            usesSdl3 = usesSdl3,
         )
     }
 }

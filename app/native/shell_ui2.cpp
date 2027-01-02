@@ -801,31 +801,24 @@ void Shell::PageAccount(nui::Rect area) {
     gfx_.Text8("用户名会用于生成皮肤与本地存档的玩家档案",
                nui::Rect{offline.x + 16, offline.y + 94, offline.w - 32, 16}, theme_.muted2, 8.0f);
 
-    block(microsoft, "Microsoft 登录", "正版账户与官方皮肤服务");
-    // 可选邮箱：作为 login_hint 预填到微软官方授权页；密码/2FA 永远在微软页面完成，启动器不接触密码。
-    ui_.InputText("account-ms-email",
-                  nui::Rect{microsoft.x + 16, microsoft.y + 51, microsoft.w - 32, 30}, msEmail_,
-                  "邮箱（可选，用于预填微软登录页）");
-    if (ui_.Primary("account-ms-go", nui::Rect{microsoft.x + 16, microsoft.y + 88, 132, 30},
-                    authPending_ ? "等待授权…" : "设备码登录", authPending_)) {
-        LoginMicrosoft();
+    block(microsoft, "Microsoft 正版登录", "浏览器授权码登录，登录完成后自动返回");
+    // 不再显示邮箱输入框：直接使用微软官方登录页选择账户，密码/2FA 只在微软页面完成。
+    if (ui_.Primary("account-ms-go", nui::Rect{microsoft.x + 16, microsoft.y + 54, 132, 32},
+                    authPending_ ? "等待授权…" : "浏览器登录", authPending_)) {
+        LoginMicrosoftBrowser();
     }
-    if (!deviceCode_.empty()) {
-        gfx_.Text8("代码 " + deviceCode_,
-                   nui::Rect{microsoft.x + 158, microsoft.y + 88, 170, 30}, theme_.text, 13.0f, 0,
-                   true);
+    if (!deviceUrl_.empty()) {
         if (ui_.GhostButton("account-ms-open",
-                            nui::Rect{microsoft.x + 16, microsoft.y + 126, 120, 28}, "打开页面")) {
+                            nui::Rect{microsoft.x + 158, microsoft.y + 54, 120, 32}, "重新打开登录页")) {
             if (host_) host_->OpenUrl(nui::Widen(deviceUrl_));
         }
-        gfx_.Text8("在微软页面输入左侧代码完成授权",
-                   nui::Rect{microsoft.x + 146, microsoft.y + 130, microsoft.w - 162, 20},
-                   theme_.muted2, 7.8f);
+        gfx_.Text8("请在浏览器完成 Microsoft 登录，完成后自动返回",
+                   nui::Rect{microsoft.x + 16, microsoft.y + 96, microsoft.w - 32, 28},
+                   theme_.muted2, 8.0f, 0, false, true);
     } else {
-        gfx_.Text8(msEmail_.empty() ? "留空邮箱或填写后点击设备码登录，完成后自动返回"
-                                    : "邮箱会预填到微软官方授权页，密码与验证仍在微软完成",
-                   nui::Rect{microsoft.x + 16, microsoft.y + 128, microsoft.w - 32, 28},
-                   theme_.muted2, 7.8f, 0, false, true);
+        gfx_.Text8("点击后自动打开微软官方登录页，请使用浏览器完成登录",
+                   nui::Rect{microsoft.x + 16, microsoft.y + 96, microsoft.w - 32, 28},
+                   theme_.muted2, 8.0f, 0, false, true);
     }
 
     block(external, "外置登录（Yggdrasil）", "Littleskin 等第三方认证服务器");

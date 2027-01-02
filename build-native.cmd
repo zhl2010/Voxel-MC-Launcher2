@@ -98,7 +98,7 @@ cl /nologo /std:c++20 /utf-8 /EHsc %CLOPT% /W3 /DUNICODE /D_UNICODE /DNOMINMAX /
    /Fe"%OUT%\%OUTPUT_NAME%.exe" ^
    /link /SUBSYSTEM:WINDOWS %LINKOPT% ^
    d2d1.lib dwrite.lib windowscodecs.lib imm32.lib user32.lib gdi32.lib ole32.lib oleaut32.lib ^
-   shell32.lib shlwapi.lib advapi32.lib dwmapi.lib winhttp.lib bcrypt.lib dbghelp.lib
+   shell32.lib shlwapi.lib advapi32.lib dwmapi.lib winhttp.lib bcrypt.lib dbghelp.lib ws2_32.lib
 
 if errorlevel 1 (
   echo [build] FAILED

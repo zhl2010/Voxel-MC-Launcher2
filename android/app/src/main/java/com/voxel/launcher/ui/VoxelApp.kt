@@ -31,8 +31,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -60,10 +62,13 @@ fun VoxelApp(vm: LauncherViewModel) {
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 760.dp
+            // 手机横屏也采用 Windows 桌面版的左侧栏 + 顶栏布局；宽屏时侧栏略宽。
+            val rootWidth = maxWidth
+            val wide = rootWidth >= 600.dp
+            val sidebarWidth = if (rootWidth >= 880.dp) 214.dp else 178.dp
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
-                    Sidebar(vm)
+                    Sidebar(vm, sidebarWidth)
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         TopBar(vm)
                         Box(Modifier.weight(1f).fillMaxWidth()) { PageBody(vm) }
@@ -101,28 +106,29 @@ private fun pageIcon(page: AppPage): ImageVector = when (page) {
 }
 
 @Composable
-private fun Sidebar(vm: LauncherViewModel) {
+private fun Sidebar(vm: LauncherViewModel, width: Dp) {
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 380
     Column(
         Modifier
-            .width(214.dp)
+            .width(width)
             .fillMaxHeight()
             .background(Color(0xFF0D1417))
             .border(1.dp, VoxelColors.Line)
-            .padding(14.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
-                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(VoxelColors.Accent),
+                Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(VoxelColors.Accent),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("V", color = VoxelColors.AccentInk, fontSize = 19.sp, fontWeight = FontWeight.Black)
+                Text("V", color = VoxelColors.AccentInk, fontSize = 17.sp, fontWeight = FontWeight.Black)
             }
             Column {
-                Text("VOXEL", color = VoxelColors.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text("LAUNCHER 2", color = VoxelColors.Muted2, fontSize = 9.sp, letterSpacing = 1.4.sp)
+                Text("VOXEL", color = VoxelColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Text("LAUNCHER 2", color = VoxelColors.Muted2, fontSize = 8.sp, letterSpacing = 1.2.sp)
             }
         }
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(12.dp))
         AppPage.entries.forEach { page ->
             val active = vm.page == page
             Row(
@@ -132,27 +138,29 @@ private fun Sidebar(vm: LauncherViewModel) {
                     .clip(RoundedCornerShape(11.dp))
                     .background(if (active) VoxelColors.Accent.copy(alpha = 0.13f) else Color.Transparent)
                     .clickable { vm.page = page }
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(pageIcon(page), null, tint = if (active) VoxelColors.Accent else VoxelColors.Muted, modifier = Modifier.size(19.dp))
+                Icon(pageIcon(page), null, tint = if (active) VoxelColors.Accent else VoxelColors.Muted, modifier = Modifier.size(18.dp))
                 Text(
                     page.label,
                     color = if (active) VoxelColors.Text else VoxelColors.TextSoft,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
         }
         Spacer(Modifier.weight(1f))
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(VoxelColors.Panel).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Android 移植阶段", color = VoxelColors.Muted2, fontSize = 9.sp, letterSpacing = 1.sp)
-            Text("界面与核心接入中", color = VoxelColors.TextSoft, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Text("arm64-v8a · API 26+", color = VoxelColors.Muted, fontSize = 10.sp)
+        if (!compactHeight) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(VoxelColors.Panel).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text("ANDROID / ARM64", color = VoxelColors.Muted2, fontSize = 8.sp, letterSpacing = 1.sp)
+                Text("Voxel Launcher 2", color = VoxelColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("GPL-3.0-or-later", color = VoxelColors.Muted, fontSize = 9.sp)
+            }
         }
     }
 }
@@ -162,10 +170,10 @@ private fun TopBar(vm: LauncherViewModel) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(54.dp)
             .background(Color(0xFF0B1114))
             .border(1.dp, VoxelColors.Line)
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

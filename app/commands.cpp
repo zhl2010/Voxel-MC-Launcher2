@@ -1,3 +1,9 @@
+#ifdef _WIN32
+// winsock2.h 必须在任何 windows.h 之前包含（commands.h 会间接引入 windows.h）。
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "commands.h"
 
 #include "bridge.h"
@@ -21,7 +27,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <map>
+#ifdef _WIN32
+#include <random>
+#endif
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -32,6 +42,147 @@ namespace {
 nlohmann::json EmitEnvelope(const std::string& type, const nlohmann::json& data) {
     return nlohmann::json{{"type", type}, {"data", data}};
 }
+
+#ifdef _WIN32
+std::string UrlDecode(const std::string& text) {
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '+') out.push_back(' ');
+        else if (text[i] == '%' && i + 2 < text.size()) {
+            const int hi = hex(text[i + 1]), lo = hex(text[i + 2]);
+            if (hi >= 0 && lo >= 0) { out.push_back(static_cast<char>((hi << 4) | lo)); i += 2; }
+            else out.push_back(text[i]);
+        } else out.push_back(text[i]);
+    }
+    return out;
+}
+
+// 微软浏览器授权码登录的本机回调服务器：只监听 127.0.0.1/::1，接收 /auth-response 后立即退出。
+class MicrosoftOAuthCallback {
+  public:
+    ~MicrosoftOAuthCallback() {
+        if (v4_ != INVALID_SOCKET) closesocket(v4_);
+        if (v6_ != INVALID_SOCKET) closesocket(v6_);
+        if (wsaReady_) WSACleanup();
+    }
+
+    bool Open() {
+        WSADATA wsa{};
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+        wsaReady_ = true;
+        for (int port : {29111, 29112, 29113, 29114, 29115}) {
+            SOCKET s4 = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s4 == INVALID_SOCKET) continue;
+            sockaddr_in a4{};
+            a4.sin_family = AF_INET;
+            a4.sin_port = htons(static_cast<u_short>(port));
+            inet_pton(AF_INET, "127.0.0.1", &a4.sin_addr);
+            if (bind(s4, reinterpret_cast<sockaddr*>(&a4), sizeof(a4)) != 0 || listen(s4, 4) != 0) {
+                closesocket(s4);
+                continue;
+            }
+            v4_ = s4;
+            port_ = port;
+            SOCKET s6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+            if (s6 != INVALID_SOCKET) {
+                sockaddr_in6 a6{};
+                a6.sin6_family = AF_INET6;
+                a6.sin6_port = htons(static_cast<u_short>(port));
+                a6.sin6_addr = in6addr_loopback;
+                if (bind(s6, reinterpret_cast<sockaddr*>(&a6), sizeof(a6)) == 0 && listen(s6, 4) == 0) v6_ = s6;
+                else closesocket(s6);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    int port() const { return port_; }
+
+    bool WaitForCode(const std::string& expectedState, std::string& code, std::string& error,
+                     int timeoutSeconds) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+        while (std::chrono::steady_clock::now() < deadline) {
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            SOCKET maxSock = INVALID_SOCKET;
+            if (v4_ != INVALID_SOCKET) { FD_SET(v4_, &readSet); maxSock = std::max(maxSock, v4_); }
+            if (v6_ != INVALID_SOCKET) { FD_SET(v6_, &readSet); maxSock = std::max(maxSock, v6_); }
+            timeval tv{1, 0};
+            const int ready = select(0, &readSet, nullptr, nullptr, &tv);
+            if (ready <= 0) continue;
+            SOCKET listener = (v4_ != INVALID_SOCKET && FD_ISSET(v4_, &readSet)) ? v4_ : v6_;
+            SOCKET client = accept(listener, nullptr, nullptr);
+            if (client == INVALID_SOCKET) continue;
+            std::string request;
+            char buffer[4096];
+            while (request.find("\r\n\r\n") == std::string::npos && request.size() < 16384) {
+                const int n = recv(client, buffer, sizeof(buffer), 0);
+                if (n <= 0) break;
+                request.append(buffer, static_cast<size_t>(n));
+            }
+            std::string target;
+            const size_t firstLineEnd = request.find("\r\n");
+            if (firstLineEnd != std::string::npos) {
+                const std::string line = request.substr(0, firstLineEnd);
+                const size_t sp1 = line.find(' '), sp2 = sp1 == std::string::npos ? std::string::npos : line.find(' ', sp1 + 1);
+                if (sp1 != std::string::npos && sp2 != std::string::npos) target = line.substr(sp1 + 1, sp2 - sp1 - 1);
+            }
+            const bool isCallback = target.rfind("/auth-response", 0) == 0;
+            std::string cbCode, cbState, cbError, cbErrorDesc;
+            if (isCallback) {
+                const size_t q = target.find('?');
+                if (q != std::string::npos) {
+                    std::string query = target.substr(q + 1);
+                    size_t pos = 0;
+                    while (pos < query.size()) {
+                        const size_t amp = query.find('&', pos);
+                        const std::string pair = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+                        const size_t eq = pair.find('=');
+                        if (eq != std::string::npos) {
+                            const std::string key = UrlDecode(pair.substr(0, eq));
+                            const std::string val = UrlDecode(pair.substr(eq + 1));
+                            if (key == "code") cbCode = val;
+                            else if (key == "state") cbState = val;
+                            else if (key == "error") cbError = val;
+                            else if (key == "error_description") cbErrorDesc = val;
+                        }
+                        if (amp == std::string::npos) break;
+                        pos = amp + 1;
+                    }
+                }
+            }
+            const std::string body = isCallback
+                ? "<!doctype html><html><head><meta charset='utf-8'><title>Microsoft 登录</title></head><body style='font-family:sans-serif;padding:40px'><h2>登录完成</h2><p>可以关闭此页面并返回 Voxel 启动器。</p></body></html>"
+                : "<!doctype html><html><body><h2>Not found</h2></body></html>";
+            const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+                                         std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            send(client, response.data(), static_cast<int>(response.size()), 0);
+            closesocket(client);
+            if (!isCallback) continue;
+            if (!expectedState.empty() && cbState != expectedState) { error = "微软登录回调 state 不匹配"; return false; }
+            if (!cbError.empty()) { error = "微软登录失败：" + (cbErrorDesc.empty() ? cbError : cbErrorDesc); return false; }
+            if (cbCode.empty()) { error = "微软登录回调缺少 code"; return false; }
+            code = cbCode;
+            return true;
+        }
+        error = "微软浏览器登录超时，请重新尝试";
+        return false;
+    }
+
+  private:
+    SOCKET v4_ = INVALID_SOCKET;
+    SOCKET v6_ = INVALID_SOCKET;
+    int port_ = 0;
+    bool wsaReady_ = false;
+};
+#endif
 
 }  // namespace
 
@@ -617,6 +768,42 @@ void Commands::Register() {
     });
 
     // ---- 第三方登录 ----
+    // 浏览器授权码登录：打开微软官方 authorize 页面，浏览器登录后重定向到本机 localhost 回调，
+    // 由启动器用授权码换取令牌。无需手动输入设备码。
+    bridge_->RegisterAsync("auth_microsoft_browser", [this](const nlohmann::json& args, Reply reply) {
+#ifdef _WIN32
+        try {
+            const nlohmann::json current = Snapshot();
+            const std::string email = args.value("email", std::string());
+            MicrosoftOAuthCallback callback;
+            if (!callback.Open()) throw std::runtime_error("无法启动本机 Microsoft 登录回调服务（端口 29111–29115 被占用）");
+            const std::string redirectUri = "http://localhost:" + std::to_string(callback.port()) + "/auth-response";
+            std::random_device rd;
+            const std::string state = std::to_string(rd()) + std::to_string(rd());
+            const std::string authUrl = voxel::auth::MicrosoftAuthorizationUrl(redirectUri, email, state);
+            reply.Event("game:event",
+                        EmitEnvelope("log", {{"message", "请在浏览器打开 " + authUrl + " 完成 Microsoft 登录"},
+                                             {"level", "INFO"}}));
+            std::string code, callbackError;
+            if (!callback.WaitForCode(state, code, callbackError, 300)) throw std::runtime_error(callbackError);
+            std::string error;
+            const voxel::Account account = voxel::auth::CompleteMicrosoftAuthorizationCodeLogin(
+                current, code, redirectUri,
+                [&](const std::string& status) {
+                    reply.Event("game:event", EmitEnvelope("log", {{"message", status}, {"level", "INFO"}}));
+                },
+                &error);
+            if (account.IsEmpty()) throw std::runtime_error(error);
+            reply.Ok(account.ToJson());
+        } catch (const std::exception& e) {
+            reply.Fail(e.what());
+        }
+#else
+        (void)args;
+        reply.Fail("当前平台暂不支持浏览器授权码回调登录");
+#endif
+    });
+
     bridge_->RegisterAsync("auth_microsoft", [this](const nlohmann::json& args, Reply reply) {
         try {
             const nlohmann::json current = Snapshot();

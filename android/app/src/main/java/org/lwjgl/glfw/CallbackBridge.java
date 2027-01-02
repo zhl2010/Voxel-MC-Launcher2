@@ -2,6 +2,9 @@ package org.lwjgl.glfw;
 
 import dalvik.annotation.optimization.CriticalNative;
 import com.tungsten.fclauncher.bridge.FCLBridge;
+import com.tungsten.fcl.game.sdl.SdlBridge;
+import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -104,8 +107,30 @@ public final class CallbackBridge {
     public static final ByteBuffer sGamepadButtonBuffer;
     public static final java.nio.FloatBuffer sGamepadAxisBuffer;
 
-    /** 由游戏 JVM 经 libpojavexec 通知 Dalvik 侧；当前不使用 SDL 通道。 */
-    public static boolean notifyLauncher(int type, int... action) { return false; }
+    /** 由游戏 JVM 经 libpojavexec 通知 Dalvik 侧：Minecraft 26.x 请求初始化 SDL3 窗口层。 */
+    public static boolean notifyLauncher(int type, int... action) {
+        if (action == null || action.length == 0) return false;
+        if (type == 0 && action[0] == 0) {
+            if (!SdlBridge.markSdlInitialized()) return true;
+            try {
+                System.loadLibrary("SDL3");
+                System.loadLibrary("SDL2");
+                SdlBridge.setupJNI();
+                SdlBridge.setSdlEnabled(true);
+                SDLSurface surface = SDLActivity.getSDLSurface();
+                if (surface != null) {
+                    surface.surfaceChanged();
+                    if (windowWidth > 0 && windowHeight > 0) surface.nativeResize(windowWidth, windowHeight);
+                }
+                return true;
+            } catch (Throwable t) {
+                SdlBridge.setSdlEnabled(false);
+                SdlBridge.clearSdlInitialized();
+                return false;
+            }
+        }
+        return false;
+    }
 
     /** 由 libpojavexec 注册的剪贴板入口。 */
     public static String accessAndroidClipboard(int action, String data) { return data; }

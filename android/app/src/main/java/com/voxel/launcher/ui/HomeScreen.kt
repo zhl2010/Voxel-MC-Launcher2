@@ -49,19 +49,21 @@ import com.voxel.launcher.data.MinecraftVersion
 fun HomeContent(vm: LauncherViewModel) {
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val wide = maxWidth >= 700.dp
+                val homeWidth = maxWidth
+                val sideColumnWidth = if (homeWidth >= 760.dp) 300.dp else 220.dp
+                val wide = homeWidth >= 560.dp
                 if (wide) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             HeroCard(vm)
                             StatsRow(vm)
                         }
-                        Column(Modifier.width(310.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(Modifier.width(sideColumnWidth), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             LatestReleaseCard(vm)
                             RunningInstancesCard(vm)
                         }

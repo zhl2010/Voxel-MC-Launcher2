@@ -15,7 +15,8 @@ android {
         versionCode = 2601
         versionName = "2.6.1"
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            // arm64 为正式目标；x86_64 用于 Android 模拟器真机级启动验证。
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
         externalNativeBuild {
             cmake {
@@ -71,6 +72,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // 解压 Android JRE 的 tar.xz 资产（与 FCL 相同的 Apache Commons Compress/XZ 方案）
+    implementation("com.google.android.material:material:1.12.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
     debugImplementation("androidx.compose.ui:ui-tooling")

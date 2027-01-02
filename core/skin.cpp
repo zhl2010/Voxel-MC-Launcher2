@@ -75,6 +75,50 @@ bool FetchSkinViaToken(const nlohmann::json& settings, const Account& account,
  */
 bool FetchMicrosoftFace(const nlohmann::json& settings, const Account& account,
                         std::string& outPng) {
+    outPng.clear();
+    if (account.uuid.empty()) return false;
+    std::string hex = account.uuid;
+    hex.erase(std::remove(hex.begin(), hex.end(), '-'), hex.end());
+    if (hex.size() != 32) return false;
+
+    // 优先读取 Minecraft 官方会话服务器的签名 textures，拿到玩家当前真正使用的皮肤。
+    // Crafatar 在国内网络经常不可达，失败后会退化成内置默认头像，看起来就是“头像没同步”。
+    std::string body;
+    std::wstring error;
+    const std::wstring profileUrl =
+        Utf8ToWide("https://sessionserver.mojang.com/session/minecraft/profile/" + hex);
+    if (net::GetText(profileUrl, settings, body, &error)) {
+        nlohmann::json doc = nlohmann::json::parse(body, nullptr, false);
+        if (doc.is_object() && doc.contains("properties") && doc["properties"].is_array()) {
+            for (const auto& prop : doc["properties"]) {
+                if (prop.value("name", std::string()) != "textures") continue;
+                const std::string decoded = crypto::Base64Decode(prop.value("value", std::string()));
+                if (decoded.empty()) continue;
+                nlohmann::json tex = nlohmann::json::parse(decoded, nullptr, false);
+                if (!tex.is_object() || !tex.contains("textures") ||
+                    !tex["textures"].contains("SKIN"))
+                    continue;
+                const std::string skinUrl =
+                    tex["textures"]["SKIN"].value("url", std::string());
+                if (skinUrl.empty()) continue;
+                const std::wstring temp = fs::UniqueTempPath(L"voxel-face");
+                std::wstring getErr;
+                if (net::GetFile(Utf8ToWide(skinUrl), temp, settings, &getErr, [](uint64_t) {},
+                                 nullptr)) {
+                    std::string png = fs::ReadText(temp);
+                    fs::DeleteTree(temp);
+                    if (png.size() >= 8 && static_cast<unsigned char>(png[0]) == 0x89 &&
+                        png[1] == 'P') {
+                        outPng = std::move(png);
+                        return true;
+                    }
+                } else {
+                    fs::DeleteTree(temp);
+                }
+            }
+        }
+    }
+    // 官方会话服务器不可用时再尝试 Crafatar。
     return FetchFaceViaCrafatar(settings, account, outPng);
 }
 

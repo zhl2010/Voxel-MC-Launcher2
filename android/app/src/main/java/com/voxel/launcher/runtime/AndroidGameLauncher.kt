@@ -23,9 +23,11 @@ import java.util.TimeZone
 class AndroidGameLauncher(private val activity: Activity) {
     private val root = File(activity.filesDir, "minecraft")
     private val runtimeRoot = File(activity.filesDir, "runtime")
-    private val lwjglDir = File(runtimeRoot, "lwjgl/3.4.1")
+    private fun lwjglDir(version: String): File = File(runtimeRoot, "lwjgl/$version")
+    private val cacioDir = File(runtimeRoot, "caciocavallo17")
     private val jnaDir = File(runtimeRoot, "jna")
     private val logDir = File(activity.filesDir, "logs")
+    private val deviceAbi: String = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
 
     private fun copyAssetDir(assetPath: String, dest: File) {
         val children = activity.assets.list(assetPath).orEmpty()
@@ -38,26 +40,41 @@ class AndroidGameLauncher(private val activity: Activity) {
         for (child in children) copyAssetDir(assetPath + "/" + child, File(dest, child))
     }
 
-    private fun ensureSupportAssets() {
+    private fun ensureSupportAssets(lwjglVersion: String) {
+        val lwjglDir = lwjglDir(lwjglVersion)
         val marker = File(lwjglDir, ".extracted")
         if (!marker.isFile) {
             if (lwjglDir.exists()) lwjglDir.deleteRecursively()
-            copyAssetDir("app_runtime/lwjgl/3.4.1", lwjglDir)
+            copyAssetDir("app_runtime/lwjgl/" + lwjglVersion, lwjglDir)
             marker.writeText("1")
+        }
+        val cacioMarker = File(cacioDir, ".extracted")
+        if (!cacioMarker.isFile) {
+            if (cacioDir.exists()) cacioDir.deleteRecursively()
+            copyAssetDir("app_runtime/caciocavallo17", cacioDir)
+            cacioMarker.writeText("1")
         }
         val jnaSo = File(jnaDir, "libjnidispatch.so")
         if (!jnaSo.isFile) {
             jnaDir.mkdirs()
-            copyAssetDir("app_runtime/jna/5.19.1/natives/arm64-v8a/libjnidispatch.so", jnaSo)
+            copyAssetDir("app_runtime/jna/5.19.1/natives/" + deviceAbi + "/libjnidispatch.so", jnaSo)
         }
     }
 
     private fun javaLibDir(javaHome: File): File {
-        val archDir = File(javaHome, "lib/aarch64")
-        return if (archDir.isDirectory) archDir else File(javaHome, "lib")
+        val release = File(javaHome, "release")
+        val arch = if (release.isFile) {
+            release.readLines().firstOrNull { it.startsWith("OS_ARCH=") }?.substringAfter("=")?.trim()?.trim('"').orEmpty()
+        } else ""
+        for (candidate in arch.split('/')) {
+            if (candidate.isEmpty()) continue
+            val dir = File(javaHome, "lib/" + candidate)
+            if (dir.isDirectory) return dir
+        }
+        return File(javaHome, "lib")
     }
 
-    private fun libraryPath(javaHome: File): String {
+    private fun libraryPath(javaHome: File, lwjglVersion: String): String {
         val libDir = javaLibDir(javaHome)
         val jvmDir = if (File(libDir, "server/libjvm.so").isFile) File(libDir, "server") else File(libDir, "client")
         val nativeDir = activity.applicationInfo.nativeLibraryDir
@@ -66,7 +83,7 @@ class AndroidGameLauncher(private val activity: Activity) {
             File(libDir, "jli").absolutePath,
             jvmDir.absolutePath,
             jnaDir.absolutePath,
-            File(lwjglDir, "natives/arm64-v8a").absolutePath,
+            File(lwjglDir(lwjglVersion), "natives/" + deviceAbi).absolutePath,
             nativeDir,
             "/system/lib64",
             "/vendor/lib64",
@@ -79,7 +96,8 @@ class AndroidGameLauncher(private val activity: Activity) {
     private fun buildArgs(plan: LaunchPlan, javaHome: File, width: Int, height: Int): Array<String> {
         val javaBin = File(javaHome, "bin/java")
         if (!javaBin.isFile) throw IOException("Java 可执行文件不存在：" + javaBin.absolutePath)
-        val lwjglNatives = File(lwjglDir, "natives/arm64-v8a").absolutePath
+        val lwjglDir = lwjglDir(plan.lwjglVersion)
+        val lwjglNatives = File(lwjglDir, "natives/" + deviceAbi).absolutePath
         val nativeDir = activity.applicationInfo.nativeLibraryDir
         val cp = ArrayList<String>()
         cp += File(lwjglDir, "lwjgl.jar").absolutePath
@@ -90,7 +108,9 @@ class AndroidGameLauncher(private val activity: Activity) {
             if (cp.contains(item)) continue
             cp += item
         }
-        val libPath = libraryPath(javaHome)
+        val libPath = libraryPath(javaHome, plan.lwjglVersion)
+        val cacioJars = cacioDir.listFiles()?.filter { it.isFile && it.name.endsWith(".jar") && it.name != "cacio-agent.jar" }?.sortedBy { it.name }?.map { it.absolutePath }.orEmpty()
+        val cacioAgent = File(cacioDir, "cacio-agent.jar").absolutePath
         val cleaned = ArrayList<String>()
         var skipNext = false
         for (i in plan.jvmArgs.indices) {
@@ -127,6 +147,32 @@ class AndroidGameLauncher(private val activity: Activity) {
             "-Djna.boot.library.path=" + jnaDir.absolutePath,
             "-Dfml.ignoreInvalidMinecraftCertificates=true",
             "-Dfml.ignorePatchDiscrepancies=true",
+            // Caciocavallo：Android 上没有 X11，用它为 AWT/Swing 提供无头桌面兼容。
+            "-Djava.awt.headless=false",
+            "-Dcacio.managed.screensize=" + width + "x" + height,
+            "-Dcacio.font.fontmanager=sun.awt.X11FontManager",
+            "-Dcacio.font.fontscaler=sun.font.FreetypeFontScaler",
+            "-Dswing.defaultlaf=javax.swing.plaf.nimbus.NimbusLookAndFeel",
+            "-Dawt.toolkit=com.github.caciocavallosilano.cacio.ctc.CTCToolkit",
+            "-Djava.awt.graphicsenv=com.github.caciocavallosilano.cacio.ctc.CTCGraphicsEnvironment",
+            "-javaagent:" + cacioAgent,
+            "--add-exports=java.desktop/java.awt=ALL-UNNAMED",
+            "--add-exports=java.desktop/java.awt.peer=ALL-UNNAMED",
+            "--add-exports=java.desktop/sun.awt.image=ALL-UNNAMED",
+            "--add-exports=java.desktop/sun.java2d=ALL-UNNAMED",
+            "--add-exports=java.desktop/java.awt.dnd.peer=ALL-UNNAMED",
+            "--add-exports=java.desktop/sun.awt=ALL-UNNAMED",
+            "--add-exports=java.desktop/sun.awt.event=ALL-UNNAMED",
+            "--add-exports=java.desktop/sun.awt.datatransfer=ALL-UNNAMED",
+            "--add-exports=java.desktop/sun.font=ALL-UNNAMED",
+            "--add-exports=java.base/sun.security.action=ALL-UNNAMED",
+            "--add-opens=java.base/java.util=ALL-UNNAMED",
+            "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
+            "--add-opens=java.desktop/sun.font=ALL-UNNAMED",
+            "--add-opens=java.desktop/sun.java2d=ALL-UNNAMED",
+            "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",
+            "--add-opens=java.base/java.net=ALL-UNNAMED",
+            "-Xbootclasspath/a:" + cacioJars.joinToString(":"),
         )
         val args = ArrayList<String>()
         args += javaBin.absolutePath
@@ -165,9 +211,9 @@ class AndroidGameLauncher(private val activity: Activity) {
         bridge.dlopen(File(nativeDir, "libgl4es_114.so").absolutePath)
     }
 
-    private fun setEnvironment(bridge: FCLBridge, javaHome: File) {
+    private fun setEnvironment(bridge: FCLBridge, javaHome: File, lwjglVersion: String) {
         val nativeDir = activity.applicationInfo.nativeLibraryDir
-        val libPath = libraryPath(javaHome)
+        val libPath = libraryPath(javaHome, lwjglVersion)
         val env = linkedMapOf(
             "HOME" to root.absolutePath,
             "JAVA_HOME" to javaHome.absolutePath,
@@ -185,6 +231,7 @@ class AndroidGameLauncher(private val activity: Activity) {
             "LIBGL_NOINTOVLHACK" to "1",
             "LIBGL_NOERROR" to "1",
             "POJAVEXEC_EGL" to "libEGL.so",
+            "SDL_OPENGL_LIBRARY" to File(nativeDir, "libgl4es_114.so").absolutePath,
             "DALVIK_JAVAVM" to FCLBridge.getJavaVMPointer().toString(),
             "DALVIK_APPLICATION" to FCLBridge.jObjectToString(activity.applicationContext).orEmpty(),
             "XDG_DATA_HOME" to File(activity.filesDir, ".local/share").absolutePath,
@@ -205,7 +252,7 @@ class AndroidGameLauncher(private val activity: Activity) {
         val runtime = AndroidRuntimeManager(activity)
         val javaHome = runtime.javaHome(plan.javaMajorVersion)
         if (!runtime.isInstalled(plan.javaMajorVersion)) throw IOException("缺少 JRE " + plan.javaMajorVersion + "，请先在设置中安装运行时")
-        ensureSupportAssets()
+        ensureSupportAssets(plan.lwjglVersion)
         if (!logDir.exists()) logDir.mkdirs()
         val logFile = File(logDir, "game-latest.log")
         val args = buildArgs(plan, javaHome, width, height)
@@ -216,9 +263,9 @@ class AndroidGameLauncher(private val activity: Activity) {
             try {
                 bridge.receiveLog("Voxel Android JVM starting\nJRE: " + javaHome.absolutePath + "\nMain: " + plan.mainClass + "\n")
                 bridge.chdir(plan.gameDir)
-                setEnvironment(bridge, javaHome)
+                setEnvironment(bridge, javaHome, plan.lwjglVersion)
                 loadNativeLibraries(bridge, javaHome)
-                bridge.setLdLibraryPath(libraryPath(javaHome))
+                bridge.setLdLibraryPath(libraryPath(javaHome, plan.lwjglVersion))
                 bridge.setupExitTrap(bridge)
                 FCLBridge.initializeHooks()
                 val exitCode = VMLauncher.launchJVM(args)

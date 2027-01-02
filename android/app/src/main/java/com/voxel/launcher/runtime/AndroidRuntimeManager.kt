@@ -1,6 +1,7 @@
 package com.voxel.launcher.runtime
 
 import android.content.Context
+import android.os.Build
 import android.system.Os
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
@@ -22,6 +23,29 @@ class AndroidRuntimeManager(private val context: Context) {
 
     private fun assetVersion(version: Int): String {
         return context.assets.open("app_runtime/java/jre" + version + "/version").bufferedReader().use { it.readText() }.trim()
+    }
+
+    private fun jreAssetArch(): String {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
+        return when {
+            abi.startsWith("arm64") -> "arm64"
+            abi.startsWith("armeabi") -> "arm"
+            abi == "x86_64" -> "x86_64"
+            else -> "x86"
+        }
+    }
+
+    private fun javaLibDir(home: File): File {
+        val release = File(home, "release")
+        val arch = if (release.isFile) {
+            release.readLines().firstOrNull { it.startsWith("OS_ARCH=") }?.substringAfter("=")?.trim()?.trim('"').orEmpty()
+        } else ""
+        for (candidate in arch.split('/')) {
+            if (candidate.isEmpty()) continue
+            val dir = File(home, "lib/" + candidate)
+            if (dir.isDirectory) return dir
+        }
+        return File(home, "lib")
     }
 
     private fun deleteTree(file: File) {
@@ -107,12 +131,13 @@ class AndroidRuntimeManager(private val context: Context) {
         }
         onProgress("解压通用运行时组件", 3, "universal.tar.xz")
         extractTarXz(versionAsset + "/universal.tar.xz", home, listener, cancelled)
-        onProgress("解压 ARM64 运行时组件", 55, "bin-arm64.tar.xz")
-        extractTarXz(versionAsset + "/bin-arm64.tar.xz", home, listener, cancelled)
+        val binName = "bin-" + jreAssetArch() + ".tar.xz"
+        onProgress("解压设备架构运行时组件", 55, binName)
+        extractTarXz(versionAsset + "/" + binName, home, listener, cancelled)
 
         // FCL 对 Android 的 JRE 兼容修补：替换 libawt_xawt、libjsound，处理 libfreetype 命名。
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val libDir = File(home, "lib/aarch64").takeIf { it.isDirectory } ?: File(home, "lib")
+        val libDir = javaLibDir(home)
         if (libDir.isDirectory) {
             val freetype6 = File(libDir, "libfreetype.so.6")
             val freetype = File(libDir, "libfreetype.so")
