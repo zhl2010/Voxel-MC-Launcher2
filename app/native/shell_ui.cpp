@@ -870,8 +870,12 @@ void Shell::DrawSidebarTasks(nui::Rect area) {
                    nui::Rect{row.x + 7, row.y + 23, row.w - 14, 14}, task.failed ? theme_.danger : theme_.muted, 8.0f);
         const std::string speed = task.finished ? std::string() : FormatSpeed(task.speed);
         gfx_.Text8(speed, nui::Rect{row.x + 7, row.y + 38, row.w - 70, 12}, theme_.muted2, 7.5f);
+        const bool waiting = !task.finished && task.percent <= 0.0 &&
+                             task.detail.rfind("等待", 0) == 0;
         const std::string status = task.failed ? (task.error.find("取消") != std::string::npos ? std::string("已取消") : std::string("失败"))
-                                               : (task.finished ? std::string("完成") : PercentText(task.percent));
+                                               : (task.finished ? std::string("完成")
+                                                                : (waiting ? std::string("等待中")
+                                                                           : PercentText(task.percent)));
         gfx_.Text8(status, nui::Rect{rightPad - 58, row.y + 37, 56, 13}, task.failed ? theme_.danger : theme_.textSoft, 8.0f, 2, false, false, true);
         nui::Rect bar{row.x + 7, row.Bottom() - 7, row.w - 14, 3};
         gfx_.Fill(bar, theme_.line);
@@ -1001,14 +1005,20 @@ void Shell::PageHome(nui::Rect area) {
     if (ui_.ClickArea("home-account", accountRow)) page_ = Page::Account;
     (void)online;
 
+    // 版本下载/校验期间不可启动；若该实例已在运行则仍优先让按钮用于关闭会话。
+    const bool launchBlockedByBusy = IsVersionBusy(currentId) && !currentRunning && !currentPending;
     // 启动按钮：网页版用强调色实心块 + 反色文字，悬停时反相
     nui::Rect launchBtn{main.x, main.Bottom() - 96, main.w, 66};
-    const bool launchHover = launchBtn.In(input_.mx, input_.my);
+    const bool launchHover = !launchBlockedByBusy && launchBtn.In(input_.mx, input_.my);
     const float lk = ui_.Animate("home-launch", launchHover ? 1.0f : 0.0f, 16.0f);
     const nui::Color launchBg =
-        nui::Mix(theme_.accent, theme_.dark ? nui::Rgb(0xffffff) : nui::Rgb(0x151714), lk);
+        launchBlockedByBusy ? nui::Mix(theme_.panelSoft, theme_.muted2, 0.45f)
+                            : nui::Mix(theme_.accent, theme_.dark ? nui::Rgb(0xffffff)
+                                                                  : nui::Rgb(0x151714), lk);
     const nui::Color launchFg =
-        nui::Mix(theme_.accentInk, theme_.dark ? theme_.accentInk : nui::Rgb(0xf4f5f1), lk);
+        launchBlockedByBusy ? theme_.muted
+                            : nui::Mix(theme_.accentInk, theme_.dark ? theme_.accentInk
+                                                                     : nui::Rgb(0xf4f5f1), lk);
     const nui::Color launchSoft{launchFg.r, launchFg.g, launchFg.b, 0.62f};
     const float lp = ui_.Animate("ps-home-launch", ui_.Held("home-launch") && launchHover ? 1.0f : 0.0f, 32.0f);
     nui::Rect launchBox = launchBtn;
@@ -1023,7 +1033,8 @@ void Shell::PageHome(nui::Rect area) {
     gfx_.Text8(currentCancelling ? "正在取消…"
                : currentRunning ? "关闭游戏"
                : currentPending ? "取消启动"
-                                : "开始游戏",
+               : launchBlockedByBusy ? "正在下载或校验…"
+                                     : "开始游戏",
                nui::Rect{playBox.Right() + 14, launchBox.y + 12, 260, 26}, launchFg, 15.0f, 0, true);
     gfx_.Text8(title + " · " + loaderLabel,
                nui::Rect{playBox.Right() + 14, launchBox.y + 38, 320, 16}, launchSoft, 9.0f, 0,
@@ -1031,7 +1042,7 @@ void Shell::PageHome(nui::Rect area) {
     nui::Rect keyBox{launchBox.Right() - 44, launchBox.y + 20, 26, 26};
     gfx_.Frame(keyBox, nui::Color{launchFg.r, launchFg.g, launchFg.b, 0.28f});
     gfx_.Text(L"↵", keyBox, launchSoft, 11.0f, 1);
-    if (ui_.ClickArea("home-launch", launchBtn)) {
+    if (!launchBlockedByBusy && ui_.ClickArea("home-launch", launchBtn)) {
         if (activeForCurrent) {
             if (currentSession && currentSession->sessionId > 0) {
                 const long long sid = currentSession->sessionId;
@@ -1702,9 +1713,10 @@ void Shell::PageVersions(nui::Rect area) {
     for (size_t n = 0; n < visible.size(); ++n) {
         const VersionRow& row = versions_[static_cast<size_t>(visible[n])];
         nui::Rect r{view.x, top + 4 + rowH * static_cast<float>(n), view.w, rowH - 2};
+        const bool busy = IsVersionBusy(row.id);
         const bool active = row.id == selectedId;
         const float hk = ui_.Animate("vhover-" + row.id,
-                                     r.In(input_.mx, input_.my) ? 1.0f : 0.0f, 22.0f);
+                                     (!busy && r.In(input_.mx, input_.my)) ? 1.0f : 0.0f, 22.0f);
         if (active) {
             gfx_.Fill(r, theme_.selected);
             gfx_.Fill(nui::Rect{r.x, r.y, 2, r.h}, theme_.accent);
@@ -1723,13 +1735,19 @@ void Shell::PageVersions(nui::Rect area) {
             nui::DrawIcon(gfx_, nui::Icon::Cube, icon.Deflate(8), theme_.textSoft, 1.5f);
         }
         gfx_.Text8(row.id, nui::Rect{icon.Right() + 12, r.y + 8, r.w - 158, 18},
-                   active ? theme_.text : theme_.textSoft, 11.5f, 0, true);
+                   busy ? theme_.muted2 : (active ? theme_.text : theme_.textSoft), 11.5f, 0, true);
         std::string sub = "Minecraft " + (row.baseVersion.empty() ? row.id : row.baseVersion);
         if (!row.releaseTime.empty()) sub += " · " + row.releaseTime.substr(0, 10);
         gfx_.Text8(sub, nui::Rect{icon.Right() + 12, r.y + 27, r.w - 158, 14}, theme_.muted, 8.5f);
-        gfx_.Text8(VersionTypeLabel(row.type), nui::Rect{r.Right() - 64, r.y + 8, 54, 16},
-                   theme_.muted2, 8.0f, 2, false, false, true);
-        if (ui_.ClickArea("vitem-" + row.id, r)) clickedRow = visible[n];
+        if (busy) {
+            gfx_.Text8("下载中…", nui::Rect{r.Right() - 86, r.y + 8, 76, 16}, theme_.accent, 8.0f,
+                       2, false, false, true);
+        } else {
+            gfx_.Text8(VersionTypeLabel(row.type), nui::Rect{r.Right() - 64, r.y + 8, 54, 16},
+                       theme_.muted2, 8.0f, 2, false, false, true);
+        }
+        // 正在下载/校验的条目不可被选中为当前版本，等待后台完成后再开放。
+        if (!busy && ui_.ClickArea("vitem-" + row.id, r)) clickedRow = visible[n];
     }
     ui_.EndScroll();
     if (visible.empty()) {
@@ -1976,6 +1994,7 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
             const std::string loaderName = chosen ? chosen->label : std::string("加载器");
             const bool chosenAvailable = chosen && chosen->available;
             const bool loadersPending = loadersLoading_ && loaders_.empty();
+            const bool panelBusy = IsVersionBusy(current->id);
             std::string primaryLabel;
             if (chosenKey == "vanilla") {
                 primaryLabel = current->installed ? "重新下载此版本" : "下载此版本";
@@ -1984,7 +2003,9 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
                 primaryLabel = "安装 " + loaderName + (showVer.empty() ? "" : " " + showVer);
             }
             if (loadersPending) primaryLabel = "正在加载加载器…";
-            if (ui_.Primary("ver-install", nui::Rect{cx, y, cw, 36}, primaryLabel, !chosenAvailable || loadersPending)) {
+            if (panelBusy) primaryLabel = "正在下载或校验…";
+            if (ui_.Primary("ver-install", nui::Rect{cx, y, cw, 36}, primaryLabel,
+                            !chosenAvailable || loadersPending || panelBusy)) {
                 loaderIndex = static_cast<int>(100);
             }
             y += 42;
@@ -2000,8 +2021,11 @@ void Shell::VersionPanel(nui::Rect right, const VersionRow* current, bool instal
         } else {
             // 已安装页：实例状态 + 全部实例操作，一屏排完不滚动
             const bool isCurrent = current->id == CurrentVersionId();
+            const bool panelBusy = IsVersionBusy(current->id);
             if (ui_.Primary("inst-use", nui::Rect{cx, y, cw, 34},
-                            isCurrent ? "当前正在使用" : "设为当前使用")) {
+                            panelBusy ? "正在下载或校验…"
+                                      : (isCurrent ? "当前正在使用" : "设为当前使用"),
+                            panelBusy)) {
                 useVersionId = current->id;
             }
             y += 42;

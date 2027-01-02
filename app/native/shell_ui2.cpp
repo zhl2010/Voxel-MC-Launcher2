@@ -656,9 +656,15 @@ void Shell::PageModpacks(nui::Rect area) {
 
     if (installIndex >= 0 && installIndex < static_cast<int>(search_.size())) {
         const std::string projectId = search_[static_cast<size_t>(installIndex)].projectId;
+        const std::string packTaskId = "modpack:" + projectId;
+        const std::string packTitle = search_[static_cast<size_t>(installIndex)].title;
+        taskDisplayNames_[packTaskId] = packTitle.empty() ? projectId : packTitle;
+        dismissedTaskIds_.erase(packTaskId);
+        BeginTask(packTaskId);
         api_->Call("mods_versions", Json{{"payload", Json{{"projectId", projectId}}}},
-                   [this, projectId](bool ok, const Json& data, const std::string& error) {
+                   [this, projectId, packTaskId](bool ok, const Json& data, const std::string& error) {
             if (!ok) {
+                FinishTask(packTaskId, false, error);
                 ShowToast("获取整合包版本失败：" + error, true);
                 return;
             }
@@ -668,18 +674,19 @@ void Shell::PageModpacks(nui::Rect area) {
                 if (!versionId.empty()) break;
             }
             if (versionId.empty()) {
+                FinishTask(packTaskId, false, "没有可下载版本");
                 ShowToast("这个整合包没有可下载版本", true);
                 return;
             }
             Json payload{{"projectId", projectId}, {"versionId", versionId}};
             if (!importName_.empty()) payload["name"] = importName_;
             // 重新发起同一整合包时恢复它的进度行（之前点过取消/清除会记入 dismissedTaskIds_）
-            dismissedTaskIds_.erase("modpack:" + projectId);
+            dismissedTaskIds_.erase(packTaskId);
             api_->Call("modpack_install", Json{{"payload", payload}},
-                       [this, projectId](bool installed, const Json& result, const std::string& err) {
+                       [this, projectId, packTaskId](bool installed, const Json& result, const std::string& err) {
                 // 成功/失败/取消都必须收尾任务行；否则取消或外层下载失败时任务中心会永远停在最后一个进度、
                 // 既不显示“失败”也不会自动清理，用户以为后台还在跑。
-                FinishTask("modpack:" + projectId, installed, err);
+                FinishTask(packTaskId, installed, err);
                 if (!installed) {
                     ShowToast("整合包安装失败：" + err, true);
                     return;
@@ -2177,8 +2184,8 @@ void Shell::DrawModPicker(nui::Rect content) {
                    nui::Rect{card.x + 18, infoY, w - 36, 20}, theme_.text, 11.0f, 0, true);
         infoY += 24;
         if (!requiredDeps.empty()) {
-            gfx_.Text8("这个版本缺少以下必需前置（不会自动安装，点击右侧「跳转」前往安装）：",
-                       nui::Rect{card.x + 18, infoY, w - 36, 18}, theme_.textSoft, 10.0f, 0, true);
+            gfx_.Text8("这个版本缺少以下前置（仅作提示，不会自动安装；仍可直接下载，缺少前置可能导致无法生效）：",
+                       nui::Rect{card.x + 18, infoY, w - 36, 18}, theme_.textSoft, 9.2f, 0, true);
             infoY += 22;
             size_t shownRequired = 0;
             for (size_t di = 0; di < requiredDeps.size(); ++di) {
@@ -2207,7 +2214,7 @@ void Shell::DrawModPicker(nui::Rect content) {
             }
             if (shownRequired < requiredDeps.size()) {
                 gfx_.Text8("还有 " + std::to_string(requiredDeps.size() - shownRequired) +
-                               " 个必需前置未显示，请选择更合适的游戏版本/加载器或先安装这些前置。",
+                               " 个缺少的前置未显示，仍可直接下载安装。",
                            nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.muted, 8.5f);
                 infoY += 18;
             }
@@ -2239,14 +2246,11 @@ void Shell::DrawModPicker(nui::Rect content) {
             }
             gfx_.Text8(note, nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.danger, 8.5f);
         }
-        const bool blockedByDeps = !requiredDeps.empty();
-        if (!blockedByDeps &&
-            ui_.Primary("modpk-install", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32}, "安装")) {
+        // 缺少前置只提示、不拦截下载：玩家可以先下载目标版本，再自行决定是否补装前置。
+        const bool hasMissingDeps = !requiredDeps.empty();
+        if (ui_.Primary("modpk-install", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32},
+                        hasMissingDeps ? "仍然下载" : "安装")) {
             action = 1000;
-        }
-        if (blockedByDeps) {
-            ui_.Primary("modpk-install-blocked", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32},
-                        "请先安装缺少的前置", true);
         }
         if (ui_.GhostButton("modpk-cancel", nui::Rect{card.Right() - 282, card.Bottom() - 44, 82, 32}, "取消")) {
             action = 1001;

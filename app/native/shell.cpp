@@ -767,7 +767,15 @@ void Shell::SaveSetting(const std::string& key, const Json& value) {
 
 // ------------------------------------------------------------------ 动作
 
+bool Shell::IsVersionBusy(const std::string& id) const {
+    return !id.empty() && busyVersions_.count(id) != 0;
+}
+
 void Shell::SelectVersion(const std::string& id) {
+    if (IsVersionBusy(id)) {
+        ShowToast("版本 " + id + " 正在下载或校验中，请等待完成后再选择", true);
+        return;
+    }
     selectedVersion_ = id;
     contentTarget_ = id;
     SaveSetting("version", id);
@@ -791,6 +799,10 @@ void Shell::Launch() {
     const std::string id = CurrentVersionId();
     if (id.empty()) {
         ShowToast("请先选择一个 Minecraft 版本", true);
+        return;
+    }
+    if (IsVersionBusy(id)) {
+        ShowToast("版本 " + id + " 正在下载或校验中，请等待完成后再启动", true);
         return;
     }
 
@@ -828,26 +840,38 @@ void Shell::Launch() {
 }
 
 void Shell::InstallSelected() {
-        if (!loaderInstallPendingId_.empty()) {
+    if (!loaderInstallPendingId_.empty()) {
         ShowToast("正在安装加载器 " + loaderInstallPendingId_ + "，请稍候再试", true);
         return;
     }
 
     const VersionRow* row = CurrentVersion();
     if (!row) return;
-    dismissedTaskIds_.erase("install:" + row->id);
-    ShowToast("开始下载 " + row->id);
-    api_->Call("versions_install", Json{{"versionId", row->id}},
-               [this, row](bool ok, const Json&, const std::string& error) {
-        FinishTask("install:" + row->id, ok, error);
+    const std::string id = row->id;
+    if (IsVersionBusy(id)) {
+        ShowToast("版本 " + id + " 正在下载或校验中，请等待完成", true);
+        return;
+    }
+    busyVersions_.insert(id);
+    dismissedTaskIds_.erase("install:" + id);
+    BeginTask("install:" + id);
+    ShowToast("开始下载 " + id);
+    api_->Call("versions_install", Json{{"versionId", id}},
+               [this, id](bool ok, const Json&, const std::string& error) {
+        // 只有后台安装真正结束（成功、失败或取消已生效）才解除占用。
+        busyVersions_.erase(id);
+        FinishTask("install:" + id, ok, error);
         if (!ok) {
             ShowToast("安装失败：" + error, true);
             AddLog("ERROR", "安装失败：" + error);
+            Invalidate();
             return;
         }
         ShowToast("安装完成");
         RefreshVersions(false);
+        Invalidate();
     });
+    Invalidate();
 }
 
 void Shell::VerifySelected() {
@@ -863,12 +887,20 @@ void Shell::VerifySelected() {
 
 void Shell::VerifyVersion(const std::string& id) {
     if (id.empty()) return;
+    if (IsVersionBusy(id)) {
+        ShowToast("版本 " + id + " 正在下载或校验中，请等待完成", true);
+        return;
+    }
+    busyVersions_.insert(id);
     dismissedTaskIds_.erase("verify:" + id);
     dismissedTaskIds_.erase("install:" + id);
+    BeginTask("verify:" + id, "等待校验…");
     ShowToast("开始校验 " + id);
     api_->Call("game_verify", Json{{"versionId", id}},
                [this, id](bool ok, const Json& data, const std::string& error) {
+        busyVersions_.erase(id);
         FinishTask("verify:" + id, ok, error);
+        Invalidate();
         if (!ok) {
             ShowToast("校验失败：" + error, true);
             return;
@@ -908,6 +940,11 @@ void Shell::InstallLoader(const std::string& loaderKey) {
 
     // 必须挂在最底层的原版版本上，避免实例套实例
     std::string gameVersion = row->local && !row->baseVersion.empty() ? row->baseVersion : row->id;
+    if (IsVersionBusy(row->id) || IsVersionBusy(gameVersion)) {
+        ShowToast("版本 " + (IsVersionBusy(row->id) ? row->id : gameVersion) +
+                      " 正在下载或校验中，请等待完成", true);
+        return;
+    }
     Json payload{{"gameVersion", gameVersion},
                  {"loader", loaderKey},
                  {"loaderVersion", selectedLoaderVersion_.empty() ? loader->version : selectedLoaderVersion_},
@@ -916,21 +953,27 @@ void Shell::InstallLoader(const std::string& loaderKey) {
     dismissedTaskIds_.erase("loader:" + gameVersion);
     loaderInstallPendingId_ = JStr(payload, "customName");
     if (loaderInstallPendingId_.empty()) loaderInstallPendingId_ = gameVersion + "-" + loaderKey;
+    busyVersions_.insert(gameVersion);
+    BeginTask("loader:" + gameVersion);
     ShowToast("开始安装 " + loader->label + " 加载器");
     api_->Call("loader_install", Json{{"payload", payload}},
                [this, gameVersion](bool ok, const Json& data, const std::string& error) {
+        busyVersions_.erase(gameVersion);
         FinishTask("loader:" + gameVersion, ok, error);
         loaderInstallPendingId_.clear();
         if (!ok) {
             ShowToast("加载器安装失败：" + error, true);
             AddLog("ERROR", "加载器安装失败：" + error);
+            Invalidate();
             return;
         }
         const std::string id = JStr(data, "id");
         ShowToast("加载器安装完成：" + id);
         RefreshVersions(true);
         if (!id.empty()) SelectVersion(id);
+        Invalidate();
     });
+    Invalidate();
 }
 
 void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersionId) {
@@ -959,6 +1002,7 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
     const std::string displayName = !row.title.empty() ? row.title : (!row.slug.empty() ? row.slug : row.projectId);
     taskDisplayNames_[taskId] = displayName;
     dismissedTaskIds_.erase(taskId);
+    BeginTask(taskId);
     api_->Call("mods_install", Json{{"payload", payload}},
                [this, row](bool installed, const Json& data, const std::string& err) {
         FinishTask("mod:" + row.projectId, installed, err);
@@ -1097,7 +1141,15 @@ void Shell::ImportModpack(const std::string& path) {
     if (path.empty()) return;
     Json payload{{"path", path}};
     if (!importName_.empty()) payload["name"] = importName_;
-    dismissedTaskIds_.erase("modpack:" + path);
+    const std::string taskId = "modpack:" + path;
+    std::string packLabel = importName_;
+    if (packLabel.empty()) {
+        const size_t slash = path.find_last_of("\\/");
+        packLabel = slash == std::string::npos ? path : path.substr(slash + 1);
+    }
+    taskDisplayNames_[taskId] = packLabel;
+    dismissedTaskIds_.erase(taskId);
+    BeginTask(taskId);
     ShowToast("开始导入整合包");
     api_->Call("modpack_import", Json{{"payload", payload}},
                [this, path](bool ok, const Json& data, const std::string& error) {
@@ -1337,6 +1389,48 @@ void Shell::OnGameEvent(const std::string& type, const Json& data) {
     }
 }
 
+void Shell::BeginTask(const std::string& taskId, const std::string& detail) {
+    if (taskId.empty()) return;
+    auto it = std::find_if(tasks_.begin(), tasks_.end(),
+                           [&](const TaskRow& row) { return row.taskId == taskId; });
+    if (it == tasks_.end()) {
+        TaskRow row;
+        row.taskId = taskId;
+        if (taskId.rfind("install:", 0) == 0) {
+            row.name = "安装版本 " + taskId.substr(8);
+        } else if (taskId.rfind("verify:", 0) == 0) {
+            row.name = "校验版本 " + taskId.substr(7);
+        } else if (taskId.rfind("loader:", 0) == 0) {
+            row.name = "安装加载器 " + taskId.substr(7);
+        } else if (taskId.rfind("mod:", 0) == 0) {
+            auto nameIt = taskDisplayNames_.find(taskId);
+            row.name = (nameIt != taskDisplayNames_.end() && !nameIt->second.empty())
+                           ? "安装 " + nameIt->second
+                           : std::string("安装模组内容");
+        } else if (taskId.rfind("modpack:", 0) == 0) {
+            auto nameIt = taskDisplayNames_.find(taskId);
+            row.name = (nameIt != taskDisplayNames_.end() && !nameIt->second.empty())
+                           ? "安装 " + nameIt->second
+                           : std::string("导入整合包");
+        } else if (taskId.rfind("launch:", 0) == 0) {
+            row.name = "启动游戏";
+        } else {
+            row.name = taskId;
+        }
+        tasks_.push_back(std::move(row));
+        it = tasks_.end() - 1;
+    }
+    // 同一任务重新发起时清掉上一次的完成/失败状态，回到等待队列。
+    it->detail = detail.empty() ? std::string("等待下载…") : detail;
+    it->error.clear();
+    it->percent = 0;
+    it->speed = 0;
+    it->finished = false;
+    it->failed = false;
+    it->touchedAt = GetTickCount64();
+    Invalidate();
+}
+
 void Shell::UpdateTask(const Json& data) {
     const std::string taskId = JStr(data, "taskId");
     if (taskId.empty()) return;
@@ -1372,7 +1466,10 @@ void Shell::UpdateTask(const Json& data) {
                            ? "安装 " + nameIt->second
                            : std::string("安装模组内容");
         } else if (taskId.rfind("modpack:", 0) == 0) {
-            row.name = "导入整合包";
+            auto nameIt = taskDisplayNames_.find(taskId);
+            row.name = (nameIt != taskDisplayNames_.end() && !nameIt->second.empty())
+                           ? "安装 " + nameIt->second
+                           : std::string("导入整合包");
         } else if (taskId.rfind("loading:", 0) == 0) {
             row.name = "加载器";
         } else if (taskId.rfind("launch:", 0) == 0) {

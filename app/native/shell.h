@@ -156,6 +156,8 @@ class Shell {
     void VerifySelected();
     void VerifyVersion(const std::string& id);
     void InstallLoader(const std::string& loaderKey);
+    // 该版本是否正在下载、校验或安装加载器；进行期间禁止被选为当前版本或启动。
+    bool IsVersionBusy(const std::string& id) const;
     const LoaderRow* SelectedLoader() const;
     void InstallProject(const SearchRow& row, const std::string& versionId = std::string());
     void OpenModVersions(const SearchRow& row, bool keepHistory = false);
@@ -177,6 +179,8 @@ class Shell {
     // ---- 事件
     void OnEvent(const std::string& name, const Json& payload);
     void OnGameEvent(const std::string& type, const Json& data);
+    // 在后台调用真正开始前先登记任务行：被同实例互斥锁/排队阻塞、尚未产出进度事件的下载也会立即显示。
+    void BeginTask(const std::string& taskId, const std::string& detail = "等待下载…");
     void UpdateTask(const Json& data);
     void FinishTask(const std::string& taskId, bool ok, const std::string& error = std::string());
     void AddLog(const std::string& level, const std::string& message);
@@ -329,6 +333,9 @@ class Shell {
     std::string selectedLoaderVersion_;  // 已选加载器具体版本；空 = 默认最新版
     bool loaderVersionPickerOpen_ = false;  // 加载器版本选择弹窗
     std::string loaderInstallPendingId_;  // 正在安装的加载器目标实例；非空时阻止重复点击并发安装
+    // 正在下载/校验/安装加载器的版本 id。任务列表可被用户清除或标记取消，
+    // 这份集合只在后台回调真正结束后才移除，避免取消尚未落盘时误允许启动或重复安装。
+    std::set<std::string> busyVersions_;
     std::string installedSelected_;    // 已安装页右侧面板正在编辑的版本
     std::string panelBufferId_;        // 面板上次同步过的版本，用于刷新名字输入框
     std::string versionFilter_;

@@ -1128,6 +1128,22 @@ void Commands::Register() {
             return;
         }
         const nlohmann::json current = Snapshot();
+        const std::string launchVersion = current.value("version", std::string());
+        // 后端兜底：该版本正在下载/校验/安装加载器时拒绝启动，避免界面状态滞后或重复调用
+        // 让游戏进程在文件尚未写入完整时启动。任务结束（含取消真正生效）后自动放行。
+        if (!launchVersion.empty()) {
+            bool versionBusy = false;
+            {
+                std::lock_guard<std::mutex> lock(downloadCancelsMutex_);
+                versionBusy = downloadCancels_.count("install:" + launchVersion) != 0 ||
+                              downloadCancels_.count("verify:" + launchVersion) != 0 ||
+                              downloadCancels_.count("loader:" + launchVersion) != 0;
+            }
+            if (versionBusy) {
+                reply.Fail("版本 " + launchVersion + " 正在下载或校验中，请等待完成后再启动");
+                return;
+            }
+        }
 
         // 正版登录的令牌一般 24 小时后失效：临近过期就先在后台续一次，
         // 免得用户隔一天点启动才被踢回来重登。
@@ -1157,7 +1173,6 @@ void Commands::Register() {
 
         // 本地皮肤：统一用资源包替换游戏默认贴图，原版和装模组的版本走同一条路，
 // 不额外装任何东西。代价是只在自己屏幕上生效。
-        const std::string launchVersion = current.value("version", std::string());
         if (!launchVersion.empty()) {
             const std::wstring runtimeDir =
                 voxel::RuntimeDirFor(current, gameDir, launchVersion);
