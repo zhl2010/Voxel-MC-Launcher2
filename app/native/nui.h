@@ -344,6 +344,7 @@ class Ui {
 
   private:
     bool Hotspot(const std::string& id, Rect r, bool clickable);
+    bool InsideClip(float x, float y) const;
     void DrawInputFrame(Rect r, bool hover, bool focused, const std::string& id);
 
     std::string focus_;
@@ -359,6 +360,9 @@ class Ui {
     bool clickConsumed_ = false;
     float scrollContentY_ = 0;
     int clipDepth_ = 0;
+    // 滚动视图的裁剪区：绘制已经裁剪，命中测试也必须遵守，否则滚出视口的旧按钮会
+    // 在搜索框/页头位置抢占点击（例如点“搜索”却触发上方滚走的“安装”）。
+    std::vector<Rect> clipRects_;
 };
 
 std::wstring Widen(const std::string& s);

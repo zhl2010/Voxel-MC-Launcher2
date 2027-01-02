@@ -269,10 +269,16 @@ void Commands::Register() {
         const nlohmann::json payload =
             args.contains("payload") ? args["payload"] : nlohmann::json::object();
         try {
+            const nlohmann::json current = Snapshot();
             if (payload.value("source", std::string("modrinth")) == "curseforge") {
-                reply.Ok(voxel::curseforge::Versions(Snapshot(), payload));
+                reply.Ok(voxel::curseforge::Versions(current, payload));
             } else {
-                reply.Ok(voxel::mods::Versions(Snapshot(), payload));
+                // 给依赖检查补充本机游戏目录上下文；目标实例由前端 payload.targetVersionId 指定。
+                nlohmann::json enriched = payload;
+                if (!enriched.contains("gameDir")) {
+                    enriched["gameDir"] = voxel::WideToUtf8(voxel::ResolveGameDir(current));
+                }
+                reply.Ok(voxel::mods::Versions(current, enriched));
             }
         } catch (const std::exception& error) {
             reply.Fail(error.what());

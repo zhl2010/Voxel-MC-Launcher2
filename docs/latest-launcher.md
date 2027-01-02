@@ -114,14 +114,14 @@ sudo apt-get install -y build-essential cmake pkg-config libgtk-3-dev libwebkit2
 
 ## 六、开源协议与作者承诺
 
-本项目采用 **PolyForm Noncommercial License 1.0.0**（源码公开、非商业许可）。
+本项目采用 **GNU General Public License v3.0 或更新版本（GPL-3.0-or-later）**，SPDX 标识：`GPL-3.0-or-later`。
 
-**作者 zhl2010 承诺：Voxel Launcher 2 永久免费开放源代码。**
+**作者 zhl2010 承诺：Voxel Launcher 2 官方主线源码持续公开。**
 
-- 主线源码永久公开，个人游玩、学习研究、业余爱好项目及公益/教育/研究机构等非商业用途永久免费；
-- 不设付费门槛，不会把个人非商业使用改成收费；
-- 禁止出售、付费分发、商业产品捆绑等商业使用，商业授权需联系作者；
-- 分发时须保留版权声明与协议文本。
+- 可以按 GPL 条款自由使用、研究、修改和分发本软件，包括商业用途；
+- 商业使用不需要另行购买授权，但分发时必须履行 GPL 义务；
+- 分发软件或修改版时，须提供对应源码（或 GPL 要求的源码获取方式）、保留版权与许可声明、标注修改，并保持衍生作品继续按 GPL 授权；
+- GPL 是 OSI 认可的开源许可证，详细权利义务以许可证原文为准。
 
 完整协议与说明见仓库根目录 `LICENSE`、`NOTICE.md`。
 

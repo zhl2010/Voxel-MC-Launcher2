@@ -13,6 +13,13 @@ namespace {
 constexpr float kPad = 28.0f;
 constexpr float kSidePad = 32.0f;
 
+// 浮层/弹层/下拉面板必须使用不透明实底：玻璃主题下 theme_.panel 可能是半透明的，
+// 直接叠在底层列表或卡片上会让两层文字互相透出、无法阅读。半透明染色只保留给背景上的普通面板。
+nui::Color SolidSurface(nui::Color color) {
+    color.a = 1.0f;
+    return color;
+}
+
 std::string JoinText(const std::string& a, const std::string& b, const char* sep = " · ") {
     if (a.empty()) return b;
     if (b.empty()) return a;
@@ -213,6 +220,9 @@ void Shell::PageContent(nui::Rect area) {
             search_.clear();
             contentLoadedKey_.clear();
             contentLoadedQuery_.clear();
+            contentPage_ = 1;
+            contentLoadedPage_ = 1;
+            contentTotal_ = 0;
         }
     }
     ui_.InputText("content-query",
@@ -236,14 +246,23 @@ void Shell::PageContent(nui::Rect area) {
     const bool autoPopular = contentQuery_.empty() && !searchLoading_ &&
         (contentLoadedKey_ != searchKey || !contentLoadedQuery_.empty());
     if (triggerSearch || autoPopular) {
+        // 新搜索/新筛选总是回到第 1 页；翻页则保留当前查询条件。
+        contentPage_ = 1;
+        contentLoadedPage_ = 1;
+    }
+    constexpr int kContentPageSize = 20;
+    const bool contentPageChanged = contentPage_ != contentLoadedPage_;
+    if (triggerSearch || autoPopular || contentPageChanged) {
         Json payload{{"query", contentQuery_}, {"projectType", contentTab_},
-                     {"source", contentSource_}, {"limit", 20}, {"offset", 0}};
+                     {"source", contentSource_}, {"limit", kContentPageSize},
+                     {"offset", (contentPage_ - 1) * kContentPageSize}};
         if (!searchGameVersion.empty()) payload["gameVersion"] = searchGameVersion;
         if (!searchLoader.empty()) payload["loader"] = searchLoader;
         const std::string query = contentQuery_;
         const unsigned request = ++searchRequest_;
         contentLoadedKey_ = searchKey;
         contentLoadedQuery_ = query;
+        contentLoadedPage_ = contentPage_;
         searchLoading_ = true;
         api_->Call("mods_search", Json{{"payload", payload}},
                    [this, request, query](bool ok, const Json& data, const std::string& error) {
@@ -255,6 +274,7 @@ void Shell::PageContent(nui::Rect area) {
                 Invalidate();
                 return;
             }
+            contentTotal_ = JInt(data, "total");
             search_.clear();
             for (const auto& item : JArr(data, "hits")) {
                 SearchRow row;
@@ -269,6 +289,9 @@ void Shell::PageContent(nui::Rect area) {
                 row.downloads = JInt(item, "downloads");
                 search_.push_back(std::move(row));
             }
+            const int gotTotal = std::max(contentTotal_, (contentPage_ - 1) * kContentPageSize +
+                                                             static_cast<int>(search_.size()));
+            contentTotal_ = gotTotal;
             if (search_.empty() && !query.empty()) ShowToast("没有搜到结果，换个关键词试试", true);
             Invalidate();
         });
@@ -280,18 +303,22 @@ void Shell::PageContent(nui::Rect area) {
     ui_.Card(left);
     gfx_.Text8("搜索结果", nui::Rect{left.x + 16, left.y + 10, 200, 16}, theme_.muted2, 8.5f, 0,
                false, false, true);
+    const int contentTotalShown = std::max(contentTotal_, (contentPage_ - 1) * kContentPageSize +
+                                                                 static_cast<int>(search_.size()));
     gfx_.Text8(searchLoading_ ? (contentSource_ == "curseforge" ? "正在查询 CurseForge…" : "正在查询 Modrinth…")
-                              : std::to_string(search_.size()) + " 条结果",
+                              : std::to_string(contentTotalShown) + " 条结果",
                nui::Rect{left.Right() - 180, left.y + 10, 164, 16}, theme_.muted2, 8.5f, 2);
 
-    nui::Rect leftView = left.Pad(1, 32, 6, 6);
+    constexpr float kPageFooterH = 44.0f;
+    nui::Rect leftView{left.x + 1, left.y + 32, left.w - 7, std::max(1.0f, left.h - 32 - kPageFooterH - 1)};
     const bool twoColumns = contentTab_ == "mod";
     const int hitCols = twoColumns ? 2 : 1;
     const float hitGap = twoColumns ? 12.0f : 0.0f;
     const float hitH = twoColumns ? 88.0f : 78.0f;
     const float hitW = (leftView.w - hitGap * static_cast<float>(hitCols - 1)) / static_cast<float>(hitCols);
     const int hitRows = (static_cast<int>(search_.size()) + hitCols - 1) / hitCols;
-    const float hitTop = ui_.BeginScroll("content-hits", leftView, hitH * static_cast<float>(hitRows) + 8);
+    const float hitTop = ui_.BeginScroll("content-hits-" + std::to_string(contentPage_), leftView,
+                                         hitH * static_cast<float>(hitRows) + 8);
     int installIndex = -1;
     if (searchLoading_ && search_.empty()) {
         ui_.Skeleton(nui::Rect{leftView.x + 8, leftView.y + 6, leftView.w - 30, leftView.h - 12}, 5,
@@ -351,6 +378,31 @@ void Shell::PageContent(nui::Rect area) {
                                                    : "输入关键词后点「搜索」，结果来自 Modrinth 官方接口",
                    nui::Rect{leftView.x + 18, leftView.y + 14, 460, 18}, theme_.muted, 9.5f);
     }
+    // 分页栏：每页固定 20 条，由服务端 limit/offset 分页；切换条件/来源/分类时回到第一页。
+    {
+        const int pageSize = kContentPageSize;
+        const int totalForPages = std::max(contentTotalShown, pageSize);
+        const int totalPages = std::max(1, (totalForPages + pageSize - 1) / pageSize);
+        const int currentPage = std::clamp(contentPage_, 1, totalPages);
+        nui::Rect footer{left.x + 1, left.Bottom() - kPageFooterH, left.w - 2, kPageFooterH - 1};
+        gfx_.HLine(footer.x, footer.Right(), footer.y, theme_.line);
+        const bool canPrev = currentPage > 1 && !searchLoading_;
+        const bool canNext = currentPage < totalPages && !searchLoading_;
+        if (ui_.GhostButton("content-page-prev", nui::Rect{footer.x + 14, footer.y + 8, 82, 28},
+                            "‹ 上一页", !canPrev, nui::Icon::None, 9.5f) && canPrev) {
+            contentPage_ = currentPage - 1;
+            Invalidate();
+        }
+        if (ui_.GhostButton("content-page-next", nui::Rect{footer.Right() - 96, footer.y + 8, 82, 28},
+                            "下一页 ›", !canNext, nui::Icon::None, 9.5f) && canNext) {
+            contentPage_ = currentPage + 1;
+            Invalidate();
+        }
+        const std::string pageText = "第 " + std::to_string(currentPage) + " / " +
+                                     std::to_string(totalPages) + " 页 · 每页 " + std::to_string(pageSize) + " 个";
+        gfx_.Text8(pageText, nui::Rect{footer.x + 102, footer.y, footer.w - 204, footer.h}, theme_.muted,
+                   9.0f, 1, false, false, true);
+    }
 
     // 下拉面板最后画，盖在列表之上
     if (contentField_ >= 0 && contentField_ < 3) {
@@ -364,7 +416,7 @@ void Shell::PageContent(nui::Rect area) {
             panel.y = fieldRects_[field].y - panelH - 4;
         }
         popupRect_ = panel;
-        gfx_.Fill(panel, theme_.panel);
+        gfx_.Fill(panel, SolidSurface(theme_.panel));
         gfx_.Frame(panel, theme_.lineStrong);
         nui::Rect view = panel.Deflate(1).Pad(4, 4, 4, 4);
         const float top = ui_.BeginScroll("cf-options", view,
@@ -500,9 +552,12 @@ void Shell::PageModpacks(nui::Rect area) {
     const bool triggerSearch =
         ui_.Primary("pack-search", nui::Rect{panel.x + 326, panel.y + 30, 84, 30}, "搜索");
 
-    nui::Rect packListView{panel.x + 12, panel.y + 68, panel.w - 24, panel.h - 80};
+    constexpr int kPackPageSize = 20;
+    constexpr float kPackFooterH = 40.0f;
+    nui::Rect packListView{panel.x + 12, panel.y + 68, panel.w - 24,
+                           std::max(1.0f, panel.h - 80 - kPackFooterH)};
     const float itemH = 58;
-    const float listTop = ui_.BeginScroll("pack-hits", packListView,
+    const float listTop = ui_.BeginScroll("pack-hits-" + std::to_string(packPage_), packListView,
                                           itemH * static_cast<float>(search_.size()) + 6);
     int installIndex = -1;
     for (size_t i = 0; i < search_.size(); ++i) {
@@ -523,20 +578,56 @@ void Shell::PageModpacks(nui::Rect area) {
     }
     ui_.EndScroll();
     if (search_.empty()) {
-        gfx_.Text8("搜索 Modrinth 上的整合包", nui::Rect{packListView.x + 10, packListView.y + 10,
-                                                        300, 18},
+        gfx_.Text8(packQuery_.empty() ? "当前没有可显示的整合包" : "没有搜到匹配的整合包",
+                   nui::Rect{packListView.x + 10, packListView.y + 10, 300, 18},
                    theme_.muted, 9.5f);
+    }
+    // 整合包搜索分页栏：每页 20 个，由服务端 limit/offset 翻页。
+    {
+        const int totalShown = std::max(packTotal_, (packPage_ - 1) * kPackPageSize +
+                                                         static_cast<int>(search_.size()));
+        const int totalPages = std::max(
+            1, (std::max(totalShown, kPackPageSize) + kPackPageSize - 1) / kPackPageSize);
+        const int currentPage = std::clamp(packPage_, 1, totalPages);
+        nui::Rect footer{panel.x + 13, panel.Bottom() - kPackFooterH - 6, panel.w - 26,
+                         kPackFooterH - 2};
+        gfx_.HLine(footer.x, footer.Right(), footer.y, theme_.line);
+        const bool canPrev = currentPage > 1 && !searchLoading_;
+        const bool canNext = currentPage < totalPages && !searchLoading_;
+        if (ui_.GhostButton("pack-page-prev", nui::Rect{footer.x + 2, footer.y + 6, 82, 26},
+                            "‹ 上一页", !canPrev, nui::Icon::None, 9.5f) && canPrev) {
+            packPage_ = currentPage - 1;
+            Invalidate();
+        }
+        if (ui_.GhostButton("pack-page-next", nui::Rect{footer.Right() - 84, footer.y + 6, 82, 26},
+                            "下一页 ›", !canNext, nui::Icon::None, 9.5f) && canNext) {
+            packPage_ = currentPage + 1;
+            Invalidate();
+        }
+        const std::string pageText = "第 " + std::to_string(currentPage) + " / " +
+                                     std::to_string(totalPages) + " 页 · 每页 " +
+                                     std::to_string(kPackPageSize) + " 个 · 共 " +
+                                     std::to_string(totalShown) + " 个";
+        gfx_.Text8(pageText, nui::Rect{footer.x + 90, footer.y, footer.w - 180, footer.h},
+                   theme_.muted, 9.0f, 1, false, false, true);
     }
 
     const bool packAutoPopular = packQuery_.empty() && !searchLoading_ && packLoadedQuery_ != "";
     if (triggerSearch || packAutoPopular) {
+        packPage_ = 1;
+        packLoadedPage_ = 1;
+    }
+    const bool packPageChanged = packPage_ != packLoadedPage_;
+    if (triggerSearch || packAutoPopular || packPageChanged) {
         const std::string query = packQuery_;
         const unsigned request = ++packSearchRequest_;
         packLoadedQuery_ = query;
+        packLoadedPage_ = packPage_;
         searchLoading_ = true;
         api_->Call("mods_search",
                    Json{{"payload", Json{{"query", query}, {"projectType", "modpack"},
-                                         {"limit", 20}, {"offset", 0}}}},
+                                         {"limit", kPackPageSize},
+                                         {"offset", (packPage_ - 1) * kPackPageSize}}}},
                    [this, request](bool ok, const Json& data, const std::string& error) {
             if (request != packSearchRequest_) return;
             searchLoading_ = false;
@@ -545,6 +636,8 @@ void Shell::PageModpacks(nui::Rect area) {
                 Invalidate();
                 return;
             }
+            packTotal_ = std::max(static_cast<int>(JInt(data, "total")),
+                                  (packPage_ - 1) * kPackPageSize + static_cast<int>(search_.size()));
             search_.clear();
             for (const auto& item : JArr(data, "hits")) {
                 SearchRow row;
@@ -628,7 +721,7 @@ void Shell::PageAccount(nui::Rect area) {
     }
     if (maskClicked) page_ = Page::Home;
 
-    gfx_.Fill(card, theme_.panel);
+    gfx_.Fill(card, SolidSurface(theme_.panel));
     gfx_.Frame(card, theme_.lineStrong);
 
     nui::Rect head = card.Deflate(1).CutTop(58);
@@ -1537,7 +1630,7 @@ void Shell::DrawTasks(nui::Rect content) {
     const float rowH = 56;
     const float panelH = 34 + rowH * static_cast<float>(count) + 8;
     nui::Rect panel{content.Right() - 360, content.Bottom() - panelH - 16, 344, panelH};
-    gfx_.Fill(panel, theme_.panel);
+    gfx_.Fill(panel, SolidSurface(theme_.panel));
     gfx_.Frame(panel, theme_.lineStrong);
     gfx_.Text8("下载任务", nui::Rect{panel.x + 14, panel.y + 8, 160, 18}, theme_.muted2, 8.5f, 0,
                false, false, true);
@@ -1604,7 +1697,7 @@ void Shell::DrawTasks(nui::Rect content) {
 void Shell::DrawToasts(nui::Rect content) {
     if (toast_.empty() || toastAt_ == 0) return;
     nui::Rect box{content.x + 20, content.Bottom() - 56, std::min(520.0f, content.w - 420), 38};
-    gfx_.Fill(box, theme_.panel);
+    gfx_.Fill(box, SolidSurface(theme_.panel));
     gfx_.Frame(box, toastError_ ? theme_.danger : theme_.lineStrong);
     gfx_.Fill(nui::Rect{box.x, box.y, 3, box.h}, toastError_ ? theme_.danger : theme_.accent);
     gfx_.Text8(toast_, box.Pad(16, 0, 14, 0), toastError_ ? theme_.danger : theme_.text, 10.5f, 0,
@@ -1618,7 +1711,7 @@ void Shell::DrawBoot() {
     const float w = 420;
     const float h = bootError_.empty() ? 140.0f : 200.0f;
     nui::Rect box{(full.w - w) / 2, (full.h - h) / 2, w, h};
-    gfx_.Fill(box, theme_.panel);
+    gfx_.Fill(box, SolidSurface(theme_.panel));
     gfx_.Frame(box, theme_.lineStrong);
 
     gfx_.Frame(nui::Rect{box.x + (w - 18) / 2, box.y + 24, 18, 18}, theme_.accent);
@@ -1687,21 +1780,21 @@ void Shell::DrawAgreementModal(nui::Rect full) {
     };
     static const Section sections[] = {
         {"一、协议适用",
-         "Voxel Launcher 2 由 zhl2010 维护，采用 PolyForm Noncommercial License 1.0.0（源码公开、非商业许可）。继续使用本软件，即表示你已阅读并同意本协议及随软件分发的 LICENSE、NOTICE.md；如不同意，请选择“不同意并退出”。"},
-        {"二、非商业使用",
-         "允许个人游玩、学习研究、实验、业余爱好及公益、教育、研究机构等非商业用途；这些用途永久免费。未经作者事先书面授权，不得出售本软件、收费分发、将其作为付费产品或服务的组成部分，或用于其他商业用途。"},
-        {"三、分发与修改",
-         "你可以为非商业目的修改本软件或制作衍生作品；分发软件或修改版时，必须附带本协议文本或协议链接，保留 Required Notice、版权声明及其他权利声明，不得删除、隐藏或篡改。"},
+         "Voxel Launcher 2 由 zhl2010 维护，采用 GNU General Public License v3.0 或更新版本（GPL-3.0-or-later）。本弹层用于告知许可与使用须知；继续使用即表示你已阅读 LICENSE 与 NOTICE.md 中的许可说明。GPL 赋予你的权利不因本提示而减少；如不同意，请选择“不同意并退出”。"},
+        {"二、自由使用与商业使用",
+         "在遵守 GPL 的前提下，你可以将本软件用于个人、学习、研究、公益或商业等任何目的，也可以研究、修改和分发本软件。商业使用无需向作者另行购买授权，但分发时仍须履行 GPL 规定的义务。"},
+        {"三、分发与源码义务",
+         "分发本软件、修改版或衍生作品时，必须提供对应的完整源码或 GPL 要求的源码获取方式，附带 GPL 许可证文本，保留版权与许可声明，标注自己修改过的文件，并确保衍生作品整体继续按 GPL 授权；不得附加限制接收者行使 GPL 权利的条款。"},
         {"四、非官方声明与第三方规则",
          "本软件是非官方 Minecraft 启动器，与 Mojang Studios、Microsoft 没有关联、合作或背书关系；Minecraft 是 Mojang Studios 的商标。下载、登录、安装模组或整合包以及启动游戏时，你还需要遵守游戏官方用户协议、第三方资源许可及适用法律。"},
         {"五、账户与本地数据",
          "离线账户的自定义皮肤仅保存在本机，只对离线账户生效。Microsoft 正版登录使用微软官方设备码流程，启动器不接触或保存你的微软密码；登录令牌、配置、皮肤与日志等数据保存在本机用户数据目录中，退出账户会清除本地登录凭据。"},
         {"六、使用风险",
-         "请从官方仓库或可信来源获取本软件，并自行判断第三方整合包、模组、光影、镜像源与服务器内容的安全性。启动器仅提供下载、安装、管理与启动辅助，不对第三方内容及其造成的数据丢失或账号风险负责。"},
-        {"七、免责声明",
-         "在法律允许的最大范围内，本软件按“现状”提供，不附带任何明示或默示的担保，包括适销性、特定用途适用性及不侵权担保。作者不对因使用、无法使用本软件或依赖其下载内容而产生的任何直接、间接或附带损失承担责任。"},
-        {"八、协议变更",
-         "如果未来版本对协议作出重要变更，启动器将在更新后再次提示。变更生效后你继续使用本软件，视为接受更新后的协议；如不同意，应停止使用并退出。"},
+         "请从官方仓库或可信来源获取本软件，并自行判断第三方整合包、模组、光影、镜像源与服务器内容的安全性；下载、安装、管理或启动第三方内容前，请自行核实其许可证与安全性。"},
+        {"七、无担保与责任限制",
+         "本软件按“现状”提供，不附带任何明示或默示的担保，包括适销性、特定用途适用性及不侵权担保。GPLv3 第 15、16 条对担保免责与责任限制作出规定，完整内容以随软件分发的 LICENSE 为准。"},
+        {"八、许可文本的效力",
+         "本弹层与 NOTICE.md 是便于理解的说明，不构成对 GPL 的修改或替代。若本说明与 LICENSE 中的 GPL 条款存在冲突，以 GPL 条款为准；你可以选择遵守 GNU GPL v3 或任何更新版本的条款。"},
     };
 
     // 全窗遮罩：只压暗背景，不替换底层内容，保证是“弹出协议”而不是切到新页面。
@@ -1817,7 +1910,7 @@ void Shell::DrawIconPicker(nui::Rect content) {
     const float w = cols * cellW + (cols - 1) * gap + 36.0f;
     const float h = static_cast<float>(rows) * cellH + (rows - 1) * gap + 122.0f;
     nui::Rect card{content.x + (content.w - w) / 2, content.y + (content.h - h) / 2, w, h};
-    gfx_.Fill(card, theme_.panel);
+    gfx_.Fill(card, SolidSurface(theme_.panel));
     gfx_.Frame(card, theme_.lineStrong);
     gfx_.Text8("选择版本图标", nui::Rect{card.x + 18, card.y + 12, 260, 22}, theme_.text, 13.0f, 0, true);
     const nui::Rect close{card.Right() - 38, card.y + 10, 26, 26};
@@ -1912,7 +2005,7 @@ void Shell::DrawLoaderVersionPicker(nui::Rect content) {
         if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("lver-mask-" + std::to_string(i), strips[i])) closeByMask = true;
     }
     if (closeByMask) { loaderVersionPickerOpen_ = false; return; }
-    gfx_.Fill(card, theme_.panel);
+    gfx_.Fill(card, SolidSurface(theme_.panel));
     gfx_.Frame(card, theme_.lineStrong);
     gfx_.Text8("选择 " + loader->label + " 版本", nui::Rect{card.x + 18, card.y + 12, w - 80, 24},
                theme_.text, 13.0f, 0, true);
@@ -1977,21 +2070,54 @@ void Shell::DrawModPicker(nui::Rect content) {
     for (int i = 0; i < 4; ++i) {
         if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("modpk-mask-" + std::to_string(i), strips[i])) maskClick = true;
     }
-    if (maskClick) { modPickerOpen_ = false; modDepsConfirm_ = false; return; }
-    gfx_.Fill(card, theme_.panel);
+    if (maskClick) {
+        modPickerOpen_ = false;
+        modDepsConfirm_ = false;
+        modPickerBack_.clear();
+        ++modPickerRequest_;
+        return;
+    }
+    gfx_.Fill(card, SolidSurface(theme_.panel));
     gfx_.Frame(card, theme_.lineStrong);
-    gfx_.Text8("选择 " + modPickerTitle_ + " 版本", nui::Rect{card.x + 18, card.y + 12, w - 80, 24},
+    int action = 0;
+    SearchRow jumpRow;
+    bool jumpRequested = false;
+    const bool hasBack = !modPickerBack_.empty();
+    if (hasBack &&
+        ui_.GhostButton("modpk-back", nui::Rect{card.x + 18, card.y + 10, 68, 28}, "‹ 返回", false, nui::Icon::None, 9.5f)) {
+        action = 1002;
+    }
+    const float titleX = hasBack ? card.x + 96 : card.x + 18;
+    gfx_.Text8("选择 " + modPickerTitle_ + " 版本", nui::Rect{titleX, card.y + 12, card.Right() - 48 - titleX, 24},
                theme_.text, 13.0f, 0, true);
     const nui::Rect close{card.Right() - 40, card.y + 10, 28, 28};
-    if (DrawCloseButton("modpk-close", close, 8.0f)) { modPickerOpen_ = false; modDepsConfirm_ = false; return; }
+    if (DrawCloseButton("modpk-close", close, 8.0f)) {
+        modPickerOpen_ = false;
+        modDepsConfirm_ = false;
+        modPickerBack_.clear();
+        ++modPickerRequest_;
+        return;
+    }
     if (!modPickerLoadingProject_.empty()) {
         gfx_.Text8("正在获取可用版本…", nui::Rect{card.x + 18, card.y + 70, w - 36, 24}, theme_.muted, 10.5f);
+        if (action == 1002) {
+            const SearchRow parent = modPickerBack_.back();
+            modPickerBack_.pop_back();
+            OpenModVersions(parent, true);
+        }
         return;
     }
     if (modVersions_.empty()) {
         gfx_.Text8("没有找到适配当前筛选的版本", nui::Rect{card.x + 18, card.y + 70, w - 36, 24}, theme_.muted, 10.5f);
         if (ui_.GhostButton("modpk-cancel-empty", nui::Rect{card.Right() - 110, card.Bottom() - 44, 92, 30}, "关闭")) {
             modPickerOpen_ = false;
+            modPickerBack_.clear();
+            ++modPickerRequest_;
+        }
+        if (action == 1002) {
+            const SearchRow parent = modPickerBack_.back();
+            modPickerBack_.pop_back();
+            OpenModVersions(parent, true);
         }
         return;
     }
@@ -2006,18 +2132,22 @@ void Shell::DrawModPicker(nui::Rect content) {
         if (name.empty()) name = JStr(d, "versionId");
         return name.empty() ? std::string("未知前置模组") : name;
     };
-    std::vector<const Json*> requiredDeps;
-    std::vector<const Json*> otherDeps;
+    std::vector<const Json*> requiredDeps;   // 只包含尚未满足的必需前置
+    std::vector<const Json*> satisfiedDeps;  // 已安装（按 jar 内真实 modId 判断）的必需前置
+    std::vector<const Json*> optionalDeps;
+    std::vector<const Json*> incompatibleDeps;
     if (selected->dependencies.is_array()) {
         for (const auto& d : selected->dependencies) {
             if (!d.is_object()) continue;
             const std::string depType = JStr(d, "dependencyType");
-            if (depType == "required") requiredDeps.push_back(&d);
-            else if (depType == "optional" || depType == "incompatible") otherDeps.push_back(&d);
+            if (depType == "required") {
+                if (JBool(d, "installed", false)) satisfiedDeps.push_back(&d);
+                else requiredDeps.push_back(&d);
+            } else if (depType == "optional") optionalDeps.push_back(&d);
+            else if (depType == "incompatible") incompatibleDeps.push_back(&d);
         }
     }
-    int action = 0;
-    if (!modDepsConfirm_) {
+    {
         // 版本列表
         gfx_.Text8("版本（默认最新版）：", nui::Rect{card.x + 18, card.y + 36, w - 36, 16}, theme_.muted2, 8.5f);
         nui::Rect listView{card.x + 14, card.y + 54, w - 28, 200.0f};
@@ -2054,66 +2184,78 @@ void Shell::DrawModPicker(nui::Rect content) {
                    nui::Rect{card.x + 18, infoY, w - 36, 20}, theme_.text, 11.0f, 0, true);
         infoY += 24;
         if (!requiredDeps.empty()) {
-            gfx_.Text8("这个版本需要先安装以下前置模组：", nui::Rect{card.x + 18, infoY, w - 36, 18},
-                       theme_.textSoft, 10.0f, 0, true);
+            gfx_.Text8("这个版本缺少以下必需前置（不会自动安装，点击右侧「跳转」前往安装）：",
+                       nui::Rect{card.x + 18, infoY, w - 36, 18}, theme_.textSoft, 10.0f, 0, true);
             infoY += 22;
-            for (const Json* dep : requiredDeps) {
-                if (infoY > card.Bottom() - 78) break;
-                ui_.Dot(card.x + 25, infoY + 8, 3.0f, theme_.accent);
-                const std::string name = depName(*dep);
-                gfx_.Text8(name, nui::Rect{card.x + 36, infoY, w - 54, 18}, theme_.text, 10.0f, 0, true);
-                infoY += 20;
+            size_t shownRequired = 0;
+            for (size_t di = 0; di < requiredDeps.size(); ++di) {
+                if (infoY > card.Bottom() - 100) break;
+                const Json* dep = requiredDeps[di];
+                ui_.Dot(card.x + 25, infoY + 9, 3.0f, theme_.accent);
+                gfx_.Text8(depName(*dep), nui::Rect{card.x + 36, infoY, w - 160, 20}, theme_.text, 10.0f, 0, true);
+                const std::string depProject = JStr(*dep, "projectId");
+                if (!depProject.empty()) {
+                    if (ui_.MiniButton("modpk-dep-jump-" + std::to_string(di),
+                                       nui::Rect{card.Right() - 100, infoY, 76, 20}, "跳转 ›", false, 1.0f, 9.0f)) {
+                        jumpRow = SearchRow{};
+                        jumpRow.projectId = depProject;
+                        jumpRow.slug = JStr(*dep, "projectSlug");
+                        jumpRow.title = JStr(*dep, "projectName");
+                        if (jumpRow.title.empty()) jumpRow.title = jumpRow.slug.empty() ? depProject : jumpRow.slug;
+                        jumpRow.projectType = "mod";
+                        jumpRow.source = modPickerRow_.source.empty() ? std::string("modrinth") : modPickerRow_.source;
+                        jumpRequested = true;
+                    }
+                } else {
+                    gfx_.Text8("版本依赖", nui::Rect{card.Right() - 100, infoY, 76, 20}, theme_.muted, 8.5f, 2);
+                }
+                ++shownRequired;
+                infoY += 24;
+            }
+            if (shownRequired < requiredDeps.size()) {
+                gfx_.Text8("还有 " + std::to_string(requiredDeps.size() - shownRequired) +
+                               " 个必需前置未显示，请选择更合适的游戏版本/加载器或先安装这些前置。",
+                           nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.muted, 8.5f);
+                infoY += 18;
             }
         } else {
-            gfx_.Text8("这个版本没有必需的前置模组，可以直接安装。", nui::Rect{card.x + 18, infoY, w - 36, 18},
+            gfx_.Text8("这个版本没有缺少的必需前置，可以直接安装。", nui::Rect{card.x + 18, infoY, w - 36, 18},
                        theme_.muted, 9.5f);
             infoY += 20;
         }
-        if (!otherDeps.empty() && infoY <= card.Bottom() - 78) {
-            std::string note = "其他依赖提示（不会自动安装）：";
-            for (size_t di = 0; di < otherDeps.size(); ++di) {
-                const std::string depType = JStr(*otherDeps[di], "dependencyType");
-                note += (di ? "、" : "") + depName(*otherDeps[di]) + (depType == "incompatible" ? "（不兼容）" : "（可选）");
+        if (!satisfiedDeps.empty() && infoY <= card.Bottom() - 96) {
+            std::string note = "已安装、无需重复安装的前置：";
+            for (size_t di = 0; di < satisfiedDeps.size(); ++di) {
+                note += (di ? "、" : "") + depName(*satisfiedDeps[di]);
+            }
+            gfx_.Text8(note, nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.muted, 8.5f);
+            infoY += 18;
+        }
+        if (!optionalDeps.empty() && infoY <= card.Bottom() - 96) {
+            std::string note = "可选前置（不会自动安装）：";
+            for (size_t di = 0; di < optionalDeps.size(); ++di) {
+                note += (di ? "、" : "") + depName(*optionalDeps[di]);
             }
             gfx_.Text8(note, nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.muted2, 8.5f);
+            infoY += 18;
         }
-        if (ui_.Primary("modpk-install", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32},
-                        requiredDeps.empty() ? "安装" : "安装（需要前置模组）")) {
-            if (!requiredDeps.empty()) modDepsConfirm_ = true;
-            else action = 1000;
+        if (!incompatibleDeps.empty() && infoY <= card.Bottom() - 96) {
+            std::string note = "不兼容项（请勿同时安装）：";
+            for (size_t di = 0; di < incompatibleDeps.size(); ++di) {
+                note += (di ? "、" : "") + depName(*incompatibleDeps[di]);
+            }
+            gfx_.Text8(note, nui::Rect{card.x + 18, infoY, w - 36, 16}, theme_.danger, 8.5f);
         }
-        if (ui_.GhostButton("modpk-cancel", nui::Rect{card.Right() - 282, card.Bottom() - 44, 82, 32}, "取消")) {
-            action = 1001;
-        }
-    } else {
-        gfx_.Text8("需要安装前置模组", nui::Rect{card.x + 22, card.y + 52, w - 44, 28}, theme_.text, 15.0f, 0, true);
-        gfx_.Text8("「" + modPickerTitle_ + "」选中的版本必须先有下面的前置模组才能正常运行：",
-                   nui::Rect{card.x + 22, card.y + 88, w - 44, 20}, theme_.textSoft, 10.5f);
-        float dy = card.y + 124;
-        int hidden = 0;
-        for (const Json* dep : requiredDeps) {
-            if (dy > card.Bottom() - 128) { ++hidden; continue; }
-            nui::Rect depRow{card.x + 22, dy, w - 44, 28};
-            gfx_.Fill(depRow, theme_.panelSoft);
-            gfx_.Frame(depRow, theme_.line);
-            gfx_.Fill(nui::Rect{depRow.x, depRow.y, 3, depRow.h}, theme_.accent);
-            gfx_.Text8(depName(*dep), nui::Rect{depRow.x + 14, depRow.y, depRow.w - 100, depRow.h}, theme_.text, 11.0f, 0, true);
-            gfx_.Text8("前置模组", nui::Rect{depRow.Right() - 84, depRow.y, 70, depRow.h}, theme_.accent, 8.5f, 2);
-            dy += 34;
-        }
-        if (hidden > 0) {
-            gfx_.Text8("还有 " + std::to_string(hidden) + " 个必需前置，点击安装时会一并处理。", nui::Rect{card.x + 22, dy, w - 44, 16}, theme_.muted, 8.5f);
-            dy += 20;
-        }
-        gfx_.Text8("点击「安装前置并继续」后，会先安装缺少的前置模组，再安装主模组；已经装过的同名前置会自动跳过。",
-                   nui::Rect{card.x + 22, card.Bottom() - 104, w - 44, 36}, theme_.muted, 9.0f, 0, false, true);
-        if (ui_.Primary("modpk-confirm", nui::Rect{card.Right() - 212, card.Bottom() - 46, 190, 34}, "安装前置并继续")) {
+        const bool blockedByDeps = !requiredDeps.empty();
+        if (!blockedByDeps &&
+            ui_.Primary("modpk-install", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32}, "安装")) {
             action = 1000;
         }
-        if (ui_.GhostButton("modpk-back", nui::Rect{card.Right() - 322, card.Bottom() - 46, 100, 34}, "返回版本列表")) {
-            modDepsConfirm_ = false;
+        if (blockedByDeps) {
+            ui_.Primary("modpk-install-blocked", nui::Rect{card.Right() - 206, card.Bottom() - 44, 188, 32},
+                        "请先安装缺少的前置", true);
         }
-        if (ui_.GhostButton("modpk-cancel2", nui::Rect{card.x + 22, card.Bottom() - 46, 100, 34}, "取消安装")) {
+        if (ui_.GhostButton("modpk-cancel", nui::Rect{card.Right() - 282, card.Bottom() - 44, 82, 32}, "取消")) {
             action = 1001;
         }
     }
@@ -2125,6 +2267,16 @@ void Shell::DrawModPicker(nui::Rect content) {
     } else if (action == 1001) {
         modPickerOpen_ = false;
         modDepsConfirm_ = false;
+        modPickerBack_.clear();
+        ++modPickerRequest_;
+    } else if (action == 1002) {
+        const SearchRow parent = modPickerBack_.back();
+        modPickerBack_.pop_back();
+        OpenModVersions(parent, true);
+    }
+    if (jumpRequested) {
+        modPickerBack_.push_back(modPickerRow_);
+        OpenModVersions(jumpRow, true);
     }
 }
 
@@ -2148,7 +2300,7 @@ void Shell::DrawContentManager(nui::Rect content) {
         if (strips[i].w > 0 && strips[i].h > 0 && ui_.ClickArea("cm-mask-" + std::to_string(i), strips[i])) maskClick = true;
     }
     if (maskClick) { contentManagerOpen_ = false; ++managedContentRequest_; return; }
-    gfx_.Fill(card, theme_.panel);
+    gfx_.Fill(card, SolidSurface(theme_.panel));
     gfx_.Frame(card, theme_.lineStrong);
 
     const char* tabLabels[] = {"模组", "资源包", "光影包"};

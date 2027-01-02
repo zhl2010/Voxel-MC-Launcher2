@@ -11,6 +11,7 @@ std::wstring Quote(const std::wstring& arg);
 
 // 同步运行并等待退出；exitCode 允许为空。失败返回 false 并写 error。
 bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
-                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error);
+                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error,
+                std::string* outputText = nullptr);
 
 }  // namespace voxel::proc

@@ -158,7 +158,7 @@ class Shell {
     void InstallLoader(const std::string& loaderKey);
     const LoaderRow* SelectedLoader() const;
     void InstallProject(const SearchRow& row, const std::string& versionId = std::string());
-    void OpenModVersions(const SearchRow& row);
+    void OpenModVersions(const SearchRow& row, bool keepHistory = false);
     void ConfirmModDependencies();
     void StartModInstall();
     void ToggleLocalItem(const ContentRow& row, bool enabled);
@@ -275,6 +275,7 @@ class Shell {
     std::vector<LoaderRow> loaders_;
     unsigned loaderRequest_ = 0;  // 丢弃过期的加载器清单响应（连续切换版本时防止旧结果覆盖）
     std::vector<TaskRow> tasks_;
+    std::map<std::string, std::string> taskDisplayNames_;  // taskId -> 真实项目标题（不把远端 ID 直接显示给用户）
     std::set<std::string> dismissedTaskIds_;  // 用户点过「清除」的任务：忽略后续进度事件，直到重新发起同类任务
     std::vector<ContentRow> content_;
     // 实例内容管理（独立弹层，由已安装页的版本面板打开；与下载页搜索状态完全分离）
@@ -338,9 +339,15 @@ class Shell {
     std::string contentLoadedKey_ = "\x01";  // 已加载搜索结果对应的 tab|gameVersion|loader 筛选键
     std::string contentLoadedQuery_;  // 已加载搜索对应关键词（空 = 默认热门）
     unsigned searchRequest_ = 0;
+    int contentPage_ = 1;         // 内容搜索当前页（每页 20 条，服务端分页）
+    int contentLoadedPage_ = 1;   // 已发起/已加载的页码
+    int contentTotal_ = 0;        // 后端返回的匹配总数
     std::string packQuery_;
     std::string packLoadedQuery_ = "\x01";  // 整合包已加载搜索关键词（空 = 默认热门）
     unsigned packSearchRequest_ = 0;
+    int packPage_ = 1;
+    int packLoadedPage_ = 1;
+    int packTotal_ = 0;
     std::string importName_;
     std::string pendingPackPath_;
     std::string offlineName_;
@@ -363,6 +370,9 @@ class Shell {
     std::vector<ModVersionRow> modVersions_;
     std::string modSelectedVersion_;
     bool modDepsConfirm_ = false;
+    // 从前置跳转时的返回路径：back 栈保存上一个项目的版本弹窗，安装成功后逐层返回。
+    std::vector<SearchRow> modPickerBack_;
+    unsigned modPickerRequest_ = 0;  // 丢弃已关闭/已切换弹窗的过期版本列表回包
     std::string toast_;
     bool toastError_ = false;
     ULONGLONG toastAt_ = 0;

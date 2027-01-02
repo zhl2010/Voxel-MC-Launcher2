@@ -1158,9 +1158,16 @@ void DrawIcon(Gfx& g, Icon icon, Rect box, Color color, float stroke) {
 
 // ------------------------------------------------------------------ Ui
 
+bool Ui::InsideClip(float x, float y) const {
+    for (const Rect& clip : clipRects_) {
+        if (!clip.In(x, y)) return false;
+    }
+    return true;
+}
+
 bool Ui::Hotspot(const std::string& id, Rect r, bool clickable) {
     if (!in) return false;
-    const bool hover = clickable && r.In(in->mx, in->my);
+    const bool hover = clickable && InsideClip(in->mx, in->my) && r.In(in->mx, in->my);
     if (hover && in->pressed) {
         pressedId_ = id;
         clickConsumed_ = true;
@@ -1301,7 +1308,7 @@ void Ui::DrawInputFrame(Rect r, bool hover, bool focused, const std::string& id)
 
 bool Ui::InputText(const std::string& id, Rect r, std::string& text, const std::string& hint,
                    bool password) {
-    const bool hover = r.In(in->mx, in->my);
+    const bool hover = InsideClip(in->mx, in->my) && r.In(in->mx, in->my);
     const bool focused = focus_ == id;
     DrawInputFrame(r, hover, focused, id);
 
@@ -1669,6 +1676,7 @@ float Ui::BeginScroll(const std::string& id, Rect view, float contentHeight) {
     offset = std::clamp(offset, 0.0f, maxOffset);
     g->PushClip(view);
     ++clipDepth_;
+    clipRects_.push_back(view);
     // 滚动条：只在内容超出时画，位置用于提示，不实现拖动
     if (maxOffset > 0) {
         const float trackH = view.h - 4;
@@ -1685,6 +1693,7 @@ void Ui::EndScroll() {
     if (clipDepth_ > 0) {
         g->PopClip();
         --clipDepth_;
+        if (!clipRects_.empty()) clipRects_.pop_back();
     }
 }
 

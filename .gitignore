@@ -1,6 +1,16 @@
 # 构建产物（build.cmd 输出到 build/）
 /build
 
+# Android 本地构建产物与机器相关配置
+/android/.gradle
+/android/.idea
+/android/build
+/android/app/build
+/android/app/.cxx
+/android/local.properties
+*.apk
+*.aab
+
 # 编译中间件
 *.obj
 *.pdb

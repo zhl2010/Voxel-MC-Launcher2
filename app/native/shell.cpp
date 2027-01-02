@@ -955,7 +955,10 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
                  {"targetVersionId", target},
                  {"gameVersion", gameVersion},
                  {"loader", loader}};
-    dismissedTaskIds_.erase("mod:" + row.projectId);
+    const std::string taskId = "mod:" + row.projectId;
+    const std::string displayName = !row.title.empty() ? row.title : (!row.slug.empty() ? row.slug : row.projectId);
+    taskDisplayNames_[taskId] = displayName;
+    dismissedTaskIds_.erase(taskId);
     api_->Call("mods_install", Json{{"payload", payload}},
                [this, row](bool installed, const Json& data, const std::string& err) {
         FinishTask("mod:" + row.projectId, installed, err);
@@ -988,16 +991,25 @@ void Shell::InstallProject(const SearchRow& row, const std::string& fixedVersion
             ShowToast("已安装 " + row.title);
         }
         RefreshInstalled();
+        // 如果这次安装的是从前置跳转过来的项目，成功后自动回到上一个项目的版本弹窗，
+        // 让用户能接着安装原来的模组；普通安装没有返回栈，不会弹出额外窗口。
+        if (!modPickerBack_.empty()) {
+            const SearchRow parent = modPickerBack_.back();
+            modPickerBack_.pop_back();
+            OpenModVersions(parent, true);
+        }
     });
 }
 
 
-void Shell::OpenModVersions(const SearchRow& row) {
+void Shell::OpenModVersions(const SearchRow& row, bool keepHistory) {
     if (row.projectId.empty()) return;
+    if (!keepHistory) modPickerBack_.clear();
     modPickerRow_ = row;
     modPickerTitle_ = row.title.empty() ? row.projectId : row.title;
     modPickerOpen_ = true;
     modPickerLoadingProject_ = row.projectId;
+    const unsigned request = ++modPickerRequest_;
     modVersions_.clear();
     modSelectedVersion_.clear();
     modDepsConfirm_ = false;
@@ -1008,10 +1020,11 @@ void Shell::OpenModVersions(const SearchRow& row) {
     api_->Call("mods_versions",
                Json{{"payload", Json{{"projectId", row.projectId},
                                      {"source", row.source},
+                                     {"targetVersionId", ContentTarget()},
                                      {"gameVersion", gameVersion},
                                      {"loader", loader}}}},
-               [this, projectId = row.projectId](bool ok, const Json& data, const std::string& error) {
-        if (modPickerLoadingProject_ != projectId) return;
+               [this, request](bool ok, const Json& data, const std::string& error) {
+        if (request != modPickerRequest_ || !modPickerOpen_) return;
         modPickerLoadingProject_.clear();
         if (!ok) {
             modPickerOpen_ = false;
@@ -1299,9 +1312,15 @@ void Shell::UpdateTask(const Json& data) {
         } else if (taskId.rfind("loader:", 0) == 0) {
             row.name = "安装加载器 " + taskId.substr(7);
         } else if (taskId.rfind("mod:", 0) == 0) {
-            row.name = "安装内容 " + taskId.substr(4);
+            // 优先使用用户看到的项目标题；只有拿不到标题时才退回“安装内容”
+            auto nameIt = taskDisplayNames_.find(taskId);
+            row.name = (nameIt != taskDisplayNames_.end() && !nameIt->second.empty())
+                           ? "安装 " + nameIt->second
+                           : std::string("安装模组内容");
         } else if (taskId.rfind("modpack:", 0) == 0) {
             row.name = "导入整合包";
+        } else if (taskId.rfind("loading:", 0) == 0) {
+            row.name = "加载器";
         } else if (taskId.rfind("launch:", 0) == 0) {
             row.name = "启动游戏";
         } else {
@@ -1341,7 +1360,10 @@ void Shell::UpdateTask(const Json& data) {
 
 void Shell::FinishTask(const std::string& taskId, bool ok, const std::string& error) {
     auto it = std::find_if(tasks_.begin(), tasks_.end(), [&](const TaskRow& row) { return row.taskId == taskId; });
-    if (it == tasks_.end()) return;
+    if (it == tasks_.end()) {
+        if (taskId.rfind("mod:", 0) == 0) taskDisplayNames_.erase(taskId);
+        return;
+    }
     it->touchedAt = GetTickCount64();
     it->speed = 0;
     it->finished = true;
@@ -1354,6 +1376,7 @@ void Shell::FinishTask(const std::string& taskId, bool ok, const std::string& er
         it->error = error.empty() ? "失败" : error;
         it->detail = error.empty() ? "操作失败" : error;
     }
+    if (taskId.rfind("mod:", 0) == 0) taskDisplayNames_.erase(taskId);
     Invalidate();
 }
 

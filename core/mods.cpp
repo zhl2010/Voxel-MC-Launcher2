@@ -4,6 +4,7 @@
 #include "config.h"
 #include "fs.h"
 #include "installer.h"
+#include "proc.h"
 #include "util.h"
 #include "versions.h"
 
@@ -13,9 +14,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -26,6 +29,10 @@ namespace voxel::mods {
 namespace {
 
 constexpr wchar_t kApi[] = L"https://api.modrinth.com/v2";
+
+// 前置是否已满足：读取目标目录已安装 jar 的真实 modId（定义在 ZipEntryNames 之后）。
+bool DependencySatisfied(const std::wstring& dir, const std::string& projectId,
+                         const std::string& slug, const std::string& title);
 
 std::string UrlEncode(const std::string& text) {
     static const char* hex = "0123456789ABCDEF";
@@ -289,6 +296,13 @@ nlohmann::json Versions(const nlohmann::json& settings, const nlohmann::json& pa
 
     const std::string gameVersion = payload.value("gameVersion", std::string());
     const std::string loader = payload.value("loader", std::string());
+    // 可选上下文：用于判断目标实例的 mods 目录里是否已经装过某个必需前置（按 jar 内真实 modId）。
+    std::wstring installedDir;
+    const std::string contextGameDir = payload.value("gameDir", std::string());
+    if (!contextGameDir.empty()) {
+        installedDir = TargetDir(settings, Utf8ToWide(contextGameDir), "mod",
+                                 payload.value("targetVersionId", std::string()), nullptr);
+    }
 
     std::wstring url = std::wstring(kApi) + L"/project/" + Utf8ToWide(projectId) + L"/version";
     const std::wstring query = VersionQuery(gameVersion, loader);
@@ -336,12 +350,16 @@ nlohmann::json Versions(const nlohmann::json& settings, const nlohmann::json& pa
                                     }
                                 }
                             }
+                            const bool installed =
+                                depType == "required" && !depProjectId.empty() && !installedDir.empty() &&
+                                DependencySatisfied(installedDir, depProjectId, depSlug, depName);
                             deps.push_back(nlohmann::json{{"projectId", depProjectId},
                                                           {"versionId", depVersionId},
                                                           {"dependencyType", depType},
                                                           {"projectName", depName},
                                                           {"projectSlug", depSlug},
-                                                          {"projectIconUrl", depIcon}});
+                                                          {"projectIconUrl", depIcon},
+                                                          {"installed", installed}});
                         }
                     }
                     return deps;
@@ -386,15 +404,20 @@ bool DownloadTo(const nlohmann::json& settings, const std::string& url, const st
     return true;
 }
 
+// 用已安装 jar 内的真实模组元数据（modId）判断前置是否已满足；定义见 ZipEntryNames 之后。
+bool DependencySatisfied(const std::wstring& dir, const std::string& projectId,
+                         const std::string& slug, const std::string& title);
+
 // 递归装必需前置。Modrinth 的依赖里 dependency_type=required 的才自动装，
 // optional / incompatible / embedded 一律跳过（和 PCL 的行为一致）。
-// 已经存在同名文件的直接跳过，避免同一个前置被装两遍。
+// 先按真实 modId 判断已安装（不同版本文件名也算已满足），再按依赖身份下载缺少项；
+// 任何一个必需前置失败都会抛出明确错误，由上层中止主模组安装。
 void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir,
                          const nlohmann::json& version, const std::string& gameVersion,
                          const std::string& loader, std::atomic<bool>* cancel,
                          const InstallProgressFn& progress, int depth,
                          std::vector<std::string>* installed, nlohmann::json* skipped) {
-    if (depth > 4) return;
+    if (depth > 6) throw std::runtime_error("必需前置的依赖层级过深（超过 6 层）");
     if (!version.contains("dependencies") || !version["dependencies"].is_array()) return;
 
     for (const auto& dep : version["dependencies"]) {
@@ -418,30 +441,42 @@ void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir
                                             L"/version" + VersionQuery(gameVersion, loader),
                               "前置版本列表");
                 if (!list.is_array() || list.empty()) {
-                    if (skipped) {
-                        const nlohmann::json info = DependencyProjectInfo(settings, depProject);
-                        std::string label = info.is_object() ? info.value("title", std::string()) : std::string();
-                        skipped->push_back(label.empty() ? depProject : label);
-                    }
-                    continue;
+                    const nlohmann::json info = DependencyProjectInfo(settings, depProject);
+                    std::string label = info.is_object() ? info.value("title", std::string()) : std::string();
+                    if (label.empty()) label = depProject;
+                    throw std::runtime_error("缺少必需前置 " + label + "：没有适配当前游戏版本/加载器的文件");
                 }
                 depDoc = list.front();
             }
-        } catch (const std::exception&) {
-            // 某个前置查不到不该让主文件白装：记下来继续下一个（尽量给用户看项目名称而不是内部 ID）
-            if (skipped) {
-                const nlohmann::json info = DependencyProjectInfo(settings, depProject);
-                std::string label = info.is_object() ? info.value("title", std::string()) : std::string();
-                if (label.empty()) label = depProject.empty() ? depVersion : depProject;
-                skipped->push_back(label);
-            }
-            continue;
+        } catch (const std::exception& error) {
+            const std::string message = error.what();
+            if (message.rfind("缺少必需前置", 0) == 0) throw;
+            const nlohmann::json info = DependencyProjectInfo(settings, depProject);
+            std::string label = info.is_object() ? info.value("title", std::string()) : std::string();
+            if (label.empty()) label = depProject.empty() ? depVersion : depProject;
+            throw std::runtime_error("必需前置 " + label + " 查询失败：" + message);
         }
-        if (!depDoc.is_object()) continue;
+        if (!depDoc.is_object()) throw std::runtime_error("必需前置版本信息无效");
+
+        // 真实身份判断：读目标目录已安装 jar 的 modId，项目 slug/标题对应上即视为已满足，
+        // 不要求文件名或版本号完全相同，也不会因用户改过文件名而重复下载。
+        {
+            const std::string actualProject = !depProject.empty() ? depProject : StrOf(depDoc, "project_id");
+            const nlohmann::json info = DependencyProjectInfo(settings, actualProject);
+            const std::string title = info.is_object() ? info.value("title", std::string()) : std::string();
+            const std::string slug = info.is_object() ? info.value("slug", std::string()) : std::string();
+            if (DependencySatisfied(dir, actualProject, slug, title)) {
+                InstallDependencies(settings, dir, depDoc, gameVersion, loader, cancel, progress,
+                                    depth + 1, installed, skipped);
+                continue;
+            }
+        }
 
         std::string url, name, sha1;
         uint64_t size = 0;
-        if (!FileInfo(depDoc, &url, &name, &size, &sha1)) continue;
+        if (!FileInfo(depDoc, &url, &name, &size, &sha1)) {
+            throw std::runtime_error("必需前置 " + depProject + " 没有可下载文件");
+        }
         for (char& ch : name) {
             if (ch == '/' || ch == '\\' || ch == ':' || ch == '\0') ch = '_';
         }
@@ -463,8 +498,9 @@ void InstallDependencies(const nlohmann::json& settings, const std::wstring& dir
         }
         std::wstring error;
         if (!DownloadTo(settings, url, dest, sha1, cancel, &error)) {
-            if (skipped) skipped->push_back(name);
-            continue;
+            if (cancel && cancel->load()) throw std::runtime_error("下载已取消");
+            throw std::runtime_error("必需前置下载失败：" + name +
+                                     (error.empty() ? std::string() : "（" + WideToUtf8(error) + "）"));
         }
         if (installed) installed->push_back(name);
         InstallDependencies(settings, dir, depDoc, gameVersion, loader, cancel, progress,
@@ -568,6 +604,12 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
         throw std::runtime_error("无法创建目录：" + WideToUtf8(dir));
     }
 
+    // 必需前置不再自动连带安装：版本弹窗会按真实 modId 标出缺失项，由用户点击“跳转”
+    // 到前置自己的版本列表手动安装。这里只下载用户明确选择的目标内容。
+    std::vector<std::string> depsInstalled;
+    nlohmann::json depsSkipped = nlohmann::json::array();
+    if (cancel && cancel->load()) throw std::runtime_error("下载已取消");
+
     const std::wstring dest = fs::Join(dir, Utf8ToWide(fileName));
     std::wstring error;
     std::atomic<uint64_t> downloaded{0};
@@ -620,14 +662,6 @@ nlohmann::json Install(const nlohmann::json& settings, const std::wstring& gameD
             fs::DeleteTree(dest);
             throw std::runtime_error("下载的文件校验失败（sha1 不符），已删除，请重试");
         }
-    }
-
-    // 前置只对模组有意义；资源包和光影没有依赖链
-    std::vector<std::string> depsInstalled;
-    nlohmann::json depsSkipped = nlohmann::json::array();
-    if (projectType == "mod" && mainVersion.is_object()) {
-        InstallDependencies(settings, dir, mainVersion, gameVersionEff, loaderEff, cancel, progress, 0,
-                            &depsInstalled, &depsSkipped);
     }
 
     return nlohmann::json{{"ok", true},
@@ -777,6 +811,122 @@ std::vector<std::string> ZipEntryNames(const std::wstring& path) {
         pos += 46 + nameLen + extraLen + commentLen;
     }
     return names;
+}
+
+std::string NormalizeModIdentity(const std::string& text) {
+    std::string out;
+    for (unsigned char ch : text) {
+        if (std::isalnum(ch)) out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+// 读取 jar 中 fabric.mod.json / quilt.mod.json / mods.toml 的 modId（含 provides）。
+std::set<std::string> JarModIdentities(const std::wstring& path) {
+    std::set<std::string> ids;
+#ifdef _WIN32
+    const std::vector<std::string> entries = ZipEntryNames(path);
+    std::vector<std::string> members;
+    for (const char* wanted : {"fabric.mod.json", "quilt.mod.json",
+                               "META-INF/neoforge.mods.toml", "META-INF/mods.toml"}) {
+        for (const auto& entry : entries) {
+            if (entry == wanted) members.push_back(entry);
+        }
+    }
+    for (const auto& member : members) {
+        std::string text;
+        int code = -1;
+        std::wstring err;
+        if (!proc::RunCapture(TarExe(), {L"-xOf", path, Utf8ToWide(member)}, fs::ParentDir(path),
+                              3000, &code, &err, &text) ||
+            code != 0 || text.empty()) {
+            continue;
+        }
+        auto add = [&](const std::string& value) {
+            const std::string norm = NormalizeModIdentity(value);
+            if (!norm.empty()) ids.insert(norm);
+        };
+        if (member == "fabric.mod.json" || member == "quilt.mod.json") {
+            const nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
+            if (!doc.is_object()) continue;
+            if (doc.contains("id") && doc["id"].is_string()) add(doc["id"].get<std::string>());
+            if (doc.contains("quilt_loader") && doc["quilt_loader"].is_object() &&
+                doc["quilt_loader"].contains("id") && doc["quilt_loader"]["id"].is_string()) {
+                add(doc["quilt_loader"]["id"].get<std::string>());
+            }
+            if (doc.contains("provides") && doc["provides"].is_array()) {
+                for (const auto& p : doc["provides"]) if (p.is_string()) add(p.get<std::string>());
+            }
+        } else {
+            std::istringstream stream(text);
+            std::string line;
+            while (std::getline(stream, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                const size_t first = line.find_first_not_of(" \t");
+                if (first == std::string::npos) continue;
+                std::string trimmed = line.substr(first);
+                if (trimmed.empty() || trimmed[0] == '#') continue;
+                if (trimmed.rfind("modId", 0) != 0) continue;
+                const size_t eq = trimmed.find('=');
+                if (eq == std::string::npos) continue;
+                std::string value = trimmed.substr(eq + 1);
+                const size_t q1 = value.find('"');
+                if (q1 == std::string::npos) {
+                    const size_t q2 = value.find('\'');
+                    if (q2 == std::string::npos) continue;
+                    const size_t end = value.find('\'', q2 + 1);
+                    if (end != std::string::npos) add(value.substr(q2 + 1, end - q2 - 1));
+                } else {
+                    const size_t end = value.find('"', q1 + 1);
+                    if (end != std::string::npos) add(value.substr(q1 + 1, end - q1 - 1));
+                }
+            }
+        }
+    }
+#else
+    (void)path;
+#endif
+    return ids;
+}
+
+bool DependencySatisfied(const std::wstring& dir, const std::string& projectId,
+                         const std::string& slug, const std::string& title) {
+    std::set<std::string> wanted;
+    for (const std::string& raw : {slug, title, projectId}) {
+        const std::string norm = NormalizeModIdentity(raw);
+        if (norm.empty()) continue;
+        wanted.insert(norm);
+        // 常见项目 slug 带 -api 后缀（architectury-api），而 jar 内 modId 是 architectury。
+        if (norm.size() > 5 && norm.compare(norm.size() - 3, 3, "api") == 0) {
+            wanted.insert(norm.substr(0, norm.size() - 3));
+        }
+    }
+    if (wanted.empty()) return false;
+    std::vector<std::wstring> candidates;
+    std::vector<std::wstring> rest;
+    for (const auto& path : fs::ListFiles(dir, false)) {
+        const std::string lower = LowerAscii(WideToUtf8(fs::BaseName(path)));
+        if (!EndsWith(lower, ".jar")) continue;  // 跳过 .disabled 与资源包
+        const std::string normName = NormalizeModIdentity(lower);
+        bool candidate = false;
+        for (const auto& token : wanted) {
+            if (!token.empty() && normName.find(token) != std::string::npos) {
+                candidate = true;
+                break;
+            }
+        }
+        if (candidate) candidates.push_back(path);
+        else rest.push_back(path);
+    }
+    auto matches = [&](const std::wstring& path) {
+        const std::set<std::string> ids = JarModIdentities(path);
+        for (const auto& id : ids) if (wanted.count(id)) return true;
+        return false;
+    };
+    for (const auto& path : candidates) if (matches(path)) return true;
+    // 文件名被改过或命名完全不同：再按真实 modId 扫描其余 jar。
+    for (const auto& path : rest) if (matches(path)) return true;
+    return false;
 }
 
 // 按 jar 里的元数据文件判断加载器。PCL 也是这么识别的：

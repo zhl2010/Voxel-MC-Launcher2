@@ -40,7 +40,8 @@ std::wstring Quote(const std::wstring& arg) {
 }
 
 bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
-                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error) {
+                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error,
+                std::string* outputText) {
     SECURITY_ATTRIBUTES attributes{};
     attributes.nLength = sizeof(attributes);
     attributes.bInheritHandle = TRUE;
@@ -121,6 +122,7 @@ bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
     CloseHandle(info.hThread);
     CloseHandle(info.hProcess);
 
+    if (outputText) *outputText = output;
     if (exitCode) *exitCode = static_cast<int>(code);
     if (code != 0) {
         if (error) *error = exe + L" 返回错误码 " + std::to_wstring(code);
@@ -181,7 +183,8 @@ std::wstring Quote(const std::wstring& arg) {
 }
 
 bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
-                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error) {
+                const std::wstring& cwd, int timeoutMs, int* exitCode, std::wstring* error,
+                std::string* outputText) {
     int fds[2] = {-1, -1};
     if (pipe(fds) != 0) {
         if (error) *error = L"创建管道失败";
@@ -239,7 +242,10 @@ bool RunCapture(const std::wstring& exe, const std::vector<std::wstring>& args,
         const int ready = poll(&entry, 1, 50);
         if (ready > 0 && (entry.revents & (POLLIN | POLLHUP))) {
             const ssize_t got = read(fds[0], buffer, sizeof(buffer));
-            if (got > 0) continue;
+            if (got > 0) {
+                if (outputText) outputText->append(buffer, static_cast<size_t>(got));
+                continue;
+            }
             if (got < 0 && errno == EINTR) continue;
         }
 
